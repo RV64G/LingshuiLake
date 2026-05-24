@@ -1,0 +1,51 @@
+// 流水线前端头文件
+`ifndef MYCPU_H
+    `define MYCPU_H
+
+    `define BR_BUS_WD       33
+    `define FS_TO_DS_BUS_WD 105  //64 + 33ADEF + 7ecode + 1vaddr_ex
+    `define DS_TO_ES_BUS_WD 419 //413 + 5 (inst_tlbfill[1] + tlbfill_index[4])
+                                 //   + 2 (is_cnt_inst, is_csr_rstat)
+                                 //   + 16csr_num + 1wb_is_csr + 32csr_value + 1src_is_andn
+                                 //   + 2ex + 7ecode + 9esubcode + 33ADEF
+                                 //   + 4csr_tlb_we + 4ds_index + 6ds_ps + 1ds_ne
+                                 //   + 1ds_e + 19ds_vppn + 10ds_asid + 1ds_g
+                                 //   + 20ds_ppn0 + 2ds_plv0 + 2ds_mat0 + 1ds_d0 + 1ds_v0
+                                 //   + 20ds_ppn1 + 2ds_plv1 + 2ds_mat1 + 1ds_d1 + 1ds_v1
+                                 //   + 1ds_tlb_we + 1we_asid + 32mem_paddr + 5vaddr_ex + 1mem_type
+                                 //   + 6CACOP
+    `define ES_TO_MS_BUS_WD 355 //323 + 32 (data_sram_addr_pa for difftest load event)
+    `define MS_TO_WS_BUS_WD 314 //281 + 33 (data_addr_pa[32] + res_from_mem[1] for difftest load event)
+    `define WS_TO_RF_BUS_WD 38
+    
+    // 控制状态寄存器地址
+    `define CSR_CRMD_ADDR   5'h01
+    `define CSR_PRMD_ADDR   5'h02
+    `define CSR_ECFG_ADDR   5'h03
+    `define CSR_ESTATE_ADDR 5'h04
+    `define CSR_ERA_ADDR    5'h05
+    `define CSR_BADV_ADDR   5'h06
+    `define CSR_EENTRY_ADDR 5'h07
+    `define CSR_SAVE_0_ADDR 5'h08
+    `define CSR_SAVE_1_ADDR 5'h09
+    `define CSR_SAVE_2_ADDR 5'h0a
+    `define CSR_SAVE_3_ADDR 5'h0b
+    `define CSR_TID_ADDR    5'h0c
+    `define CSR_TCFG_ADDR   5'h0d
+    `define CSR_TVAL_ADDR   5'h0e
+    `define CSR_TICLR_ADDR  5'h00 //R0读出恒为0
+    
+    `define CSR_TLBIDX_ADDR     5'h0f
+    `define CSR_TLBEHI_ADDR     5'h10
+    `define CSR_TLBELO0_ADDR    5'h11
+    `define CSR_TLBELO1_ADDR    5'h12
+    `define CSR_ASID_ADDR       5'h13
+    `define CSR_TLBRENTRY_ADDR  5'h14
+    `define CSR_DMW0_ADDR       5'h15
+    `define CSR_DMW1_ADDR       5'h16
+    `define CSR_PGDL_ADDR       5'h17
+    `define CSR_PGDH_ADDR       5'h18
+    `define CSR_PGD_ADDR        5'h19
+    `define CSR_LLBCTL_ADDR     5'h1a
+    
+`endif

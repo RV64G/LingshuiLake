@@ -1,0 +1,734 @@
+`include "mycpu.h"
+// ============================================================================
+// mycpu_core_sram.v — Modified from exp23-old for the following wiring:
+//
+// A. Deferred branch signals
+//    ds_es_br_op[7:0], ds_es_br_offs[31:0] from ID to EX;
+//    es_br_flush, es_br_target[31:0] from EX to IF and ID.
+//
+// B. IDLE instruction routing
+//    ws_idle_op, idle_lock from WB to IF/ID/EX/MEM;
+//    idle_entry from WB to IF; has_int from CSR to WB and IF.
+//
+// C. LLbit register implementation
+//    Set by ll.w commit, cleared by ERTN (unless KLO), WCLLB, or sc.w.
+//    LLbit_fwd forwarded to EX (sees committed ll.w next cycle).
+//
+// D. IBAR flush routing
+//    ibar_flush from EX to core_Cache_wrap (icache full invalidation).
+//
+// E. TLB operation flags
+//    es_has_tlb_op, ms_has_tlb_op for ID-stage stall detection.
+//
+// F. Precise CSR commit
+//    ws_csr_we, ws_csr_wnum, ws_csr_wdata from WB to CSR_regfile.
+//
+// G. MAX_FANOUT attribute on es_is_ex for timing closure.
+// ============================================================================
+
+module mycpu_core #
+(
+    parameter TLBNUM=16
+)(
+    input  wire       clk               ,
+    input  wire       resetn            ,
+    
+    // inst sram interface
+    output wire        inst_sram_req    ,
+    output wire        inst_sram_wr     ,
+    output wire [ 1:0] inst_sram_size   ,
+    output wire [31:0] inst_sram_addr   ,
+    output wire [ 3:0] inst_sram_wstrb  ,
+    output wire [31:0] inst_sram_wdata  ,
+    input  wire        inst_sram_addr_ok,
+    input  wire        inst_sram_data_ok,
+    input  wire [31:0] inst_sram_rdata  ,
+    
+    // data sram interface
+    output wire        data_sram_req    ,
+    output wire        data_sram_wr     ,
+    output wire [ 1:0] data_sram_size   ,
+    output wire [31:0] data_sram_addr   ,
+    output wire [ 3:0] data_sram_wstrb  ,
+    output wire [31:0] data_sram_wdata  ,
+    input  wire        data_sram_addr_ok,
+    input  wire        data_sram_data_ok,
+    input  wire [31:0] data_sram_rdata  ,
+    output wire        data_mem_type    ,
+    //AXI
+    input  wire        axi_bridge_busy  ,
+    // CACOP
+    output wire        cacop_valid      ,
+    output wire [ 4:0] cacop_code       ,
+    // IBAR icache flush
+    output wire        ibar_flush       ,
+    // Hardware interrupt inputs
+    input  wire [ 7:0] hw_int           ,
+    // trace debug interface
+    output wire [31:0] debug_wb_pc      ,
+    output wire [ 3:0] debug_wb_rf_we   ,
+    output wire [ 4:0] debug_wb_rf_wnum ,
+    output wire [31:0] debug_wb_rf_wdata,
+    output wire        dbg_has_int
+);
+reg         reset;
+always @(posedge clk) reset <= ~resetn;
+
+wire         ds_allowin;
+wire         es_allowin;
+wire         ms_allowin;
+wire         ws_allowin;
+wire         fs_to_ds_valid;
+wire         ds_to_es_valid;
+wire         es_to_ms_valid;
+wire         ms_to_ws_valid;
+wire [`FS_TO_DS_BUS_WD -1:0] fs_to_ds_bus;
+wire [`DS_TO_ES_BUS_WD -1:0] ds_to_es_bus;
+wire [`ES_TO_MS_BUS_WD -1:0] es_to_ms_bus;
+wire [`MS_TO_WS_BUS_WD -1:0] ms_to_ws_bus;
+wire [`WS_TO_RF_BUS_WD -1:0] ws_to_rf_bus;
+wire [`BR_BUS_WD       -1:0] br_bus;
+//???
+wire [ 4:0] es_to_ds_dest;
+wire [ 4:0] ms_to_ds_dest;
+wire [ 4:0] ws_to_ds_dest;
+wire [31:0] es_to_ds_value;
+wire [31:0] ms_to_ds_value;
+wire [31:0] ws_to_ds_value;
+wire        mem_data;
+wire        ms_ld_valid;
+
+//csr??��
+wire [15:0] csr_rnum;
+wire [31:0] csr_rdata;
+wire        csr_we;
+wire [15:0] csr_wnum;
+wire [31:0] csr_wdata;
+// CSR write from WB stage (precise commit)
+wire        ws_csr_we;
+wire [15:0] ws_csr_wnum;
+wire [31:0] ws_csr_wdata;
+wire        ws_is_cnt_inst;
+wire        ws_is_csr_rstat;
+wire        ws_idle_op;
+wire        idle_lock;
+wire [31:0] idle_entry;
+assign idle_entry = ws_pc + 32'h4;
+wire        ws_is_tlbfill;
+wire [ 3:0] ws_tlbfill_index;
+// TLB operation flags for stall detection
+wire        es_has_tlb_op;
+wire        ms_has_tlb_op;
+// CSR write stall from MEM stage
+wire        ms_csr_we;
+wire [15:0] ms_csr_wnum;
+//csr??????
+wire        is_ex;
+wire        ws_ex;
+ (* MAX_FANOUT = "8" *) wire        es_is_ex;
+wire        ms_is_ex;
+wire        ertn_flush;
+wire        has_int;
+assign dbg_has_int = has_int;
+wire [ 6:0] ecode;
+wire [ 8:0] esubcode;
+wire [31:0] ws_pc;
+wire [31:0] ex_entry;
+wire [31:0] ws_badv;
+wire        vaddr_ex;
+wire        error_addr;
+//cnt
+wire[31:0] cntid;
+wire[31:0] cntvl;
+wire[31:0] cntvh;
+
+assign is_ex = ws_ex | ertn_flush;
+
+// LLbit register for ll.w/sc.w atomic operations
+wire ws_inst_ll_w;
+wire ws_inst_sc_w;
+wire llbctl_klo;
+wire llbctl_wcllb;
+reg  LLbit;
+always @(posedge clk) begin
+    if (reset) begin
+        LLbit <= 1'b0;
+    end else if (ertn_flush && !llbctl_klo) begin
+        LLbit <= 1'b0;
+    end else if (llbctl_wcllb) begin
+        LLbit <= 1'b0;
+    end else if (ws_inst_ll_w) begin
+        LLbit <= 1'b1;
+    end else if (ws_inst_sc_w) begin
+        LLbit <= 1'b0;
+    end
+end
+
+
+// Forward LLbit from WB to EXE: when ll.w is committing at WB this cycle,
+// LLbit will be 1 next cycle. Any sc.w currently at EXE should see it as 1.
+// (If is_ex is also set, EXE is being flushed, so the forwarded value is harmless.)
+wire LLbit_fwd = ws_inst_ll_w || LLbit;
+
+//tlb
+// search port 0
+wire [18:0] s0_vppn;
+wire        s0_va_bit12;
+wire [9 :0] s0_asid;
+wire        s0_found;
+wire [$clog2(TLBNUM)-1:0]s0_index;
+wire [19:0] s0_ppn;
+wire [5 :0] s0_ps;
+wire [1 :0] s0_plv;
+wire [1 :0] s0_mat;
+wire        s0_d;
+wire        s0_v;
+// search port 1
+wire [18:0] s1_vppn;
+wire        s1_va_bit12;
+wire [9 :0] s1_asid;
+wire        s1_found;
+wire [$clog2(TLBNUM)-1:0] s1_index;
+wire [19:0] s1_ppn;
+wire [5 :0] s1_ps;
+wire [1 :0] s1_plv;
+wire [1 :0] s1_mat;
+wire        s1_d;
+wire        s1_v;
+//invtlb
+wire        invtlb_valid;
+wire [4 :0] invtlb_op;
+// write port
+wire        we;
+wire [$clog2(TLBNUM)-1:0] w_index;
+wire        w_e;
+wire [18:0] w_vppn;
+wire [5 :0] w_ps  ;
+wire [9 :0] w_asid;
+wire        w_g;
+wire [19:0] w_ppn0;
+wire [1 :0] w_plv0;
+wire [1 :0] w_mat0;
+wire        w_d0;
+wire        w_v0;
+wire [19:0] w_ppn1;
+wire [1 :0] w_plv1;
+wire [1 :0] w_mat1;
+wire        w_d1;
+wire        w_v1;
+// read port
+wire [$clog2(TLBNUM)-1:0] r_index;
+wire        r_e;
+wire [18:0] r_vppn;
+wire [5 :0] r_ps;
+wire [9 :0] r_asid;
+wire        r_g;
+wire [19:0] r_ppn0;
+wire [1 :0] r_plv0;
+wire [1 :0] r_mat0;
+wire        r_d0;
+wire        r_v0;
+wire [19:0] r_ppn1;
+wire [1 :0] r_plv1;
+wire [1 :0] r_mat1;
+wire        r_d1;
+wire        r_v1;
+
+// tlb csr
+wire [31:0] csr_asid;
+wire [31:0] csr_tlbehi;
+wire [31:0] csr_tlbelo0;
+wire [31:0] csr_tlbelo1;
+wire [31:0] csr_tlbidx;
+wire [31:0] csr_estate;
+wire        we_tlbidx;
+wire        we_tlbehi;
+wire        we_tlbelo0;
+wire        we_tlbelo1;
+wire        we_asid;
+wire [31:0] wd_tlbidx;
+wire [31:0] wd_tlbehi;
+wire [31:0] wd_tlbelo0;
+wire [31:0] wd_tlbelo1;
+wire [31:0] wd_asid;
+
+// vaddr csr
+wire        crmd_da  ;
+wire        crmd_pg  ;
+wire [ 1:0] crmd_plv ;
+wire [ 1:0] crmd_datm ;
+wire [ 9:0] va_asid  ;
+wire        dmw0_plv0;
+wire        dmw0_plv3;
+wire [ 1:0] dmw0_mat ;
+wire        dmw1_plv0;
+wire        dmw1_plv3;
+wire [ 1:0] dmw1_mat ;
+wire [ 2:0] dmw0_vseg;
+wire [ 2:0] dmw0_pseg;
+wire [ 2:0] dmw1_vseg;
+wire [ 2:0] dmw1_pseg;
+
+//vaddr cancel
+wire        va_cancel;
+wire [31:0] va_cancel_entry;
+// EX-stage deferred branch
+wire [ 7:0] ds_es_br_op;
+wire [31:0] ds_es_br_offs;
+wire        es_br_flush;
+wire [31:0] es_br_target;
+
+assign va_asid = csr_asid[9:0];
+
+// IF stage
+if_stage if_stage(
+    .clk            (clk            ),
+    .reset          (reset          ),
+    //allowin
+    .ds_allowin     (ds_allowin     ),
+    //brbus
+    .br_bus         (br_bus         ),
+    //outputs
+    .fs_to_ds_valid (fs_to_ds_valid ),
+    .fs_to_ds_bus   (fs_to_ds_bus   ),
+    // inst sram interface
+    .inst_sram_req  (inst_sram_req  ),
+    .inst_sram_wr   (inst_sram_wr   ),
+    .inst_sram_wstrb(inst_sram_wstrb),
+    .inst_sram_size (inst_sram_size ),
+    .inst_sram_addr (inst_sram_addr ),
+    .inst_sram_wdata(inst_sram_wdata),
+    .inst_sram_rdata(inst_sram_rdata),
+    .inst_sram_addr_ok(inst_sram_addr_ok),
+    .inst_sram_data_ok(inst_sram_data_ok),
+    .axi_bridge_busy  (axi_bridge_busy  ),
+    //from csr(ex)
+    .is_ex          (is_ex          ),
+    .ex_entry       (ex_entry       ),
+    // IDLE support
+    .has_int        (has_int        ),
+    .ws_idle_op     (ws_idle_op     ),
+    .idle_entry     (idle_entry     ),
+    .idle_lock      (idle_lock      ),
+    //Vaddr
+    .crmd_da        (crmd_da        ),
+    .crmd_pg        (crmd_pg        ),
+    .crmd_plv       (crmd_plv       ),
+    .asid           (va_asid        ),
+    .dmw0_plv0      (dmw0_plv0      ),
+    .dmw0_plv3      (dmw0_plv3      ),
+    .dmw1_plv0      (dmw1_plv0      ),
+    .dmw1_plv3      (dmw1_plv3      ),
+    .dmw0_vseg      (dmw0_vseg      ),
+    .dmw0_pseg      (dmw0_pseg      ),
+    .dmw1_vseg      (dmw1_vseg      ),
+    .dmw1_pseg      (dmw1_pseg      ),
+    .s0_vppn        (s0_vppn        ),
+    .s0_va_bit12    (s0_va_bit12    ),
+    .s0_asid        (s0_asid        ),
+    .s0_found       (s0_found       ),
+    .s0_ppn         (s0_ppn         ),
+    .s0_plv         (s0_plv         ),
+    .s0_mat         (s0_mat         ),
+    .s0_d           (s0_d           ),
+    .s0_v           (s0_v           ),
+    //vaddr entry
+    .va_cancel      (va_cancel      ),
+    .va_cancel_entry(va_cancel_entry),
+    .es_br_flush    (es_br_flush    ),
+    .es_br_target_in(es_br_target   )
+);
+id_stage id_stage(
+    .clk            (clk            ),
+    .reset          (reset          ),
+    //allowin
+    .es_allowin     (es_allowin     ),
+    .ds_allowin     (ds_allowin     ),
+    //from fs
+    .fs_to_ds_valid (fs_to_ds_valid ),
+    .fs_to_ds_bus   (fs_to_ds_bus   ),
+    //to es
+    .ds_to_es_valid (ds_to_es_valid ),
+    .ds_to_es_bus   (ds_to_es_bus   ),
+    //to fs
+    .br_bus         (br_bus         ),
+    //to rf: for write back
+    .ws_to_rf_bus    (ws_to_rf_bus   ),
+    .es_to_ds_dest   (es_to_ds_dest  ),
+    .ms_to_ds_dest   (ms_to_ds_dest  ),
+    .ws_to_ds_dest   (ws_to_ds_dest  ),
+    .es_to_ds_value  (es_to_ds_value ),
+    .ms_to_ds_value  (ms_to_ds_value ),
+    .ws_to_ds_value  (ws_to_ds_value ),
+    .mem_data        (mem_data       ),
+    .ms_ld_valid     (ms_ld_valid    ),
+    //about cnt & exception
+    .cntid           (cntid          ),
+    .cntvl           (cntvl          ),
+    .cntvh           (cntvh          ),
+    .has_int         (has_int        ),
+    .is_ex           (is_ex          ),
+    .ws_idle_op      (ws_idle_op     ),
+    .idle_lock       (idle_lock      ),
+    .es_is_ex        (es_is_ex       ),
+    .ms_is_ex        (ms_is_ex       ),
+    //about csr
+    .ds_csr_num      (csr_rnum       ),
+    .ds_csr_out_rdata(csr_rdata      ),
+    .es_csr_we       (csr_we         ),
+    .es_csr_wnum     (csr_wnum       ),
+    .ms_csr_we       (ms_csr_we      ),
+    .ms_csr_wnum     (ms_csr_wnum    ),
+    .ws_csr_we       (ws_csr_we      ),
+    .ws_csr_wnum     (ws_csr_wnum    ),
+        //tlb_inst
+    .csr_asid        (csr_asid       ),
+    .csr_tlbehi      (csr_tlbehi     ),
+    .csr_tlbelo0     (csr_tlbelo0    ),
+    .csr_tlbelo1     (csr_tlbelo1    ),
+    .csr_tlbidx      (csr_tlbidx     ),
+    .csr_estate      (csr_estate     ),
+    .we_tlbidx       (we_tlbidx      ),
+    .we_tlbehi       (we_tlbehi      ),
+    .we_tlbelo0      (we_tlbelo0     ),
+    .we_tlbelo1      (we_tlbelo1     ),
+    .we_asid         (we_asid        ),
+    //about tlb
+    // srch 1
+    .s1_vppn     (s1_vppn    ),
+    .s1_va_bit12 (s1_va_bit12),
+    .s1_asid     (s1_asid    ),
+    .s1_found    (s1_found   ),
+    .s1_index    (s1_index   ),
+    .s1_ppn      (s1_ppn     ),
+    .s1_ps       (s1_ps      ),
+    .s1_plv      (s1_plv     ),
+    .s1_mat      (s1_mat     ),
+    .s1_d        (s1_d       ),
+    .s1_v        (s1_v       ),
+    // inv
+    .invtlb_valid(invtlb_valid),
+    .invtlb_op   (invtlb_op   ),
+    // rd
+    .r_index     (r_index    ),
+    .r_e         (r_e        ),
+    .r_vppn      (r_vppn     ),
+    .r_ps        (r_ps       ),
+    .r_asid      (r_asid     ),
+    .r_g         (r_g        ),
+    .r_ppn0      (r_ppn0     ),
+    .r_plv0      (r_plv0     ),
+    .r_mat0      (r_mat0     ),
+    .r_d0        (r_d0       ),
+    .r_v0        (r_v0       ),
+    .r_ppn1      (r_ppn1     ),
+    .r_plv1      (r_plv1     ),
+    .r_mat1      (r_mat1     ),
+    .r_d1        (r_d1       ),
+    .r_v1        (r_v1       ),
+    //wr
+    .tlb_we      (we         ),
+    .w_index     (w_index    ),
+    // TLB operation flags from pipeline stages
+    .es_has_tlb_op  (es_has_tlb_op  ),
+    .ms_has_tlb_op  (ms_has_tlb_op  ),
+    //Vaddr
+    .crmd_da        (crmd_da        ),
+    .crmd_pg        (crmd_pg        ),
+    .crmd_plv       (crmd_plv       ),
+    .crmd_datm      (crmd_datm      ),
+    .dmw0_plv0      (dmw0_plv0      ),
+    .dmw0_plv3      (dmw0_plv3      ),
+    .dmw0_mat       (dmw0_mat       ),
+    .dmw1_plv0      (dmw1_plv0      ),
+    .dmw1_plv3      (dmw1_plv3      ),
+    .dmw1_mat       (dmw1_mat       ),
+    .dmw0_vseg      (dmw0_vseg      ),
+    .dmw0_pseg      (dmw0_pseg      ),
+    .dmw1_vseg      (dmw1_vseg      ),
+    .dmw1_pseg      (dmw1_pseg      ),
+    //vaddr entry
+    .va_cancel      (va_cancel      ),
+    .es_br_flush    (es_br_flush    ),
+    .ds_es_br_op    (ds_es_br_op    ),
+    .ds_es_br_offs  (ds_es_br_offs  )
+);
+// EXE stage
+exe_stage exe_stage(
+    .clk            (clk            ),
+    .reset          (reset          ),
+    //allowin
+    .ms_allowin     (ms_allowin     ),
+    .es_allowin     (es_allowin     ),
+    //from ds
+    .ds_to_es_valid (ds_to_es_valid ),
+    .ds_to_es_bus   (ds_to_es_bus   ),
+    //to ms
+    .es_to_ms_valid (es_to_ms_valid ),
+    .es_to_ms_bus   (es_to_ms_bus   ),
+    // data sram interface
+    .data_sram_req  (data_sram_req  ),
+    .data_sram_wr   (data_sram_wr   ),
+    .data_sram_size (data_sram_size ),
+    .data_sram_wstrb(data_sram_wstrb),
+    .data_sram_addr (data_sram_addr ),
+    .data_sram_wdata(data_sram_wdata),
+    .data_sram_addr_ok(data_sram_addr_ok),
+    .es_mem_type    (data_mem_type  ),
+    
+    .es_to_ds_dest  (es_to_ds_dest  ),
+    .es_to_ds_value (es_to_ds_value ),
+    .mem_data       (mem_data       ),
+    .es_csr_we      (csr_we         ),
+    .es_csr_wnum    (csr_wnum       ),
+    .es_csr_wdata   (csr_wdata      ),
+    .es_is_ex       (es_is_ex       ),
+    .is_ex          (is_ex          ),
+    .ms_is_ex       (ms_is_ex       ),
+    .ws_idle_op      (ws_idle_op     ),
+    .idle_lock       (idle_lock      ),
+    .has_int         (has_int        ),
+    .es_has_tlb_op  (es_has_tlb_op  ),
+    //CACOP
+    .cacop_valid (cacop_valid),
+    .cacop_code  (cacop_code ),
+    .ibar_flush  (ibar_flush ),
+    //vaddr entry
+    .va_cancel      (va_cancel      ),
+    .va_cancel_entry(va_cancel_entry),
+    .ds_es_br_op    (ds_es_br_op    ),
+    .ds_es_br_offs  (ds_es_br_offs  ),
+    .es_br_flush    (es_br_flush    ),
+    .es_br_target   (es_br_target   ),
+    .LLbit          (LLbit_fwd      )
+);
+// MEM stage
+mem_stage mem_stage(
+    .clk            (clk            ),
+    .reset          (reset          ),
+    //allowin
+    .ws_allowin     (ws_allowin     ),
+    .ms_allowin     (ms_allowin     ),
+    //from es
+    .es_to_ms_valid (es_to_ms_valid ),
+    .es_to_ms_bus   (es_to_ms_bus   ),
+    //to ws
+    .ms_to_ws_valid (ms_to_ws_valid ),
+    .ms_to_ws_bus   (ms_to_ws_bus   ),
+    //from data-sram
+    .data_sram_rdata(data_sram_rdata),
+    .data_sram_data_ok(data_sram_data_ok),
+    
+    .ms_to_ds_dest  (ms_to_ds_dest  ),
+    .ms_to_ds_value (ms_to_ds_value ),
+    .ms_ld_valid    (ms_ld_valid    ),
+    .is_ex          (is_ex          ),
+    .ms_is_ex       (ms_is_ex       ),
+    .ws_idle_op      (ws_idle_op     ),
+    .idle_lock       (idle_lock      ),
+    .ms_csr_we      (ms_csr_we      ),
+    .ms_csr_wnum    (ms_csr_wnum    ),
+    .ms_has_tlb_op  (ms_has_tlb_op  )
+);
+// WB stage
+wb_stage wb_stage(
+    .clk            (clk            ),
+    .reset          (reset          ),
+    //allowin
+    .ws_allowin     (ws_allowin     ),
+    //from ms
+    .ms_to_ws_valid (ms_to_ws_valid ),
+    .ms_to_ws_bus   (ms_to_ws_bus   ),
+    //to rf: for write back
+    .ws_to_rf_bus   (ws_to_rf_bus   ),
+    //trace debug interface
+    .debug_wb_pc      (debug_wb_pc      ),
+    .debug_wb_rf_we   (debug_wb_rf_we   ),
+    .debug_wb_rf_wnum (debug_wb_rf_wnum ),
+    .debug_wb_rf_wdata(debug_wb_rf_wdata),
+    .ws_to_ds_dest    (ws_to_ds_dest    ),
+    .ws_to_ds_value   (ws_to_ds_value   ),
+    //ex
+    .is_ex            (is_ex            ),
+    .has_int          (has_int          ),
+    .idle_lock        (idle_lock        ),
+    //to csr(ex)
+    .ws_ertn_flush    (ertn_flush       ),
+    .ws_ex            (ws_ex            ),
+    .ws_pc            (ws_pc            ),
+    .ws_ecode         (ecode            ),
+    .ws_esubcode      (esubcode         ),
+    .ws_badv          (ws_badv          ),
+    .vaddr_ex         (vaddr_ex         ),
+    .error_addr       (error_addr       ),
+    .ws_inst_ll_w     (ws_inst_ll_w     ),
+    .ws_inst_sc_w     (ws_inst_sc_w     ),
+    .ws_csr_we        (ws_csr_we        ),
+    .ws_csr_wnum      (ws_csr_wnum      ),
+    .ws_csr_wdata     (ws_csr_wdata     ),
+    .ws_is_cnt_inst   (ws_is_cnt_inst   ),
+    .ws_is_csr_rstat  (ws_is_csr_rstat  ),
+    .ws_idle_op       (ws_idle_op       ),
+    .ws_is_tlbfill    (ws_is_tlbfill    ),
+    .ws_tlbfill_index (ws_tlbfill_index ),
+    // Deferred TLB write outputs from WB stage
+    .ws_tlb_we        (we              ),
+    .ws_we_tlbidx     (we_tlbidx       ),
+    .ws_we_tlbehi     (we_tlbehi       ),
+    .ws_we_tlbelo0    (we_tlbelo0      ),
+    .ws_we_tlbelo1    (we_tlbelo1      ),
+    .ws_we_asid       (we_asid         ),
+    .ws_wd_tlbidx     (wd_tlbidx       ),
+    .ws_wd_tlbehi     (wd_tlbehi       ),
+    .ws_wd_tlbelo0    (wd_tlbelo0      ),
+    .ws_wd_tlbelo1    (wd_tlbelo1      ),
+    .ws_wd_asid       (wd_asid         ),
+    .ws_w_e           (w_e             ),
+    .ws_w_vppn        (w_vppn          ),
+    .ws_w_ps          (w_ps            ),
+    .ws_w_asid_out    (w_asid          ),
+    .ws_w_g           (w_g             ),
+    .ws_w_ppn0        (w_ppn0          ),
+    .ws_w_plv0        (w_plv0          ),
+    .ws_w_mat0        (w_mat0          ),
+    .ws_w_d0          (w_d0            ),
+    .ws_w_v0          (w_v0            ),
+    .ws_w_ppn1        (w_ppn1          ),
+    .ws_w_plv1        (w_plv1          ),
+    .ws_w_mat1        (w_mat1          ),
+    .ws_w_d1          (w_d1            ),
+    .ws_w_v1          (w_v1            ),
+    .ws_w_index       (w_index         )
+);
+//CSR regfile
+CSR_regfile u_csr(
+    //wr
+    .clk    (clk             ),
+    .reset  (reset           ),
+    .rnum   (csr_rnum        ),
+    .rdata  (csr_rdata       ),
+    .we     (ws_csr_we       ),
+    .wnum   (ws_csr_wnum     ),
+    .wdata  (ws_csr_wdata    ),
+    //ex
+    .ertn_flush (ertn_flush ),
+    .wb_ex      (ws_ex      ),
+    .wb_pc      (ws_pc      ),
+    .wb_ecode   (ecode      ),
+    .wb_esubcode(esubcode   ),
+    .ex_entry   (ex_entry   ),
+    .has_int    (has_int    ),
+    .wb_badv    (ws_badv    ),
+    .vaddr_ex   (vaddr_ex   ),
+    .error_addr (error_addr ),
+    .cntid      (cntid      ),
+    //tlb_inst
+    .csr_asid        (csr_asid       ),
+    .csr_tlbehi      (csr_tlbehi     ),
+    .csr_tlbelo0     (csr_tlbelo0    ),
+    .csr_tlbelo1     (csr_tlbelo1    ),
+    .csr_tlbidx      (csr_tlbidx     ),
+    .csr_estate      (csr_estate     ),
+    .we_tlbidx       (we_tlbidx      ),
+    .we_tlbehi       (we_tlbehi      ),
+    .we_tlbelo0      (we_tlbelo0     ),
+    .we_tlbelo1      (we_tlbelo1     ),
+    .we_asid         (we_asid        ),
+    .wd_tlbidx       (wd_tlbidx      ),
+    .wd_tlbehi       (wd_tlbehi      ),
+    .wd_tlbelo0      (wd_tlbelo0     ),
+    .wd_tlbelo1      (wd_tlbelo1     ),
+    .wd_asid         (wd_asid        ),
+    .crmd_da         (crmd_da        ),
+    .crmd_pg         (crmd_pg        ),
+    .crmd_plv        (crmd_plv       ),
+    .crmd_datm       (crmd_datm      ),
+    .dmw0_plv0       (dmw0_plv0      ),
+    .dmw0_plv3       (dmw0_plv3      ),
+    .dmw0_mat        (dmw0_mat       ),
+    .dmw1_plv0       (dmw1_plv0      ),
+    .dmw1_plv3       (dmw1_plv3      ),
+    .dmw1_mat        (dmw1_mat       ),
+    .dmw0_vseg       (dmw0_vseg      ),
+    .dmw0_pseg       (dmw0_pseg      ),
+    .dmw1_vseg       (dmw1_vseg      ),
+    .dmw1_pseg       (dmw1_pseg      ),
+    .LLbit           (LLbit_fwd      ),
+    .llbctl_wcllb    (llbctl_wcllb   ),
+    .llbctl_klo      (llbctl_klo     ),
+    .hw_int          (hw_int         )
+    );
+//cnt
+timer time_cnt_0(
+    .reset      (reset      ),
+    .clk        (clk        ),
+    .cntvh      (cntvh      ),
+    .cntvl      (cntvl      )
+);
+//tlb
+tlb #(.TLBNUM(16)) tlb (
+    .clk         (clk        ),
+    // srch 0
+    .s0_vppn     (s0_vppn    ),
+    .s0_va_bit12 (s0_va_bit12),
+    .s0_asid     (s0_asid    ),
+    .s0_found    (s0_found   ),
+    .s0_index    (s0_index   ),
+    .s0_ppn      (s0_ppn     ),
+    .s0_ps       (s0_ps      ),
+    .s0_plv      (s0_plv     ),
+    .s0_mat      (s0_mat     ),
+    .s0_d        (s0_d       ),
+    .s0_v        (s0_v       ),
+    // srch 1
+    .s1_vppn     (s1_vppn    ),
+    .s1_va_bit12 (s1_va_bit12),
+    .s1_asid     (s1_asid    ),
+    .s1_found    (s1_found   ),
+    .s1_index    (s1_index   ),
+    .s1_ppn      (s1_ppn     ),
+    .s1_ps       (s1_ps      ),
+    .s1_plv      (s1_plv     ),
+    .s1_mat      (s1_mat     ),
+    .s1_d        (s1_d       ),
+    .s1_v        (s1_v       ),
+    // inv
+    .invtlb_valid(invtlb_valid),
+    .invtlb_op   (invtlb_op   ),
+    // wr
+    .we          (we         ),
+    .w_index     (w_index    ),
+    .w_e         (w_e        ),
+    .w_vppn      (w_vppn     ),
+    .w_ps        (w_ps       ),
+    .w_asid      (w_asid     ),
+    .w_g         (w_g        ),
+    .w_ppn0      (w_ppn0     ),
+    .w_plv0      (w_plv0     ),
+    .w_mat0      (w_mat0     ),
+    .w_d0        (w_d0       ),
+    .w_v0        (w_v0       ),
+    .w_ppn1      (w_ppn1     ),
+    .w_plv1      (w_plv1     ),
+    .w_mat1      (w_mat1     ),
+    .w_d1        (w_d1       ),
+    .w_v1        (w_v1       ),
+    // rd
+    .r_index     (r_index    ),
+    .r_e         (r_e        ),
+    .r_vppn      (r_vppn     ),
+    .r_ps        (r_ps       ),
+    .r_asid      (r_asid     ),
+    .r_g         (r_g        ),
+    .r_ppn0      (r_ppn0     ),
+    .r_plv0      (r_plv0     ),
+    .r_mat0      (r_mat0     ),
+    .r_d0        (r_d0       ),
+    .r_v0        (r_v0       ),
+    .r_ppn1      (r_ppn1     ),
+    .r_plv1      (r_plv1     ),
+    .r_mat1      (r_mat1     ),
+    .r_d1        (r_d1       ),
+    .r_v1        (r_v1       )
+);
+endmodule
