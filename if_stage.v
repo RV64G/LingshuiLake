@@ -245,15 +245,15 @@ assign fs_to_ds_bus = fs_to_ds_bus_r_valid ? fs_to_ds_bus_r
 
 // pre-IF stage
 reg         error_faddr_r;
-reg  [31:0] fs_pc_r;
+reg  [31:0] fetch_fault_pc_r;
 always @(posedge clk) begin
     if(reset) begin
         error_faddr_r <=  1'b0;
-        fs_pc_r       <= 32'b0;
+        fetch_fault_pc_r <= 32'b0;
     end
     else begin
         error_faddr_r <= fetch_error_faddr | fetch_vaddr_ex;
-        fs_pc_r       <= fs_pc;
+        fetch_fault_pc_r <= nextpc;
     end
 end
 
@@ -263,7 +263,7 @@ assign pre_ready_go = ~ext_case1 && (inst_sram_req & inst_sram_addr_ok);//ext_ca
 assign seq_pc = fs_pc + 3'h4;
 assign nextpc = fs_ex       ? fs_ex_entry
               : br_taken && (fs_valid | bd_done) ? br_target
-              : error_faddr_r ? fs_pc_r
+              : error_faddr_r ? fetch_fault_pc_r
                               : seq_pc;
 // Architectural ADEF for fetch is based on the virtual PC.  The 0x00f000xx
 // physical-address check is a board decode-hole guard, not a TLB exception.
