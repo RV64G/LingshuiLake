@@ -596,7 +596,10 @@ random_index #(.WIDTH(4),
 );
 assign ds_w_index = ({4{inst_tlbfill}} & tlbfill_index)
                   | ({4{inst_tlbwr  }} & tlbwr_index  );
-assign ds_w_e    = (csr_estate[21:16] == 6'h3f) || ~csr_tlbidx[31];
+// TLBFILL is used after TLBSRCH misses in Linux __update_tlb as well as in
+// refill handlers.  In both cases it creates a valid random TLB entry; TLBWR
+// is the operation that honors CSR.TLBIDX.NE to write an invalid indexed entry.
+assign ds_w_e    = inst_tlbfill || (inst_tlbwr && ~csr_tlbidx[31]);
 assign ds_w_vppn = csr_tlbehi[31:13];
 assign ds_w_ps   = csr_tlbidx[29:24];
 assign ds_w_asid = csr_asid[9:0];
