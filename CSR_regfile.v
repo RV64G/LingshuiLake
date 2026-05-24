@@ -338,9 +338,11 @@ always @(posedge clk) begin
     // 5. TLBָ��д��
     else begin
         if(we_tlbidx) begin
-            // TLBSRCH: writes Index + NE only; TLBRD: writes PS + NE only (Index preserved)
-            // Distinguish by we_tlbehi: TLBRD asserts both we_tlbidx and we_tlbehi
-            if(!we_tlbehi) rf[5'h0f][ 4: 0] <= wd_tlbidx[ 4: 0]; // Index for TLBSRCH only
+            // TLBSRCH hit writes Index + NE. On a miss, keep the old Index and
+            // only set NE; Linux/NEMU depend on this architected behavior.
+            // TLBRD writes PS + NE only and preserves Index.
+            // Distinguish by we_tlbehi: TLBRD asserts both we_tlbidx and we_tlbehi.
+            if(!we_tlbehi && !wd_tlbidx[31]) rf[5'h0f][ 4: 0] <= wd_tlbidx[ 4: 0]; // Index for TLBSRCH hit only
             if( we_tlbehi) rf[5'h0f][29:24] <= wd_tlbidx[29:24]; // PS for TLBRD only
             rf[5'h0f][   31] <= wd_tlbidx[   31];
         end
