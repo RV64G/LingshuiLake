@@ -4,18 +4,19 @@
 
     `define BR_BUS_WD       33
     `define FS_TO_DS_BUS_WD 105  //64 + 33ADEF + 7ecode + 1vaddr_ex
-    `define DS_TO_ES_BUS_WD 419 //413 + 5 (inst_tlbfill[1] + tlbfill_index[4])
+    `define TLB_IDX_W       5
+    `define DS_TO_ES_BUS_WD 456 // 32-entry TLB plus deferred INVTLB commit fields
                                  //   + 2 (is_cnt_inst, is_csr_rstat)
                                  //   + 16csr_num + 1wb_is_csr + 32csr_value + 1src_is_andn
                                  //   + 2ex + 7ecode + 9esubcode + 33ADEF
-                                 //   + 4csr_tlb_we + 4ds_index + 6ds_ps + 1ds_ne
+                                 //   + 4csr_tlb_we + 5ds_index + 6ds_ps + 1ds_ne
                                  //   + 1ds_e + 19ds_vppn + 10ds_asid + 1ds_g
                                  //   + 20ds_ppn0 + 2ds_plv0 + 2ds_mat0 + 1ds_d0 + 1ds_v0
                                  //   + 20ds_ppn1 + 2ds_plv1 + 2ds_mat1 + 1ds_d1 + 1ds_v1
                                  //   + 1ds_tlb_we + 1we_asid + 32mem_paddr + 5vaddr_ex + 1mem_type
                                  //   + 6CACOP
-    `define ES_TO_MS_BUS_WD 355 //323 + 32 (data_sram_addr_pa for difftest load event)
-    `define MS_TO_WS_BUS_WD 314 //281 + 33 (data_addr_pa[32] + res_from_mem[1] for difftest load event)
+    `define ES_TO_MS_BUS_WD 464 // 32-entry TLB plus store-difftest and deferred INVTLB commit fields
+    `define MS_TO_WS_BUS_WD 423 // 32-entry TLB plus store-difftest and deferred INVTLB commit fields
     `define WS_TO_RF_BUS_WD 38
     
     // 控制状态寄存器地址

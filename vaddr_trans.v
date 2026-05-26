@@ -22,6 +22,7 @@ module vaddr_trans(
     output wire [ 9:0]  s_asid    ,
     input  wire         s_found   ,
     input  wire [19:0]  s_ppn     ,
+    input  wire [ 5:0]  s_ps      ,
     input  wire [ 1:0]  s_plv     ,
     input  wire [ 1:0]  s_mat     ,
     input  wire         s_d       ,
@@ -74,7 +75,8 @@ assign is_tlb     = ~(is_dmw0 | is_dmw1) && ~is_drct && ~miss && ~ex_plv && ~ex_
 assign s_vppn     = vaddr[31:13];
 assign s_va_bit12 = vaddr[12];
 assign s_asid     = asid;
-assign tlb_paddr   = {s_ppn, vaddr[11:0]};
+assign tlb_paddr   = (s_ps == 6'd12) ? {s_ppn, vaddr[11:0]}
+                                     : {s_ppn[19:10], vaddr[21:0]};
 
 assign paddr = is_drct ? vaddr
              : is_dmw0 ? dmw_paddr0

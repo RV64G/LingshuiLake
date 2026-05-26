@@ -49,6 +49,7 @@ module if_stage(
     output wire [ 9:0]  s0_asid    ,
     input  wire         s0_found   ,
     input  wire [19:0]  s0_ppn     ,
+    input  wire [ 5:0]  s0_ps      ,
     input  wire [ 1:0]  s0_plv     ,
     input  wire [ 1:0]  s0_mat     ,
     input  wire         s0_d       ,
@@ -87,7 +88,7 @@ reg  [31:0] fs_pc;
 
 wire        fetch_error_faddr;
 wire        fetch_priv_adef;
-wire        fetch_paddr_hole_adef;
+// wire        fetch_paddr_hole_adef;
 reg         fs_vaddr_ex;
 reg  [ 6:0] fs_ecode;
 reg         fs_error_faddr;
@@ -265,11 +266,15 @@ assign nextpc = fs_ex       ? fs_ex_entry
               : br_taken && (fs_valid | bd_done) ? br_target
               : error_faddr_r ? fetch_fault_pc_r
                               : seq_pc;
-// Architectural ADEF for fetch is based on the virtual PC.  The 0x00f000xx
-// physical-address check is a board decode-hole guard, not a TLB exception.
+// Architectural fetch ADEF is based on the virtual PC.  Do not turn physical
+// decode holes into CPU ADEF here: NEMU/difftest does not model board-specific
+// address holes as architectural IF exceptions, and doing so can mask TLBR/PIF/PPI.
+// Keep the old board-hole check visible for future work.  If we need this
+// protection later, it should guard/handle the SRAM request after translation,
+// not be ORed into fetch_error_faddr as an architectural ADEF source.
+// assign fetch_paddr_hole_adef = ~fs_ex && (next_paddr[31:8] == 24'h00f000);
 assign fetch_priv_adef      = ~fs_ex && (crmd_plv != 2'b00) && nextpc[31];
-assign fetch_paddr_hole_adef = ~fs_ex && (next_paddr[31:8] == 24'h00f000);
-assign fetch_error_faddr = ~(nextpc[1:0] == 2'b00) | fetch_priv_adef | fetch_paddr_hole_adef;
+assign fetch_error_faddr = ~(nextpc[1:0] == 2'b00) | fetch_priv_adef;
 assign fetch_vaddr_ex = (tlb_miss | ex_v | ex_plv) && ~fetch_error_faddr;
 assign fetch_ecode = tlb_miss ? 7'h3f
                    : ex_v     ? 7'h03
@@ -281,12 +286,15 @@ vaddr_trans inst_vaddr(
     .crmd_da      (crmd_da   ),
     .crmd_pg      (crmd_pg   ),
     .crmd_plv     (crmd_plv  ),
+    .crmd_datm    (2'b0      ),
     .asid         (asid      ),
     //dmw
     .dmw0_plv0    (dmw0_plv0 ),
     .dmw0_plv3    (dmw0_plv3 ),
+    .dmw0_mat     (2'b0      ),
     .dmw1_plv0    (dmw1_plv0 ),
     .dmw1_plv3    (dmw1_plv3 ),
+    .dmw1_mat     (2'b0      ),
     .dmw0_vseg    (dmw0_vseg ),
     .dmw0_pseg    (dmw0_pseg ),
     .dmw1_vseg    (dmw1_vseg ),
@@ -297,6 +305,7 @@ vaddr_trans inst_vaddr(
     .s_asid       (s0_asid    ),
     .s_found      (s0_found   ),
     .s_ppn        (s0_ppn     ),
+    .s_ps         (s0_ps      ),
     .s_plv        (s0_plv     ),
     .s_mat        (s0_mat     ),
     .s_d          (s0_d       ),
@@ -304,9 +313,10 @@ vaddr_trans inst_vaddr(
     //addr
     .vaddr        (nextpc    ),
     .paddr        (next_paddr),
+    .mem_type     (          ),
     .ex_plv       (ex_plv    ),
     .ex_v         (ex_v      ),
-    //.ex_d         (ex_d      ),
+    .ex_d         (          ),
     .miss         (tlb_miss  )
 );
 

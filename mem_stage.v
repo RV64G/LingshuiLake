@@ -99,8 +99,12 @@ wire ms_is_ldr;
 wire [31:0] ms_old_rd_value;
 
 // TLBFILL pass-through
+wire        ms_invtlb;
+wire [ 4:0] ms_invtlb_op;
+wire [ 9:0] ms_invtlb_asid;
+wire [18:0] ms_invtlb_vppn;
 wire        ms_is_tlbfill;
-wire [ 3:0] ms_tlbfill_index;
+wire [`TLB_IDX_W -1:0] ms_tlbfill_index;
 wire        ms_idle;
 
 // Deferred TLB write data pass-through
@@ -111,7 +115,7 @@ wire        ms_we_tlbelo0;
 wire        ms_we_tlbelo1;
 wire        ms_we_asid_f;
 wire        ms_tlb_ne;
-wire [ 3:0] ms_tlb_index;
+wire [`TLB_IDX_W -1:0] ms_tlb_index;
 wire        ms_tlb_e;
 wire [18:0] ms_tlb_vppn;
 wire [ 5:0] ms_tlb_ps;
@@ -128,12 +132,15 @@ wire [ 1:0] ms_tlb_mat1;
 wire        ms_tlb_d1;
 wire        ms_tlb_v1;
 
-assign ms_has_tlb_op = ms_valid & (ms_tlb_we | ms_we_tlbidx | ms_we_tlbehi | ms_we_tlbelo0 | ms_we_tlbelo1 | ms_we_asid_f);
+assign ms_has_tlb_op = ms_valid & (ms_tlb_we | ms_invtlb | ms_we_tlbidx | ms_we_tlbehi | ms_we_tlbelo0 | ms_we_tlbelo1 | ms_we_asid_f);
 
 // CSR write pass-through
 wire        ms_csr_we_r;
 wire [15:0] ms_csr_wnum_r;
 wire [31:0] ms_csr_wdata;
+wire [31:0] ms_st_data;
+wire [ 7:0] ms_inst_st_en;
+wire [31:0] ms_st_vaddr;
 
 always @(posedge clk)begin
     if(reset) begin
@@ -155,7 +162,14 @@ assign ms_is_ex    = ms_ex | ms_ertn_flush && ms_valid;
 assign ms_csr_we  = ms_csr_we_r & ms_valid;
 assign ms_csr_wnum = ms_csr_wnum_r;
 
-assign {ms_data_addr_pa,  //354:323
+assign {ms_invtlb      ,
+	        ms_invtlb_op   ,
+	        ms_invtlb_asid ,
+	        ms_invtlb_vppn ,
+	        ms_st_data      ,  //426:395
+	        ms_inst_st_en   ,  //394:387
+	        ms_st_vaddr     ,  //386:355
+	        ms_data_addr_pa,  //354:323
         ms_idle         ,  //322
         // Deferred TLB write data (100 bits) [321:222]
         ms_tlb_we      ,  //321
@@ -227,7 +241,14 @@ wire [31:0] mem_result;
 wire [31:0] ms_final_result;
 
 assign ms_to_ws_bus = ms_bus_reg_valid ? ms_to_ws_bus_r
-                    : {ms_data_addr_pa ,  //313:282
+	                    : {ms_invtlb      ,
+	                       ms_invtlb_op   ,
+	                       ms_invtlb_asid ,
+	                       ms_invtlb_vppn ,
+	                       ms_st_data      ,  //385:354
+	                       ms_inst_st_en   ,  //353:346
+	                       ms_st_vaddr     ,  //345:314
+	                       ms_data_addr_pa ,  //313:282
                        ms_res_from_mem ,  //281
                        ms_idle         ,  //280
                        // Deferred TLB write data (100 bits) [279:180]

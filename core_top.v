@@ -136,7 +136,10 @@ wire        dbg_wb_ws_ex   = u_mycpu_top.core_with_caches.cpu_core.ws_ex;
 wire [ 6:0] dbg_wb_ecode   = u_mycpu_top.core_with_caches.cpu_core.ecode;
 wire [31:0] dbg_csr_crmd   = u_mycpu_top.core_with_caches.cpu_core.u_csr.rf[5'h01];
 wire [31:0] dbg_csr_prmd   = u_mycpu_top.core_with_caches.cpu_core.u_csr.rf[5'h02];
-wire [31:0] dbg_csr_estat  = u_mycpu_top.core_with_caches.cpu_core.u_csr.rf[5'h04];
+wire [31:0] csr_estat_raw  = u_mycpu_top.core_with_caches.cpu_core.u_csr.rf[5'h04];
+wire [ 7:0] csr_hw_int_masked = intrpt & 8'h1f;
+wire [31:0] csr_estat_combined = {csr_estat_raw[31:10], csr_hw_int_masked, csr_estat_raw[1:0]};
+wire [31:0] dbg_csr_estat  = csr_estat_combined;
 wire [31:0] dbg_csr_era    = u_mycpu_top.core_with_caches.cpu_core.u_csr.rf[5'h05];
 wire [31:0] dbg_csr_badv   = u_mycpu_top.core_with_caches.cpu_core.u_csr.rf[5'h06];
 wire        dbg_cpu_plv3   = dbg_csr_crmd[1:0] == 2'b11;
@@ -551,15 +554,18 @@ wire        wb_ws_ex        = u_mycpu_top.core_with_caches.cpu_core.ws_ex;
 wire        wb_ertn_flush   = u_mycpu_top.core_with_caches.cpu_core.ertn_flush;
 wire [ 6:0] wb_ecode        = u_mycpu_top.core_with_caches.cpu_core.ecode;
 wire [31:0] wb_ws_pc        = u_mycpu_top.core_with_caches.cpu_core.ws_pc;
-wire [31:0] wb_estat        = u_mycpu_top.core_with_caches.cpu_core.u_csr.rf[5'h04];
+wire [31:0] wb_estat        = csr_estat_combined;
 // Difftest pipeline signals from WB stage
 wire        wb_is_cnt_inst  = u_mycpu_top.core_with_caches.cpu_core.ws_is_cnt_inst;
 wire        wb_is_csr_rstat = u_mycpu_top.core_with_caches.cpu_core.ws_is_csr_rstat;
 wire        wb_is_tlbfill   = u_mycpu_top.core_with_caches.cpu_core.ws_is_tlbfill;
-wire [ 3:0] wb_tlbfill_idx  = u_mycpu_top.core_with_caches.cpu_core.ws_tlbfill_index;
+wire [ 4:0] wb_tlbfill_idx  = u_mycpu_top.core_with_caches.cpu_core.ws_tlbfill_index;
 // Load event signals from WB stage (for peripheral address sync)
 wire        wb_res_from_mem = u_mycpu_top.core_with_caches.cpu_core.wb_stage.ws_res_from_mem_f;
 wire [31:0] wb_data_addr_pa = u_mycpu_top.core_with_caches.cpu_core.wb_stage.ws_data_addr_pa;
+wire [ 7:0] wb_inst_st_en   = u_mycpu_top.core_with_caches.cpu_core.wb_stage.ws_inst_st_en;
+wire [31:0] wb_st_vaddr     = u_mycpu_top.core_with_caches.cpu_core.wb_stage.ws_st_vaddr;
+wire [31:0] wb_st_data      = u_mycpu_top.core_with_caches.cpu_core.wb_stage.ws_st_data;
 // Only report loads to peripheral addresses (CONFREG 0x1fafxxxx, UART 0x1fe0xxxx)
 // RAM loads at 0x1c000000+ must NOT trigger DifftestLoadEvent register sync
 wire        wb_is_peripheral_load = wb_res_from_mem &&
@@ -584,9 +590,13 @@ reg [63:0]  cmt_timer_64;    // 64-bit stable counter value
 reg         cmt_csr_rstat;   // CSRRD/CSRWR/CSRXCHG reading ESTAT
 reg [31:0]  cmt_csr_data;    // ESTAT value for sync
 reg         cmt_is_tlbfill;  // TLBFILL instruction
-reg [ 3:0]  cmt_tlbfill_idx; // TLBFILL random index
+reg [ 4:0]  cmt_tlbfill_idx; // TLBFILL random index
 reg         cmt_ld_en;       // Load instruction commit
 reg [31:0]  cmt_ld_paddr;    // Load physical address
+reg [ 7:0]  cmt_st_en;       // Store instruction commit
+reg [31:0]  cmt_st_paddr;    // Store physical address
+reg [31:0]  cmt_st_vaddr;    // Store virtual address
+reg [31:0]  cmt_st_data;     // Store data in active byte lanes
 
 always @(posedge aclk) begin
     if (!aresetn) begin
@@ -603,10 +613,14 @@ always @(posedge aclk) begin
         cmt_timer_64 <= 64'd0;
         cmt_csr_rstat<= 1'b0;
         cmt_csr_data <= 32'd0;
-        cmt_is_tlbfill  <= 1'b0;
-        cmt_tlbfill_idx <= 4'd0;
-        cmt_ld_en       <= 1'b0;
-        cmt_ld_paddr    <= 32'd0;
+	        cmt_is_tlbfill  <= 1'b0;
+	        cmt_tlbfill_idx <= 5'd0;
+	        cmt_ld_en       <= 1'b0;
+	        cmt_ld_paddr    <= 32'd0;
+	        cmt_st_en       <= 8'd0;
+	        cmt_st_paddr    <= 32'd0;
+	        cmt_st_vaddr    <= 32'd0;
+	        cmt_st_data     <= 32'd0;
     end else begin
         cmt_valid    <= wb_ws_valid && !wb_ws_ex;
         cmt_ex       <= wb_ws_valid && wb_ws_ex;
@@ -622,12 +636,16 @@ always @(posedge aclk) begin
                                        : wb_timer_64;
         cmt_csr_rstat<= wb_is_csr_rstat;
         cmt_csr_data <= wb_estat;
-        cmt_is_tlbfill  <= wb_is_tlbfill;
-        cmt_tlbfill_idx <= wb_tlbfill_idx;
-        cmt_ld_en       <= wb_ws_valid && !wb_ws_ex && !wb_ertn_flush && wb_is_peripheral_load;
-        cmt_ld_paddr    <= wb_data_addr_pa;
-    end
-end
+	        cmt_is_tlbfill  <= wb_is_tlbfill;
+	        cmt_tlbfill_idx <= wb_tlbfill_idx;
+	        cmt_ld_en       <= wb_ws_valid && !wb_ws_ex && !wb_ertn_flush && wb_is_peripheral_load;
+	        cmt_ld_paddr    <= wb_data_addr_pa;
+	        cmt_st_en       <= (wb_ws_valid && !wb_ws_ex && !wb_ertn_flush) ? wb_inst_st_en : 8'd0;
+	        cmt_st_paddr    <= wb_data_addr_pa;
+	        cmt_st_vaddr    <= wb_st_vaddr;
+	        cmt_st_data     <= wb_st_data;
+	    end
+	end
 
 wire cmt_excp_valid = cmt_ex;
 
@@ -675,6 +693,61 @@ wire        dbg_dcache_dok_f  = u_mycpu_top.core_with_caches.dcache.data_ok_f;
 wire        dbg_dcache_dok_r  = u_mycpu_top.core_with_caches.dcache.data_ok_r;
 wire [3:0]  dbg_dcache_state  = u_mycpu_top.core_with_caches.dcache.main_state;
 wire [3:0]  dbg_dcache_rwe    = u_mycpu_top.core_with_caches.dcache.refill_bank_we;
+
+`ifdef VERILATOR_DEBUG_PRINT
+wire [31:0] dbg_csr_eentry = u_mycpu_top.core_with_caches.cpu_core.u_csr.rf[5'h07];
+wire        dbg_core_is_ex = u_mycpu_top.core_with_caches.cpu_core.is_ex;
+wire        dbg_pme_focus_csr_hit =
+       (dbg_csr_era == 32'h0014b1b8)
+    || (dbg_csr_badv == 32'h007ab5e4);
+wire        dbg_pme_focus_pc_hit =
+       (wb_ws_valid && (debug_wb_pc == 32'h0014b13c
+                     || debug_wb_pc == 32'h0014b1b8
+                     || (debug_wb_pc == 32'ha0214000 && dbg_pme_focus_csr_hit)))
+    || (cmt_valid && (cmt_pc == 32'h0014b13c
+                   || cmt_pc == 32'h0014b1b8
+                   || (cmt_pc == 32'ha0214000 && dbg_pme_focus_csr_hit)))
+    || (cmt_ex && cmt_pc == 32'h0014b1b8 && cmt_ecode == 7'h04);
+
+reg [6:0] pme_focus_ctr;
+reg       pme_focus_pc_hit_d;
+reg       pme_focus_csr_hit_d;
+reg [3:0] pme_focus_events;
+wire      dbg_pme_focus_start =
+          ((dbg_pme_focus_pc_hit  && !pme_focus_pc_hit_d)
+        || (dbg_pme_focus_csr_hit && !pme_focus_csr_hit_d))
+       && pme_focus_events < 4'd8;
+always @(posedge aclk) begin
+    if (!aresetn) begin
+        pme_focus_ctr    <= 7'd0;
+        pme_focus_pc_hit_d  <= 1'b0;
+        pme_focus_csr_hit_d <= 1'b0;
+        pme_focus_events <= 4'd0;
+    end else begin
+        pme_focus_pc_hit_d  <= dbg_pme_focus_pc_hit;
+        pme_focus_csr_hit_d <= dbg_pme_focus_csr_hit;
+        if (dbg_pme_focus_start) begin
+            pme_focus_ctr    <= 7'd64;
+            pme_focus_events <= pme_focus_events + 1'b1;
+        end else if (pme_focus_ctr != 7'd0) begin
+            pme_focus_ctr <= pme_focus_ctr - 1'b1;
+        end
+    end
+
+    if (aresetn && (dbg_pme_focus_start || pme_focus_ctr != 7'd0)) begin
+        if (dbg_pme_focus_start) begin
+            $display("[PME-FOCUS-START] t=%0t event=%0d", $time, pme_focus_events + 1'b1);
+        end
+        $display("[PME-FOCUS] t=%0t raw={v=%b pc=%h ex=%b ertn=%b ecode=%02h} cmt={v=%b ex=%b ertn=%b pc=%h ecode=%02h} csr={era=%h badv=%h estat=%h eentry=%h} pipe={is_ex=%b ms_v=%b ms_pc=%h ms2ws=%b ms_reg=%b es_v=%b es_pc=%h ds_v=%b}",
+                 $time,
+                 wb_ws_valid, debug_wb_pc, wb_ws_ex, wb_ertn_flush, wb_ecode,
+                 cmt_valid, cmt_ex, cmt_ertn, cmt_pc, cmt_ecode,
+                 dbg_csr_era, dbg_csr_badv, csr_estat_combined, dbg_csr_eentry,
+                 dbg_core_is_ex, dbg_ms_valid, dbg_ms_pc, dbg_ms_to_ws_v,
+                 dbg_ms_bus_reg_v, dbg_es_valid, dbg_es_pc, dbg_ds_valid);
+    end
+end
+`endif
 
 // Track last normally-committed PC and detect duplicate commits
 reg [31:0] dup_last_pc;
@@ -748,7 +821,7 @@ DifftestInstrCommit u_difftest_commit(
     .instr          (32'd0                        ),
     .skip           (1'b0                         ),
     .is_TLBFILL     (cmt_is_tlbfill               ),
-    .TLBFILL_index  ({1'b0, cmt_tlbfill_idx}      ),
+    .TLBFILL_index  (cmt_tlbfill_idx              ),
     .is_CNTinst     (cmt_cnt_inst                 ),
     .timer_64_value (cmt_timer_64                 ),
     .wen            (cmt_rf_wen                   ),
@@ -783,6 +856,17 @@ DifftestTrapEvent u_difftest_trap(
     .pc       (64'd0             ),
     .cycleCnt (64'd0             ),
     .instrCnt (64'd0             )
+	);
+
+// DifftestStoreEvent: consume NEMU's reference store queue on committed stores.
+DifftestStoreEvent u_difftest_store(
+    .clock      (aclk              ),
+    .coreid     (8'd0              ),
+    .index      (8'd0              ),
+    .valid      (cmt_st_en         ),
+    .storePAddr ({32'd0, cmt_st_paddr}),
+    .storeVAddr ({32'd0, cmt_st_vaddr}),
+    .storeData  ({32'd0, cmt_st_data })
 );
 
 // DifftestLoadEvent: report load instructions for peripheral address sync
@@ -805,7 +889,7 @@ DifftestCSRRegState u_difftest_csr(
     .prmd       ({32'd0, u_mycpu_top.core_with_caches.cpu_core.u_csr.rf[5'h02]}),
     .euen       (64'd0),
     .ecfg       ({32'd0, u_mycpu_top.core_with_caches.cpu_core.u_csr.rf[5'h03]}),
-    .estat      ({32'd0, u_mycpu_top.core_with_caches.cpu_core.u_csr.rf[5'h04]}),
+    .estat      ({32'd0, csr_estat_combined}),
     .era        ({32'd0, u_mycpu_top.core_with_caches.cpu_core.u_csr.rf[5'h05]}),
     .badv       ({32'd0, u_mycpu_top.core_with_caches.cpu_core.u_csr.rf[5'h06]}),
     .eentry     ({32'd0, u_mycpu_top.core_with_caches.cpu_core.u_csr.rf[5'h07]}),

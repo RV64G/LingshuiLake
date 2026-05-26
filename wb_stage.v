@@ -69,7 +69,13 @@ module wb_stage(
     output wire       ws_is_cnt_inst ,
     output wire       ws_is_csr_rstat,
     output wire       ws_is_tlbfill  ,
-    output wire [3:0] ws_tlbfill_index,
+    output wire [`TLB_IDX_W -1:0] ws_tlbfill_index,
+    input  wire [`TLB_IDX_W -1:0] tlbfill_commit_index,
+    output wire       ws_invtlb_valid,
+    output wire [4:0] ws_invtlb_op   ,
+    output wire [9:0] ws_invtlb_asid ,
+    output wire[18:0] ws_invtlb_vppn ,
+    output wire       ws_refetch_flush,
     // IDLE instruction output
     output wire       ws_idle_op     ,
     // Deferred TLB write outputs (committed at WB stage)
@@ -83,23 +89,7 @@ module wb_stage(
     output wire [31:0]  ws_wd_tlbehi ,
     output wire [31:0]  ws_wd_tlbelo0,
     output wire [31:0]  ws_wd_tlbelo1,
-    output wire [31:0]  ws_wd_asid   ,
-    output wire         ws_w_e       ,
-    output wire [18:0]  ws_w_vppn    ,
-    output wire [ 5:0]  ws_w_ps      ,
-    output wire [ 9:0]  ws_w_asid_out,
-    output wire         ws_w_g       ,
-    output wire [19:0]  ws_w_ppn0    ,
-    output wire [ 1:0]  ws_w_plv0    ,
-    output wire [ 1:0]  ws_w_mat0    ,
-    output wire         ws_w_d0      ,
-    output wire         ws_w_v0      ,
-    output wire [19:0]  ws_w_ppn1    ,
-    output wire [ 1:0]  ws_w_plv1    ,
-    output wire [ 1:0]  ws_w_mat1    ,
-    output wire         ws_w_d1      ,
-    output wire         ws_w_v1      ,
-    output wire [ 3:0]  ws_w_index
+    output wire [31:0]  ws_wd_asid
 );
 
 reg         ws_valid;
@@ -111,6 +101,9 @@ wire [ 4:0] ws_dest;
 wire [31:0] ws_final_result;
 wire [31:0] ws_data_addr_pa;
 wire ws_res_from_mem_f;
+wire [31:0] ws_st_data;
+wire [ 7:0] ws_inst_st_en;
+wire [31:0] ws_st_vaddr;
 wire ws_ex_f;
 wire ws_ertn_flush_f;
 wire ws_inst_ll_w_f;
@@ -121,7 +114,11 @@ wire [31:0] ws_csr_wdata_f;
 wire        ws_is_cnt_inst_f;
 wire        ws_is_csr_rstat_f;
 wire        ws_is_tlbfill_f;
-wire [ 3:0] ws_tlbfill_index_f;
+wire [`TLB_IDX_W -1:0] ws_tlbfill_index_f;
+wire        ws_invtlb_f;
+wire [ 4:0] ws_invtlb_op_f;
+wire [ 9:0] ws_invtlb_asid_f;
+wire [18:0] ws_invtlb_vppn_f;
 // Deferred TLB write fields from pipeline
 wire        ws_tlb_we_f;
 wire        ws_we_tlbidx_f;
@@ -130,7 +127,7 @@ wire        ws_we_tlbelo0_f;
 wire        ws_we_tlbelo1_f;
 wire        ws_we_asid_f;
 wire        ws_tlb_ne_f;
-wire [ 3:0] ws_tlb_index_f;
+wire [`TLB_IDX_W -1:0] ws_tlb_index_f;
 wire        ws_tlb_e_f;
 wire [18:0] ws_tlb_vppn_f;
 wire [ 5:0] ws_tlb_ps_f;
@@ -148,7 +145,14 @@ wire        ws_tlb_d1_f;
 wire        ws_tlb_v1_f;
 wire        ws_idle_f;
 
-assign {ws_data_addr_pa ,  //313:282
+assign {ws_invtlb_f    ,
+	        ws_invtlb_op_f ,
+	        ws_invtlb_asid_f,
+	        ws_invtlb_vppn_f,
+	        ws_st_data     ,  //385:354
+	        ws_inst_st_en  ,  //353:346
+	        ws_st_vaddr    ,  //345:314
+	        ws_data_addr_pa ,  //313:282
         ws_res_from_mem_f,//281
         ws_idle_f       ,  //280
         // Deferred TLB write data (100 bits) [279:180]
@@ -210,8 +214,22 @@ assign ws_csr_wdata = ws_csr_wdata_f;
 assign ws_is_cnt_inst  = ws_valid && ws_is_cnt_inst_f  && !ws_ex_f && !ws_ertn_flush_f;
 assign ws_is_csr_rstat = ws_valid && ws_is_csr_rstat_f && !ws_ex_f && !ws_ertn_flush_f;
 assign ws_is_tlbfill   = ws_valid && ws_is_tlbfill_f   && !ws_ex_f && !ws_ertn_flush_f;
-assign ws_tlbfill_index = ws_tlbfill_index_f;
+assign ws_tlbfill_index = tlbfill_commit_index;
+assign ws_invtlb_valid = ws_valid && ws_invtlb_f && !ws_ex_f && !ws_ertn_flush_f;
+assign ws_invtlb_op    = ws_invtlb_op_f;
+assign ws_invtlb_asid  = ws_invtlb_asid_f;
+assign ws_invtlb_vppn  = ws_invtlb_vppn_f;
 assign ws_idle_op = ws_idle_f && ws_valid && !ws_ex_f && !ws_ertn_flush_f;
+
+// Commit-stage refetch for TLB-management side effects.  TLBWR/TLBFILL/INVTLB
+// change the table at WB; TLBRD/TLBSRCH update TLB-related CSRs.  Younger work
+// may have been fetched or translated against the pre-commit state, so discard
+// it and restart at the next instruction after the management op commits.
+assign ws_refetch_flush = ws_valid && !ws_ex_f && !ws_ertn_flush_f
+                       && (ws_tlb_we_f || ws_invtlb_f
+                        || ws_we_tlbidx_f || ws_we_tlbehi_f
+                        || ws_we_tlbelo0_f || ws_we_tlbelo1_f
+                        || ws_we_asid_f);
 
 // IDLE lock: halt pipeline until interrupt wakes CPU.
 // idle_lock_r is set by ws_idle_op (which stays stable because we don't
@@ -238,29 +256,11 @@ assign ws_we_tlbelo0 = ws_we_tlbelo0_f & ws_tlb_commit;
 assign ws_we_tlbelo1 = ws_we_tlbelo1_f & ws_tlb_commit;
 assign ws_we_asid    = ws_we_asid_f   & ws_tlb_commit;
 // Reconstruct wd_* from raw fields
-assign ws_wd_tlbidx  = {ws_tlb_ne_f, 1'b0, ws_tlb_ps_f, 20'b0, ws_tlb_index_f};
+assign ws_wd_tlbidx  = {ws_tlb_ne_f, 1'b0, ws_tlb_ps_f, 19'b0, ws_tlb_index_f};
 assign ws_wd_tlbehi  = {ws_tlb_vppn_f, 13'b0};
 assign ws_wd_tlbelo0 = {ws_tlb_ppn0_f, 1'b0, ws_tlb_g_f, ws_tlb_mat0_f, ws_tlb_plv0_f, ws_tlb_d0_f, ws_tlb_v0_f};
 assign ws_wd_tlbelo1 = {ws_tlb_ppn1_f, 1'b0, ws_tlb_g_f, ws_tlb_mat1_f, ws_tlb_plv1_f, ws_tlb_d1_f, ws_tlb_v1_f};
 assign ws_wd_asid    = {22'b0, ws_tlb_asid_f};
-// TLB entry write data (always valid, only used when ws_tlb_we asserted)
-assign ws_w_e     = ws_tlb_e_f;
-assign ws_w_vppn  = ws_tlb_vppn_f;
-assign ws_w_ps    = ws_tlb_ps_f;
-assign ws_w_asid_out = ws_tlb_asid_f;
-assign ws_w_g     = ws_tlb_g_f;
-assign ws_w_ppn0  = ws_tlb_ppn0_f;
-assign ws_w_plv0  = ws_tlb_plv0_f;
-assign ws_w_mat0  = ws_tlb_mat0_f;
-assign ws_w_d0    = ws_tlb_d0_f;
-assign ws_w_v0    = ws_tlb_v0_f;
-assign ws_w_ppn1  = ws_tlb_ppn1_f;
-assign ws_w_plv1  = ws_tlb_plv1_f;
-assign ws_w_mat1  = ws_tlb_mat1_f;
-assign ws_w_d1    = ws_tlb_d1_f;
-assign ws_w_v1    = ws_tlb_v1_f;
-assign ws_w_index = ws_tlb_index_f;
-
 assign ws_to_ds_dest = ws_valid ? ws_dest : 5'b0;
 
 wire        rf_we;

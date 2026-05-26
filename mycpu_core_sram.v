@@ -28,7 +28,7 @@
 
 module mycpu_core #
 (
-    parameter TLBNUM=16
+    parameter TLBNUM=32
 )(
     input  wire       clk               ,
     input  wire       resetn            ,
@@ -115,7 +115,7 @@ wire        idle_lock;
 wire [31:0] idle_entry;
 assign idle_entry = ws_pc + 32'h4;
 wire        ws_is_tlbfill;
-wire [ 3:0] ws_tlbfill_index;
+wire [`TLB_IDX_W -1:0] ws_tlbfill_index;
 // TLB operation flags for stall detection
 wire        es_has_tlb_op;
 wire        ms_has_tlb_op;
@@ -134,6 +134,8 @@ wire [ 6:0] ecode;
 wire [ 8:0] esubcode;
 wire [31:0] ws_pc;
 wire [31:0] ex_entry;
+wire [31:0] refetch_entry;
+wire        ws_refetch_flush;
 wire [31:0] ws_badv;
 wire        vaddr_ex;
 wire        error_addr;
@@ -142,7 +144,8 @@ wire[31:0] cntid;
 wire[31:0] cntvl;
 wire[31:0] cntvh;
 
-assign is_ex = ws_ex | ertn_flush;
+assign refetch_entry = ws_pc + 32'h4;
+assign is_ex = ws_ex | ertn_flush | ws_refetch_flush;
 
 // LLbit register for ll.w/sc.w atomic operations
 wire ws_inst_ll_w;
@@ -195,9 +198,25 @@ wire [1 :0] s1_plv;
 wire [1 :0] s1_mat;
 wire        s1_d;
 wire        s1_v;
+// search port 2
+wire [18:0] s2_vppn;
+wire        s2_va_bit12;
+wire [9 :0] s2_asid;
+wire        s2_found;
+wire [$clog2(TLBNUM)-1:0] s2_index;
+wire [19:0] s2_ppn;
+wire [5 :0] s2_ps;
+wire [1 :0] s2_plv;
+wire [1 :0] s2_mat;
+wire        s2_d;
+wire        s2_v;
 //invtlb
 wire        invtlb_valid;
 wire [4 :0] invtlb_op;
+wire        wb_invtlb_valid;
+wire [4 :0] wb_invtlb_op;
+wire [9 :0] wb_invtlb_asid;
+wire [18:0] wb_invtlb_vppn;
 // write port
 wire        we;
 wire [$clog2(TLBNUM)-1:0] w_index;
@@ -216,6 +235,10 @@ wire [1 :0] w_plv1;
 wire [1 :0] w_mat1;
 wire        w_d1;
 wire        w_v1;
+wire [`TLB_IDX_W -1:0] tlbfill_commit_index;
+wire        tlb_commit_we;
+wire        tlb_commit_tlbwr;
+wire        tlb_commit_tlbfill;
 // read port
 wire [$clog2(TLBNUM)-1:0] r_index;
 wire        r_e;
@@ -279,6 +302,46 @@ wire        es_br_flush;
 wire [31:0] es_br_target;
 
 assign va_asid = csr_asid[9:0];
+assign tlb_commit_tlbfill = ws_is_tlbfill;
+assign tlb_commit_tlbwr   = we & ~ws_is_tlbfill;
+
+random_index #(.WIDTH(`TLB_IDX_W),
+               .LFSR_WIDTH(8)
+) tlbfill_commit_index_gen(
+    .clk          (clk                 ),
+    .reset        (reset               ),
+    .en           (tlb_commit_tlbfill  ),
+    .random_index (tlbfill_commit_index)
+);
+
+tlb_commit #(.INDEX_W(`TLB_IDX_W)) u_tlb_commit(
+    .tlbwr_en      (tlb_commit_tlbwr   ),
+    .tlbfill_en    (tlb_commit_tlbfill ),
+    .tlbfill_index (tlbfill_commit_index),
+    .csr_tlbidx    (csr_tlbidx         ),
+    .csr_tlbehi    (csr_tlbehi         ),
+    .csr_tlbelo0   (csr_tlbelo0        ),
+    .csr_tlbelo1   (csr_tlbelo1        ),
+    .csr_asid      (csr_asid           ),
+    .csr_estat     (csr_estate         ),
+    .we            (tlb_commit_we      ),
+    .w_index       (w_index            ),
+    .w_e           (w_e                ),
+    .w_vppn        (w_vppn             ),
+    .w_ps          (w_ps               ),
+    .w_asid        (w_asid             ),
+    .w_g           (w_g                ),
+    .w_ppn0        (w_ppn0             ),
+    .w_plv0        (w_plv0             ),
+    .w_mat0        (w_mat0             ),
+    .w_d0          (w_d0               ),
+    .w_v0          (w_v0               ),
+    .w_ppn1        (w_ppn1             ),
+    .w_plv1        (w_plv1             ),
+    .w_mat1        (w_mat1             ),
+    .w_d1          (w_d1               ),
+    .w_v1          (w_v1               )
+);
 
 // IF stage
 if_stage if_stage(
@@ -304,7 +367,7 @@ if_stage if_stage(
     .axi_bridge_busy  (axi_bridge_busy  ),
     //from csr(ex)
     .is_ex          (is_ex          ),
-    .ex_entry       (ex_entry       ),
+    .ex_entry       (ws_refetch_flush ? refetch_entry : ex_entry),
     // IDLE support
     .has_int        (has_int        ),
     .ws_idle_op     (ws_idle_op     ),
@@ -328,6 +391,7 @@ if_stage if_stage(
     .s0_asid        (s0_asid        ),
     .s0_found       (s0_found       ),
     .s0_ppn         (s0_ppn         ),
+    .s0_ps          (s0_ps          ),
     .s0_plv         (s0_plv         ),
     .s0_mat         (s0_mat         ),
     .s0_d           (s0_d           ),
@@ -338,7 +402,7 @@ if_stage if_stage(
     .es_br_flush    (es_br_flush    ),
     .es_br_target_in(es_br_target   )
 );
-id_stage id_stage(
+id_stage #(.TLBNUM(TLBNUM)) id_stage(
     .clk            (clk            ),
     .reset          (reset          ),
     //allowin
@@ -427,7 +491,7 @@ id_stage id_stage(
     .r_d1        (r_d1       ),
     .r_v1        (r_v1       ),
     //wr
-    .tlb_we      (we         ),
+    .tlb_we      (tlb_commit_we | wb_invtlb_valid),
     .w_index     (w_index    ),
     // TLB operation flags from pipeline stages
     .es_has_tlb_op  (es_has_tlb_op  ),
@@ -454,7 +518,7 @@ id_stage id_stage(
     .ds_es_br_offs  (ds_es_br_offs  )
 );
 // EXE stage
-exe_stage exe_stage(
+exe_stage #(.TLBNUM(TLBNUM)) exe_stage(
     .clk            (clk            ),
     .reset          (reset          ),
     //allowin
@@ -489,6 +553,31 @@ exe_stage exe_stage(
     .idle_lock       (idle_lock      ),
     .has_int         (has_int        ),
     .es_has_tlb_op  (es_has_tlb_op  ),
+    .csr_asid       (csr_asid       ),
+    .crmd_da        (crmd_da        ),
+    .crmd_pg        (crmd_pg        ),
+    .crmd_plv       (crmd_plv       ),
+    .crmd_datm      (crmd_datm      ),
+    .dmw0_plv0      (dmw0_plv0      ),
+    .dmw0_plv3      (dmw0_plv3      ),
+    .dmw0_mat       (dmw0_mat       ),
+    .dmw1_plv0      (dmw1_plv0      ),
+    .dmw1_plv3      (dmw1_plv3      ),
+    .dmw1_mat       (dmw1_mat       ),
+    .dmw0_vseg      (dmw0_vseg      ),
+    .dmw0_pseg      (dmw0_pseg      ),
+    .dmw1_vseg      (dmw1_vseg      ),
+    .dmw1_pseg      (dmw1_pseg      ),
+    .s2_vppn        (s2_vppn        ),
+    .s2_va_bit12    (s2_va_bit12    ),
+    .s2_asid        (s2_asid        ),
+    .s2_found       (s2_found       ),
+    .s2_ppn         (s2_ppn         ),
+    .s2_ps          (s2_ps          ),
+    .s2_plv         (s2_plv         ),
+    .s2_mat         (s2_mat         ),
+    .s2_d           (s2_d           ),
+    .s2_v           (s2_v           ),
     //CACOP
     .cacop_valid (cacop_valid),
     .cacop_code  (cacop_code ),
@@ -571,6 +660,12 @@ wb_stage wb_stage(
     .ws_idle_op       (ws_idle_op       ),
     .ws_is_tlbfill    (ws_is_tlbfill    ),
     .ws_tlbfill_index (ws_tlbfill_index ),
+    .tlbfill_commit_index(tlbfill_commit_index),
+    .ws_invtlb_valid  (wb_invtlb_valid  ),
+    .ws_invtlb_op     (wb_invtlb_op     ),
+    .ws_invtlb_asid   (wb_invtlb_asid   ),
+    .ws_invtlb_vppn   (wb_invtlb_vppn   ),
+    .ws_refetch_flush (ws_refetch_flush  ),
     // Deferred TLB write outputs from WB stage
     .ws_tlb_we        (we              ),
     .ws_we_tlbidx     (we_tlbidx       ),
@@ -582,23 +677,7 @@ wb_stage wb_stage(
     .ws_wd_tlbehi     (wd_tlbehi       ),
     .ws_wd_tlbelo0    (wd_tlbelo0      ),
     .ws_wd_tlbelo1    (wd_tlbelo1      ),
-    .ws_wd_asid       (wd_asid         ),
-    .ws_w_e           (w_e             ),
-    .ws_w_vppn        (w_vppn          ),
-    .ws_w_ps          (w_ps            ),
-    .ws_w_asid_out    (w_asid          ),
-    .ws_w_g           (w_g             ),
-    .ws_w_ppn0        (w_ppn0          ),
-    .ws_w_plv0        (w_plv0          ),
-    .ws_w_mat0        (w_mat0          ),
-    .ws_w_d0          (w_d0            ),
-    .ws_w_v0          (w_v0            ),
-    .ws_w_ppn1        (w_ppn1          ),
-    .ws_w_plv1        (w_plv1          ),
-    .ws_w_mat1        (w_mat1          ),
-    .ws_w_d1          (w_d1            ),
-    .ws_w_v1          (w_v1            ),
-    .ws_w_index       (w_index         )
+    .ws_wd_asid       (wd_asid         )
 );
 //CSR regfile
 CSR_regfile u_csr(
@@ -666,7 +745,7 @@ timer time_cnt_0(
     .cntvl      (cntvl      )
 );
 //tlb
-tlb #(.TLBNUM(16)) tlb (
+tlb #(.TLBNUM(TLBNUM)) tlb (
     .clk         (clk        ),
     // srch 0
     .s0_vppn     (s0_vppn    ),
@@ -692,11 +771,25 @@ tlb #(.TLBNUM(16)) tlb (
     .s1_mat      (s1_mat     ),
     .s1_d        (s1_d       ),
     .s1_v        (s1_v       ),
+    // srch 2
+    .s2_vppn     (s2_vppn    ),
+    .s2_va_bit12 (s2_va_bit12),
+    .s2_asid     (s2_asid    ),
+    .s2_found    (s2_found   ),
+    .s2_index    (s2_index   ),
+    .s2_ppn      (s2_ppn     ),
+    .s2_ps       (s2_ps      ),
+    .s2_plv      (s2_plv     ),
+    .s2_mat      (s2_mat     ),
+    .s2_d        (s2_d       ),
+    .s2_v        (s2_v       ),
     // inv
-    .invtlb_valid(invtlb_valid),
-    .invtlb_op   (invtlb_op   ),
+    .invtlb_valid(wb_invtlb_valid),
+    .invtlb_op   (wb_invtlb_op   ),
+    .invtlb_asid (wb_invtlb_asid ),
+    .invtlb_vppn (wb_invtlb_vppn ),
     // wr
-    .we          (we         ),
+    .we          (tlb_commit_we),
     .w_index     (w_index    ),
     .w_e         (w_e        ),
     .w_vppn      (w_vppn     ),
@@ -731,4 +824,5 @@ tlb #(.TLBNUM(16)) tlb (
     .r_d1        (r_d1       ),
     .r_v1        (r_v1       )
 );
+
 endmodule

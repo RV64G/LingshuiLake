@@ -28,7 +28,7 @@
 
 module exe_stage #
 (
-    parameter TLBNUM = 16
+    parameter TLBNUM = 32
 )(
     input  wire                        clk           ,
     input  wire                        reset         ,
@@ -68,6 +68,32 @@ module exe_stage #
     // TLB write ports REMOVED — deferred to WB stage via pipeline bus
     // TLB operation flag for stall detection at ID stage
     output wire       es_has_tlb_op ,
+    // EX-stage data address translation
+    input  wire [31:0] csr_asid      ,
+    input  wire        crmd_da       ,
+    input  wire        crmd_pg       ,
+    input  wire [ 1:0] crmd_plv      ,
+    input  wire [ 1:0] crmd_datm     ,
+    input  wire        dmw0_plv0     ,
+    input  wire        dmw0_plv3     ,
+    input  wire [ 1:0] dmw0_mat      ,
+    input  wire        dmw1_plv0     ,
+    input  wire        dmw1_plv3     ,
+    input  wire [ 1:0] dmw1_mat      ,
+    input  wire [ 2:0] dmw0_vseg     ,
+    input  wire [ 2:0] dmw0_pseg     ,
+    input  wire [ 2:0] dmw1_vseg     ,
+    input  wire [ 2:0] dmw1_pseg     ,
+    output wire [18:0] s2_vppn       ,
+    output wire        s2_va_bit12   ,
+    output wire [ 9:0] s2_asid       ,
+    input  wire        s2_found      ,
+    input  wire [19:0] s2_ppn        ,
+    input  wire [ 5:0] s2_ps         ,
+    input  wire [ 1:0] s2_plv        ,
+    input  wire [ 1:0] s2_mat        ,
+    input  wire        s2_d          ,
+    input  wire        s2_v          ,
     //to cache
     output wire         cacop_valid,
     output wire [  4:0] cacop_code ,
@@ -158,7 +184,7 @@ wire        error_addr;
  wire [ 1:0] es_mat1      ;
  wire        es_d1        ;
  wire        es_v1        ;
- wire [ 3:0] es_index     ;
+ wire [`TLB_IDX_W -1:0] es_index     ;
  wire [ 5:0] es_ps        ;
  wire        es_ne        ;
  wire        es_we_tlbidx ;
@@ -167,8 +193,12 @@ wire        error_addr;
  wire        es_we_tlbelo1;
  wire        es_we_asid   ;
  wire        es_csr_we_r  ;
+ wire        es_invtlb    ;
+ wire [ 4:0] es_invtlb_op ;
+ wire [ 9:0] es_invtlb_asid;
+ wire [18:0] es_invtlb_vppn;
  wire        es_is_tlbfill;
- wire [ 3:0] es_tlbfill_index;
+ wire [`TLB_IDX_W -1:0] es_tlbfill_index;
 wire        es_idle;
  
  //vaddr
@@ -186,6 +216,18 @@ wire        vaddr_ex;
 wire [31:0] data_sram_addr_v;
 wire [31:0] es_badv_va;
 wire [31:0] data_sram_addr_pa; // TLB physical address (before unaligned masking)
+wire [31:0] data_sram_addr_pa_id; // legacy ID-stage translated address, no longer used for EX data access
+wire [31:0] data_sram_addr_pa_trans;
+wire        data_mem_needs_trans;
+wire        cacop_pa;
+wire        ex_mem_type_f;
+wire        es_mem_type_id;
+wire        ex_plv_lookup;
+wire        ex_d_lookup;
+wire        ex_v_lookup;
+wire        tlb_miss_lookup;
+wire [7:0]  es_store_diff_en;
+wire [31:0] es_store_diff_data;
 
 wire        va_cancel_f;    //inst fetch cancel because of csr
 wire        cacop_valid_f;
@@ -211,8 +253,8 @@ assign es_mem_we   = es_mem_we_f && ~pre_in_ex && es_valid && ~sc_w_fail;
 
 wire mem_w_inst;//��ǰΪ��Ч���ַô�ָ��
 wire mem_h_inst;//��ǰΪ��Ч���ַô�ָ��
-assign mem_w_inst = ~(es_mem_is_h | es_mem_is_b) && (es_res_from_mem || es_mem_we_f) && es_valid;
-assign mem_h_inst = es_mem_is_h && (es_res_from_mem || es_mem_we_f) && es_valid;
+assign mem_w_inst = ~(es_mem_is_h | es_mem_is_b) && (es_res_from_mem || (es_mem_we_f && ~sc_w_fail)) && es_valid;
+assign mem_h_inst = es_mem_is_h && (es_res_from_mem || (es_mem_we_f && ~sc_w_fail)) && es_valid;
 
 assign error_addr = error_faddr | error_laddr | adem_error | es_vaddr_ex;
 assign es_badv = error_faddr ? es_badv_f
@@ -224,15 +266,19 @@ assign es_badv = error_faddr ? es_badv_f
 // Mask lower 2 address bits for unaligned load/store (access aligned word)
 assign data_sram_addr = es_is_unaligned ? {data_sram_addr_pa[31:2], 2'b00} : data_sram_addr_pa;
 
-assign error_laddr = ((mem_w_inst && ~(data_sram_addr_pa[1:0] == 2'b0)) || (mem_h_inst && ~(data_sram_addr_pa[0] == 1'b0))) && ~es_ex_f && ~es_is_unaligned;
+assign error_laddr = ((mem_w_inst && ~(data_sram_addr_v[1:0] == 2'b0)) || (mem_h_inst && ~(data_sram_addr_v[0] == 1'b0))) && ~es_ex_f && ~es_is_unaligned;
 // ADEM detection moved from DS to EX: data_sram_addr is registered, no combinational TLB loop.
 // ADEM in LoongArch: user-mode (PLV>0) accessing kernel VA (va[31]=1).
 // Disabled: the original hardcoded PA pattern was incorrect. Needs CRMD.PLV to implement properly.
 assign adem_error  = 1'b0;
-assign tlb_miss = (tlb_miss_f & ~es_ex_f & ~error_laddr) && (es_valid && (es_mem_we_f | es_res_from_mem | (cacop_valid_f & cacop_code[4:3] == 2'b10)));
-assign ex_plv   = (ex_plv_f   & ~es_ex_f & ~error_laddr) && (es_valid && (es_mem_we_f | es_res_from_mem | (cacop_valid_f & cacop_code[4:3] == 2'b10)));
-assign ex_v     = (ex_v_f     & ~es_ex_f & ~error_laddr) && (es_valid && (es_mem_we_f | es_res_from_mem | (cacop_valid_f & cacop_code[4:3] == 2'b10)));
-assign ex_d     = (ex_d_f     & ~es_ex_f & ~error_laddr) && (es_valid && es_mem_we_f); //ex_d only happens when inst is st
+assign cacop_pa = cacop_valid_f & (cacop_code[4:3] == 2'b10);
+// A failing sc.w is architecturally not a memory access: it writes rd=0 and
+// must not perform alignment, TLB, or permission checks for its address.
+assign data_mem_needs_trans = es_valid && ((es_mem_we_f && ~sc_w_fail) | es_res_from_mem | cacop_pa);
+assign tlb_miss = (tlb_miss_lookup & ~es_ex_f & ~error_laddr) && data_mem_needs_trans;
+assign ex_plv   = (ex_plv_lookup   & ~es_ex_f & ~error_laddr) && data_mem_needs_trans;
+assign ex_v     = (ex_v_lookup     & ~es_ex_f & ~error_laddr) && data_mem_needs_trans;
+assign ex_d     = (ex_d_lookup     & ~es_ex_f & ~error_laddr) && (es_valid && es_mem_we_f && ~sc_w_fail); //ex_d only happens when inst is st
 assign es_vaddr_ex = tlb_miss | ex_plv | ex_v | ex_d;
 assign vaddr_ex    = vaddr_ex_f | es_vaddr_ex;
 assign es_badv_va  = data_sram_addr_v;
@@ -260,7 +306,11 @@ assign es_gr_we    = (error_laddr | adem_error | es_vaddr_ex) ? 1'b0
 
 assign es_csr_we = es_csr_we_r & es_valid & ~pre_in_ex;
  
-assign {es_idle          ,//418:418
+assign {es_invtlb       ,
+        es_invtlb_op    ,
+        es_invtlb_asid  ,
+        es_invtlb_vppn  ,
+        es_idle          ,//418:418
         es_tlbfill_index,//417:414
         es_is_tlbfill  ,  //413:413
         es_is_csr_rstat,  //412:412
@@ -272,13 +322,13 @@ assign {es_idle          ,//418:418
         es_inst_ll_w   ,  //406:406
         cacop_valid_f  ,  //405:405
         cacop_code     ,  //404:400
-        es_mem_type    ,  //399:399
+        es_mem_type_id ,  //399:399
         vaddr_ex_f     ,  //398:398
         tlb_miss_f     ,  //397:397
         ex_plv_f       ,  //396:396
         ex_d_f         ,  //395:395
         ex_v_f         ,  //394:394
-        data_sram_addr_pa,  //393:362
+        data_sram_addr_pa_id,  //393:362
         es_we_asid     ,  //361:361
         es_tlb_we      ,  //360:360
         es_e           ,  //359:359
@@ -333,7 +383,7 @@ assign {es_idle          ,//418:418
 //tlb_inst — TLB write enables and data now deferred to WB stage via pipeline bus
 // These signals are packed into es_to_ms_bus instead of driving output ports
 // Flag for ID stage stall detection: any TLB operation at EXE
-assign es_has_tlb_op = es_valid & (es_tlb_we | es_we_tlbidx | es_we_tlbehi | es_we_tlbelo0 | es_we_tlbelo1 | es_we_asid);
+assign es_has_tlb_op = es_valid & (es_tlb_we | es_invtlb | es_we_tlbidx | es_we_tlbehi | es_we_tlbelo0 | es_we_tlbelo1 | es_we_asid);
 
     //to tlb — REMOVED: TLB writes deferred to WB stage via pipeline bus
 
@@ -352,7 +402,21 @@ wire es_is_ldl = es_is_unaligned &  es_is_left & es_res_from_mem;
 wire es_is_ldr = es_is_unaligned & ~es_is_left & es_res_from_mem;
 
 assign mem_data = es_valid & es_res_from_mem;
-assign es_to_ms_bus = {data_sram_addr_pa,//354:323
+assign es_store_diff_en = (es_mem_we_f && ~sc_w_fail) ?
+                          {4'b0, es_inst_sc_w, ~(es_mem_is_h | es_mem_is_b), es_mem_is_h, es_mem_is_b} :
+                          8'b0;
+assign es_store_diff_data = data_sram_wdata & {{8{data_sram_byte_we[3]}},
+                                               {8{data_sram_byte_we[2]}},
+                                               {8{data_sram_byte_we[1]}},
+                                               {8{data_sram_byte_we[0]}}};
+assign es_to_ms_bus = {es_invtlb     ,
+	                       es_invtlb_op  ,
+	                       es_invtlb_asid,
+	                       es_invtlb_vppn,
+	                       es_store_diff_data,//426:395 store lane data for difftest
+	                       es_store_diff_en,  //394:387 store valid/type for difftest
+	                       data_sram_addr_v,  //386:355 store virtual address for difftest
+	                       data_sram_addr_pa,//354:323
                        es_idle        ,  //322
                        // Deferred TLB write data (100 bits) [321:222]
                        es_tlb_we      ,  //321
@@ -530,6 +594,43 @@ assign data_sram_need  = (~pre_in_ex && (es_res_from_mem || (es_mem_we_f && ~sc_
 assign data_sram_req   = data_sram_need && ms_allowin && ~cacop_valid;
 assign data_sram_wstrb = es_mem_we ? data_sram_byte_we : 4'h0;
 assign data_sram_addr_v= es_is_unaligned ? {es_alu1_result[31:2], 2'b00} : es_alu1_result; // mask lower bits for unaligned ops
+vaddr_trans data_vaddr_ex(
+    .crmd_da      (crmd_da      ),
+    .crmd_pg      (crmd_pg      ),
+    .crmd_plv     (crmd_plv     ),
+    .crmd_datm    (crmd_datm    ),
+    .asid         (csr_asid[9:0]),
+    .dmw0_plv0    (dmw0_plv0    ),
+    .dmw0_plv3    (dmw0_plv3    ),
+    .dmw0_mat     (dmw0_mat     ),
+    .dmw1_plv0    (dmw1_plv0    ),
+    .dmw1_plv3    (dmw1_plv3    ),
+    .dmw1_mat     (dmw1_mat     ),
+    .dmw0_vseg    (dmw0_vseg    ),
+    .dmw0_pseg    (dmw0_pseg    ),
+    .dmw1_vseg    (dmw1_vseg    ),
+    .dmw1_pseg    (dmw1_pseg    ),
+    .s_vppn       (s2_vppn      ),
+    .s_va_bit12   (s2_va_bit12  ),
+    .s_asid       (s2_asid      ),
+    .s_found      (s2_found     ),
+    .s_ppn        (s2_ppn       ),
+    .s_ps         (s2_ps        ),
+    .s_plv        (s2_plv       ),
+    .s_mat        (s2_mat       ),
+    .s_d          (s2_d         ),
+    .s_v          (s2_v         ),
+    .vaddr        (data_sram_addr_v),
+    .paddr        (data_sram_addr_pa_trans),
+    .mem_type     (ex_mem_type_f),
+    .ex_plv       (ex_plv_lookup),
+    .ex_v         (ex_v_lookup  ),
+    .ex_d         (ex_d_lookup  ),
+    .miss         (tlb_miss_lookup)
+);
+assign data_sram_addr_pa = (cacop_valid_f && !cacop_pa) ? data_sram_addr_v
+                                                        : data_sram_addr_pa_trans;
+assign es_mem_type = cacop_valid_f ? 1'b1 : ex_mem_type_f;
 assign data_sram_wdata = es_is_stl   ? data_sram_stl_wdata
                        : es_is_str   ? data_sram_str_wdata
                        : es_mem_is_h ? {2{es_rkd_value[15:0]}}

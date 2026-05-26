@@ -46,7 +46,7 @@
 
 module id_stage #
 (
-    parameter TLBNUM = 16
+    parameter TLBNUM = 32
 )(
     input  wire                        clk           ,
     input  wire                        reset         ,
@@ -186,21 +186,12 @@ wire [ 6:0] va_ecode;
 
 //vaddr
 wire [31:0] ds_mem_vaddr; // mem & CACOP
-wire [31:0] ds_mem_paddr; // mem
 wire [31:0] ds_mem_c_addr; // mem & CACOP
-wire [18:0] s1_vppn_va;
-wire [ 9:0] s1_asid_va;
-wire [ 9:0] vaddr_asid;
 wire        ds_ex_plv;
 wire        ds_ex_d;
 wire        ds_ex_v;
 wire        ds_tlb_miss;
-wire        ds_ex_plv_f;
-wire        ds_ex_d_f;
-wire        ds_ex_v_f;
-wire        ds_tlb_miss_f;
 wire        ds_mem_type; // 1:CC or 0:SUC
-wire        ds_mem_type_f;
 
 assign {vaddr_ex   ,//104:104
         va_ecode   ,//103:97
@@ -408,11 +399,10 @@ wire        ds_we_tlbelo0;
 wire        ds_we_tlbelo1;
 wire        ds_we_asid   ;
 
-wire        tlbfill_en;
-wire [3 :0] tlbfill_index;
-wire [3 :0] tlbwr_index;
+wire [`TLB_IDX_W -1:0] tlbfill_index;
+wire [`TLB_IDX_W -1:0] tlbwr_index;
 wire        ds_tlb_we;
-wire [3 :0] ds_w_index;
+wire [`TLB_IDX_W -1:0] ds_w_index;
 wire        ds_w_e;
 wire [18:0] ds_w_vppn;
 wire [5 :0] ds_w_ps;
@@ -429,7 +419,7 @@ wire [1 :0] ds_w_mat1;
 wire        ds_w_d1;
 wire        ds_w_v1;
 
-wire [3 :0] ds_r_index;
+wire [`TLB_IDX_W -1:0] ds_r_index;
 wire        ds_r_e;
 wire [18:0] ds_r_vppn;
 wire [5 :0] ds_r_ps;
@@ -447,8 +437,12 @@ wire        ds_r_d1;
 wire        ds_r_v1;
 
 wire        ds_s1_found;
+wire        ds_invtlb;
+wire [ 4:0] ds_invtlb_op;
+wire [ 9:0] ds_invtlb_asid;
+wire [18:0] ds_invtlb_vppn;
 
-wire [3 :0] ds_index;
+wire [`TLB_IDX_W -1:0] ds_index;
 wire        ds_ne;
 wire        ds_e;
 wire [18:0] ds_vppn;
@@ -548,7 +542,7 @@ assign re_tlbidx  = inst_valid && (inst_tlbfill | inst_tlbwr | inst_tlbrd);
 assign re_estate  = inst_valid && (inst_tlbfill | inst_tlbwr);
 assign re_csr_va  = inst_valid && (res_from_mem | mem_we | cacop_pa);
 
-assign stall_asid    = (we_asid    || any_csr_we_asid    || es_has_tlb_op || ms_has_tlb_op) && re_asid;
+assign stall_asid    = (we_asid || any_csr_we_asid || es_has_tlb_op || ms_has_tlb_op) && re_asid;
 assign stall_tlbehi  = (we_tlbehi  || any_csr_we_tlbehi  || es_has_tlb_op || ms_has_tlb_op) && re_tlbehi;
 assign stall_tlbelo0 = (we_tlbelo0 || any_csr_we_tlbelo0 || es_has_tlb_op || ms_has_tlb_op) && re_tlbelo0;
 assign stall_tlbelo1 = (we_tlbelo1 || any_csr_we_tlbelo1 || es_has_tlb_op || ms_has_tlb_op) && re_tlbelo1;
@@ -573,33 +567,39 @@ assign ds_csr_estate  = csr_estate;
     // tlbsrch & invtlb
 assign s1_asid = inst_tlbsrch ? ds_csr_asid[ 9:0]
                : inst_invtlb  ? rj_value[ 9:0]
-                              : s1_asid_va;
+                              : 10'b0;
 assign s1_vppn = inst_tlbsrch ? ds_csr_tlbehi[31:13]
                : inst_invtlb  ? rkd_value[31:13]
-                              : s1_vppn_va;
+                              : 19'b0;
+assign s1_va_bit12 = inst_invtlb ? rkd_value[12] : 1'b0;
 
 assign ds_s1_found = inst_tlbsrch & s1_found;
-assign invtlb_valid = inst_invtlb & inst_valid;
+// INVTLB has architectural side effects, so the actual TLB invalidate is
+// deferred to WB together with TLBWR/TLBFILL. Keeping this ID-side output low
+// avoids repeated invalidation while ID is stalled.
+assign invtlb_valid = 1'b0;
 assign error_inv_op = (inv_op[4] || inv_op[3] || inv_op[0] & inv_op[1] & inv_op[2]) && (inst_invtlb & ds_valid);
 assign invtlb_op    = inv_op;
+assign ds_invtlb      = inst_invtlb;
+assign ds_invtlb_op   = inv_op;
+assign ds_invtlb_asid = rj_value[ 9:0];
+assign ds_invtlb_vppn = rkd_value[31:13];
 
     // tlbwr & tlbfill
-assign tlbwr_index = csr_tlbidx[3:0];
-assign tlbfill_en = inst_tlbfill & inst_valid;
-random_index #(.WIDTH(4),
-               .LFSR_WIDTH(8)
-) tlbfill_index_gen(
-    .clk            (clk            ),
-    .reset          (reset          ),
-    .en             (tlbfill_en     ),
-    .random_index   (tlbfill_index  )
+assign tlbwr_index = csr_tlbidx[`TLB_IDX_W -1:0];
+// TLBFILL random index is allocated at WB commit.  ID only carries the fact
+// that this is a TLBFILL; allocating here would consume an index for flushed
+// or stalled instructions and can desynchronize difftest/NEMU.
+assign tlbfill_index = {`TLB_IDX_W{1'b0}};
+assign ds_w_index = ({`TLB_IDX_W{inst_tlbfill}} & tlbfill_index)
+                  | ({`TLB_IDX_W{inst_tlbwr  }} & tlbwr_index  );
+tlb_write_ctrl u_tlb_write_ctrl(
+    .inst_tlbfill   (inst_tlbfill     ),
+    .inst_tlbwr     (inst_tlbwr       ),
+    .csr_tlbidx_ne  (csr_tlbidx[31]   ),
+    .csr_estat_ecode(csr_estate[21:16]),
+    .write_e        (ds_w_e           )
 );
-assign ds_w_index = ({4{inst_tlbfill}} & tlbfill_index)
-                  | ({4{inst_tlbwr  }} & tlbwr_index  );
-// TLBFILL is used after TLBSRCH misses in Linux __update_tlb as well as in
-// refill handlers.  In both cases it creates a valid random TLB entry; TLBWR
-// is the operation that honors CSR.TLBIDX.NE to write an invalid indexed entry.
-assign ds_w_e    = inst_tlbfill || (inst_tlbwr && ~csr_tlbidx[31]);
 assign ds_w_vppn = csr_tlbehi[31:13];
 assign ds_w_ps   = csr_tlbidx[29:24];
 assign ds_w_asid = csr_asid[9:0];
@@ -615,12 +615,9 @@ assign ds_w_mat1 = csr_tlbelo1[ 5:4];
 assign ds_w_d1   = csr_tlbelo1[1];
 assign ds_w_v1   = csr_tlbelo1[0];
     //tlbrd
-assign ds_r_index = csr_tlbidx[3:0];
+assign ds_r_index = csr_tlbidx[`TLB_IDX_W -1:0];
 assign r_index   = ds_r_index;
-// When TLBIDX[4] is set, the 5-bit index >= 16 exceeds our 16-entry TLB;
-// treat as empty entry (NE=1) to match NEMU's 32-entry TLB behavior
-wire tlbrd_oob = csr_tlbidx[4];
-wire r_e_eff   = r_e & ~tlbrd_oob;
+wire r_e_eff   = r_e;
 assign ds_r_e    = r_e_eff;
 assign ds_r_vppn = r_e_eff ? r_vppn : 19'b0;
 assign ds_r_ps   = r_e_eff ? r_ps   :  6'b0;
@@ -645,9 +642,9 @@ assign ds_we_tlbelo1 = inst_tlbrd;
 assign ds_we_asid    = inst_tlbrd;
 assign ds_tlb_we     = inst_tlbwr |inst_tlbfill;
 
-assign ds_index = ({4{ds_s1_found}} & s1_index)
-                | ({4{ds_tlb_we  }} & ds_w_index)
-                | ({4{inst_tlbrd }} & ds_r_index);
+assign ds_index = ({`TLB_IDX_W{ds_s1_found}} & s1_index)
+                | ({`TLB_IDX_W{ds_tlb_we  }} & ds_w_index)
+                | ({`TLB_IDX_W{inst_tlbrd }} & ds_r_index);
 assign ds_ne    = (inst_tlbsrch & ~s1_found)
                 | (inst_tlbrd   & ~r_e_eff);
 assign ds_e     = ds_tlb_we & ds_w_e;
@@ -857,7 +854,11 @@ assign br_bus       = {br_cancel, br_target};
 wire ds_is_unaligned = inst_ldl_w | inst_ldr_w | inst_stl_w | inst_str_w;
 wire ds_is_left      = inst_ldl_w | inst_stl_w;
 
-assign ds_to_es_bus = {inst_idle      ,  //418:418
+assign ds_to_es_bus = {ds_invtlb      ,
+                       ds_invtlb_op   ,
+                       ds_invtlb_asid ,
+                       ds_invtlb_vppn ,
+                       inst_idle      ,  //418:418
                        tlbfill_index  ,  //417:414
                        inst_tlbfill   ,  //413:413
                        is_csr_rstat   ,  //412:412
@@ -1214,58 +1215,17 @@ wire [31:0] mem_offset;
 assign mem_offset   = need_si14 ? {{16{ds_inst[23]}}, ds_inst[23:10], 2'b0}
                                 : {{20{i12[11]}}, i12[11:0]};
 assign ds_mem_vaddr = rj_value + mem_offset;
-assign vaddr_asid = csr_asid[9:0];
-
-vaddr_trans data_vaddr(
-    .crmd_da      (crmd_da   ),
-    .crmd_pg      (crmd_pg   ),
-    .crmd_plv     (crmd_plv  ),
-    .crmd_datm    (crmd_datm ),
-    .asid         (vaddr_asid),
-    //dmw
-    .dmw0_plv0    (dmw0_plv0 ),
-    .dmw0_plv3    (dmw0_plv3 ),
-    .dmw0_mat     (dmw0_mat  ),
-    .dmw1_plv0    (dmw1_plv0 ),
-    .dmw1_plv3    (dmw1_plv3 ),
-    .dmw1_mat     (dmw1_mat  ),
-    .dmw0_vseg    (dmw0_vseg ),
-    .dmw0_pseg    (dmw0_pseg ),
-    .dmw1_vseg    (dmw1_vseg ),
-    .dmw1_pseg    (dmw1_pseg ),
-    //tlb
-    .s_vppn       (s1_vppn_va ),
-    .s_va_bit12   (s1_va_bit12),
-    .s_asid       (s1_asid_va ),
-    .s_found      (s1_found   ),
-    .s_ppn        (s1_ppn     ),
-    .s_plv        (s1_plv     ),
-    .s_mat        (s1_mat     ),
-    .s_d          (s1_d       ),
-    .s_v          (s1_v       ),
-    //addr
-    .vaddr        (ds_mem_vaddr ),
-    .paddr        (ds_mem_paddr ),
-    .mem_type     (ds_mem_type_f),
-    .ex_plv       (ds_ex_plv_f  ),
-    .ex_v         (ds_ex_v_f    ),
-    .ex_d         (ds_ex_d_f    ),
-    .miss         (ds_tlb_miss_f)
-);
-assign ds_mem_type   = inst_cacop ? 1'b1
-                                  : ds_mem_type_f;
-assign ds_mem_c_addr = (inst_cacop & ~cacop_pa) ? ds_mem_vaddr
-                                                 : ds_mem_paddr;
-
-assign tlb_adem_error = ~(ds_ex_plv_f | ds_ex_v_f | ds_tlb_miss_f)
-                     && ~(mem_we & ds_ex_d_f)
-                     && (mem_we | res_from_mem | cacop_pa) && ds_valid
-                     && (ds_mem_paddr[31:8] == 32'h00f000);
-
-assign ds_ex_plv   = (mem_we |res_from_mem | cacop_pa) && ds_valid && ds_ex_plv_f;
-assign ds_ex_d     = (mem_we |res_from_mem | cacop_pa) && ds_valid && ds_ex_d_f;
-assign ds_ex_v     = (mem_we |res_from_mem | cacop_pa) && ds_valid && ds_ex_v_f;
-assign ds_tlb_miss = (mem_we |res_from_mem | cacop_pa) && ds_valid && ds_tlb_miss_f;
+// Ordinary load/store/CACOP address translation is done in EX with the real
+// ALU result.  ID only forwards the virtual address as a legacy bus placeholder;
+// keeping translation out of ID prevents stale TLB exception bits from pairing
+// with a different EX-stage BADV after stalls or CSR/TLB updates.
+assign ds_mem_type   = 1'b1;
+assign ds_mem_c_addr = ds_mem_vaddr;
+assign tlb_adem_error = 1'b0;
+assign ds_ex_plv   = 1'b0;
+assign ds_ex_d     = 1'b0;
+assign ds_ex_v     = 1'b0;
+assign ds_tlb_miss = 1'b0;
 
 assign rf_raddr1 = rj;
 assign rf_raddr2 = src_reg_is_rd ? rd :rk;
