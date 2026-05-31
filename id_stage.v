@@ -716,6 +716,7 @@ wire [31:0] rk_raw_value;
 wire [31:0] rd_raw_value;
 
 wire load_stall;
+wire mem_es_dep_stall;
 wire br_defer;   // kept as a constant compatibility hook; all branches resolve in EX
 
 //bubble
@@ -787,9 +788,16 @@ assign rkd_value = src_reg_is_rd ? rd_raw_value : rk_raw_value;
 1. es段发现数据冲突且数据于ms段产�??
 2. ms段发现数据冲突且sram_data_ok未响�??
 */
-assign load_stall  = ~(is_ex | va_cancel | ws_idle_op | idle_lock) && (mem_data & es_equal || ms_equal & ~ms_ld_valid);
-assign br_defer    = 1'b0;
-assign ds_ready_go = ~load_stall & ~tlb_stall & ~csr_stall;
+	assign load_stall  = ~(is_ex | va_cancel | ws_idle_op | idle_lock) && (mem_data & es_equal || ms_equal & ~ms_ld_valid);
+	// Board timing hardening: do not let a memory instruction consume an EX-stage
+	// result through the long EX->ID forwarding mux in the same cycle.  This path is
+	// especially risky for MMIO/DMA setup stores such as ld.w/ori/st.w; wait one
+	// cycle and forward the registered MS result instead.
+	assign mem_es_dep_stall = ~(is_ex | va_cancel | ws_idle_op | idle_lock)
+	                       && ((res_from_mem | mem_we | inst_cacop) && rj_need_es
+	                        || (mem_we && src_reg_is_rd && rd_need_es));
+	assign br_defer    = 1'b0;
+	assign ds_ready_go = ~load_stall & ~mem_es_dep_stall & ~tlb_stall & ~csr_stall;
 // Branch redirects are generated in EX, not directly from ID.  This makes the
 // ID->IF br_bus static and cuts the long branch-to-fetch timing path.
 wire [31:0] rj_value_for_br  = 32'b0;

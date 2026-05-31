@@ -296,7 +296,7 @@ always @(posedge clk) begin
     end
 end
 
-assign rf_we    = ws_gr_we&&ws_valid;
+assign rf_we    = ws_gr_we && ws_valid && !ws_ex_f && !ws_ertn_flush_f;
 assign rf_waddr = ws_dest;
 assign rf_wdata = ws_final_result;
 

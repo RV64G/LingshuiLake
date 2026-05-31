@@ -99,20 +99,42 @@ wire       fs_ex;
 wire[31:0] fs_ex_entry;
 reg        fs_ex_valid;
 reg [31:0] fs_ex_entry_r;
-reg inst_has_in; //inst has been passed to bridge
-always @(posedge clk)begin
+reg  ex_throw;
+reg  fs_ready_go_r;
+wire redirect_flush;
+wire inst_req_fire;
+reg  inst_req_pending;
+wire inst_req_unreturned;
+wire inst_data_ok_clean;
+
+assign redirect_flush = is_ex | ws_idle_op | va_cancel | es_br_flush;
+assign inst_req_fire  = inst_sram_req && inst_sram_addr_ok;
+
+always @(posedge clk) begin
     if(reset) begin
-        inst_has_in <= 1'b0;
+        inst_req_pending <= 1'b0;
     end
-    else begin
-        inst_has_in <= inst_sram_req && ~axi_bridge_busy;
+    else if(inst_sram_data_ok) begin
+        inst_req_pending <= 1'b0;
+    end
+    else if(inst_req_fire) begin
+        inst_req_pending <= 1'b1;
     end
 end
+
+assign inst_req_unreturned = inst_req_pending;
+assign inst_data_ok_clean  = inst_sram_data_ok && !ex_throw
+                           && !(redirect_flush && inst_req_unreturned);
 
 always @(posedge clk) begin
     if(reset) begin
         fs_ex_valid <= 1'b0;
         fs_ex_entry_r <= 32'b0;
+    end
+    else if(is_ex && ~pre_ready_go) begin
+        // Exceptions/ERTN/refetch redirects must override any older deferred redirect.
+        fs_ex_valid <= 1'b1;
+        fs_ex_entry_r <= ex_entry;
     end
     else if(~fs_ex_valid && idle_lock) begin
         // IDLE lock: save idle_entry so pipeline resumes from correct PC
@@ -123,10 +145,6 @@ always @(posedge clk) begin
     else if(~fs_ex_valid && ws_idle_op && ~pre_ready_go) begin
         fs_ex_valid <= 1'b1;
         fs_ex_entry_r <= idle_entry;
-    end
-    else if(~fs_ex_valid && is_ex && ~pre_ready_go) begin
-        fs_ex_valid <= 1'b1;
-        fs_ex_entry_r <= ex_entry;
     end
     else if(~fs_ex_valid && va_cancel && ~pre_ready_go) begin
         fs_ex_valid <= 1'b1;
@@ -143,18 +161,16 @@ always @(posedge clk) begin
 end
 
 assign fs_ex       = fs_ex_valid | is_ex | ws_idle_op | va_cancel | es_br_flush;
-assign fs_ex_entry = fs_ex_valid ? fs_ex_entry_r
+assign fs_ex_entry = is_ex       ? ex_entry
+                   : fs_ex_valid ? fs_ex_entry_r
                    : ws_idle_op  ? idle_entry
-                   : is_ex       ? ex_entry
                    : es_br_flush ? es_br_target_in
                                  : va_cancel_entry;
 
-reg  ex_throw;
-reg  fs_ready_go_r;
 wire ext_case1;
 wire ext_case2;
-assign ext_case1 = (is_ex | ws_idle_op | va_cancel | es_br_flush) && inst_has_in;
-assign ext_case2 = (is_ex | ws_idle_op | va_cancel | es_br_flush) && fs_valid && ~fs_ready_go;
+assign ext_case1 = redirect_flush && inst_req_unreturned;
+assign ext_case2 = redirect_flush && fs_valid && ~fs_ready_go;
 
 always @(posedge clk) begin
     if(reset) begin
@@ -171,6 +187,9 @@ end
 
 always @(posedge clk) begin
     if(reset) begin
+        fs_ready_go_r <= 1'b0;
+    end
+    else if(fs_ex) begin
         fs_ready_go_r <= 1'b0;
     end
     else if(ex_throw) begin
@@ -191,7 +210,7 @@ reg                   br_bus_r_valid;
 assign {br_taken,br_target} = br_bus_r_valid ? br_bus_r : br_bus;
 
 always @(posedge clk) begin
-    if(reset | ex_throw) begin
+    if(reset | fs_ex | ex_throw) begin
         fs_to_ds_bus_r <= 32'b0;
         fs_to_ds_bus_r_valid <= 1'b0;
     end
@@ -339,14 +358,14 @@ always @(posedge clk) begin
 end
 // IF stage
 //���������źţ�
-assign fs_ready_go    = fs_ready_go_r || (inst_sram_data_ok | fs_to_ds_bus_r_valid);
+assign fs_ready_go    = fs_ready_go_r || (inst_data_ok_clean | fs_to_ds_bus_r_valid);
 assign fs_allowin     = (!fs_valid || fs_ready_go & ds_allowin) && ~ex_throw;
 assign fs_to_ds_valid =  fs_valid & fs_ready_go;
 always @(posedge clk) begin
     if (reset) begin
         fs_valid <= 1'b0;
     end
-    else if((is_ex | va_cancel | es_br_flush | ws_idle_op) && ~fs_allowin) begin
+    else if(redirect_flush) begin
         fs_valid <= 1'b0;
     end
     else if (fs_allowin) begin
@@ -363,7 +382,8 @@ end
 
 // Block fetch during exception/IDLE: CSR CRMD update is non-blocking,
 // so vaddr_trans would use stale PG/DA mode for the exception entry.
-assign inst_sram_req   = fs_allowin && ~is_ex && ~idle_lock && ~ws_idle_op;
+assign inst_sram_req   = fs_allowin && ~redirect_flush && ~idle_lock
+                       && ~inst_req_pending;
 assign inst_sram_wr    = 1'b0;
 assign inst_sram_wstrb = 4'h0;
 assign inst_sram_size  = 2'h2;

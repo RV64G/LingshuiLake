@@ -695,19 +695,39 @@ wire [3:0]  dbg_dcache_state  = u_mycpu_top.core_with_caches.dcache.main_state;
 wire [3:0]  dbg_dcache_rwe    = u_mycpu_top.core_with_caches.dcache.refill_bank_we;
 
 `ifdef VERILATOR_DEBUG_PRINT
-wire [31:0] dbg_csr_eentry = u_mycpu_top.core_with_caches.cpu_core.u_csr.rf[5'h07];
-wire        dbg_core_is_ex = u_mycpu_top.core_with_caches.cpu_core.is_ex;
-wire        dbg_pme_focus_csr_hit =
-       (dbg_csr_era == 32'h0014b1b8)
-    || (dbg_csr_badv == 32'h007ab5e4);
-wire        dbg_pme_focus_pc_hit =
-       (wb_ws_valid && (debug_wb_pc == 32'h0014b13c
-                     || debug_wb_pc == 32'h0014b1b8
-                     || (debug_wb_pc == 32'ha0214000 && dbg_pme_focus_csr_hit)))
-    || (cmt_valid && (cmt_pc == 32'h0014b13c
-                   || cmt_pc == 32'h0014b1b8
-                   || (cmt_pc == 32'ha0214000 && dbg_pme_focus_csr_hit)))
-    || (cmt_ex && cmt_pc == 32'h0014b1b8 && cmt_ecode == 7'h04);
+	wire [31:0] dbg_csr_eentry = u_mycpu_top.core_with_caches.cpu_core.u_csr.rf[5'h07];
+	wire        dbg_core_is_ex = u_mycpu_top.core_with_caches.cpu_core.is_ex;
+	wire        dbg_if_valid = u_mycpu_top.core_with_caches.cpu_core.if_stage.fs_valid;
+	wire [31:0] dbg_if_pc = u_mycpu_top.core_with_caches.cpu_core.if_stage.fs_pc;
+	wire        dbg_if_ex_throw = u_mycpu_top.core_with_caches.cpu_core.if_stage.ex_throw;
+	wire        dbg_if_req_pending = u_mycpu_top.core_with_caches.cpu_core.if_stage.inst_req_pending;
+	wire        dbg_if_req = u_mycpu_top.core_with_caches.cpu_core.if_stage.inst_sram_req;
+	wire        dbg_if_addr_ok = u_mycpu_top.core_with_caches.cpu_core.if_stage.inst_sram_addr_ok;
+	wire        dbg_if_data_ok = u_mycpu_top.core_with_caches.cpu_core.if_stage.inst_sram_data_ok;
+	wire        dbg_if_data_clean = u_mycpu_top.core_with_caches.cpu_core.if_stage.inst_data_ok_clean;
+	wire        dbg_if_to_ds_valid = u_mycpu_top.core_with_caches.cpu_core.if_stage.fs_to_ds_valid;
+	wire        dbg_pme_focus_raw_ex = wb_ws_valid && wb_ws_ex && wb_ecode == 7'h04;
+	wire        dbg_pme_focus_cmt_ex = cmt_ex && cmt_ecode == 7'h04;
+	wire        dbg_pme_focus_raw_r22 = wb_ws_valid && (|debug_wb_rf_we)
+	                                 && debug_wb_rf_wnum == 5'd22;
+	wire        dbg_pme_focus_cmt_r22 = cmt_valid && cmt_rf_wen
+	                                 && cmt_rf_wnum == 5'd22;
+	wire        dbg_pme_focus_csr_hit =
+	       (dbg_csr_era == 32'h0014b1b8)
+	    || (dbg_csr_badv == 32'h007ab5e4);
+	wire        dbg_pme_focus_pc_hit =
+	       (dbg_pme_focus_raw_ex && debug_wb_pc == 32'h0014b1b8)
+	    || (dbg_pme_focus_cmt_ex && cmt_pc == 32'h0014b1b8)
+	    || (dbg_pme_focus_csr_hit
+	        && (debug_wb_pc == 32'h0014b13c
+	         || debug_wb_pc == 32'h0014b140
+	         || debug_wb_pc == 32'h0014b1b8
+	         || debug_wb_pc == 32'ha0214000
+	         || cmt_pc      == 32'h0014b13c
+	         || cmt_pc      == 32'h0014b140
+	         || cmt_pc      == 32'h0014b1b8
+	         || cmt_pc      == 32'ha0214000))
+	    || ((dbg_pme_focus_raw_r22 || dbg_pme_focus_cmt_r22) && dbg_pme_focus_csr_hit);
 
 reg [6:0] pme_focus_ctr;
 reg       pme_focus_pc_hit_d;
@@ -716,7 +736,7 @@ reg [3:0] pme_focus_events;
 wire      dbg_pme_focus_start =
           ((dbg_pme_focus_pc_hit  && !pme_focus_pc_hit_d)
         || (dbg_pme_focus_csr_hit && !pme_focus_csr_hit_d))
-       && pme_focus_events < 4'd8;
+	       && pme_focus_events < 4'd12;
 always @(posedge aclk) begin
     if (!aresetn) begin
         pme_focus_ctr    <= 7'd0;
@@ -738,13 +758,48 @@ always @(posedge aclk) begin
         if (dbg_pme_focus_start) begin
             $display("[PME-FOCUS-START] t=%0t event=%0d", $time, pme_focus_events + 1'b1);
         end
-        $display("[PME-FOCUS] t=%0t raw={v=%b pc=%h ex=%b ertn=%b ecode=%02h} cmt={v=%b ex=%b ertn=%b pc=%h ecode=%02h} csr={era=%h badv=%h estat=%h eentry=%h} pipe={is_ex=%b ms_v=%b ms_pc=%h ms2ws=%b ms_reg=%b es_v=%b es_pc=%h ds_v=%b}",
-                 $time,
-                 wb_ws_valid, debug_wb_pc, wb_ws_ex, wb_ertn_flush, wb_ecode,
-                 cmt_valid, cmt_ex, cmt_ertn, cmt_pc, cmt_ecode,
-                 dbg_csr_era, dbg_csr_badv, csr_estat_combined, dbg_csr_eentry,
-                 dbg_core_is_ex, dbg_ms_valid, dbg_ms_pc, dbg_ms_to_ws_v,
-                 dbg_ms_bus_reg_v, dbg_es_valid, dbg_es_pc, dbg_ds_valid);
+	        $display("[PME-FOCUS] t=%0t raw={v=%b pc=%h ex=%b ertn=%b ecode=%02h rf_we=%b rf_w=%02d rf_data=%h} cmt={v=%b ex=%b ertn=%b pc=%h ecode=%02h rf_we=%b rf_w=%02d rf_data=%h} csr={era=%h badv=%h estat=%h eentry=%h} pipe={is_ex=%b ms_v=%b ms_pc=%h ms2ws=%b ms_reg=%b es_v=%b es_pc=%h ds_v=%b} if={v=%b pc=%h exthr=%b pend=%b req=%b ao=%b do=%b clean=%b to_ds=%b}",
+	                 $time,
+	                 wb_ws_valid, debug_wb_pc, wb_ws_ex, wb_ertn_flush, wb_ecode,
+	                 debug_wb_rf_we, debug_wb_rf_wnum, debug_wb_rf_wdata,
+	                 cmt_valid, cmt_ex, cmt_ertn, cmt_pc, cmt_ecode,
+	                 cmt_rf_wen, cmt_rf_wnum, cmt_rf_wdata,
+	                 dbg_csr_era, dbg_csr_badv, csr_estat_combined, dbg_csr_eentry,
+	                 dbg_core_is_ex, dbg_ms_valid, dbg_ms_pc, dbg_ms_to_ws_v,
+	                 dbg_ms_bus_reg_v, dbg_es_valid, dbg_es_pc, dbg_ds_valid,
+	                 dbg_if_valid, dbg_if_pc, dbg_if_ex_throw, dbg_if_req_pending,
+	                 dbg_if_req, dbg_if_addr_ok, dbg_if_data_ok, dbg_if_data_clean,
+	                 dbg_if_to_ds_valid);
+    end
+end
+
+reg [31:0] dbg_last_gpr22;
+reg        dbg_last_gpr22_valid;
+reg [5:0]  dbg_r22_change_count;
+wire [31:0] dbg_gpr22 = u_mycpu_top.core_with_caches.cpu_core.id_stage.u_regfile.rf[22];
+always @(posedge aclk) begin
+    if (!aresetn) begin
+        dbg_last_gpr22       <= 32'd0;
+        dbg_last_gpr22_valid <= 1'b0;
+        dbg_r22_change_count <= 6'd0;
+    end else begin
+        if (dbg_last_gpr22_valid && dbg_gpr22 != dbg_last_gpr22
+            && (dbg_pme_focus_csr_hit || (dbg_last_gpr22 == 32'h007aad7c && dbg_gpr22 == 32'h00000001))
+            && dbg_r22_change_count < 6'd16) begin
+            $display("[R22-CHANGE] t=%0t old=%h new=%h raw={v=%b pc=%h ex=%b ertn=%b ecode=%02h rf_we=%b rf_w=%02d rf_data=%h} cmt={v=%b ex=%b ertn=%b pc=%h ecode=%02h rf_we=%b rf_w=%02d rf_data=%h} csr={era=%h badv=%h estat=%h}",
+                     $time, dbg_last_gpr22, dbg_gpr22,
+                     wb_ws_valid, debug_wb_pc, wb_ws_ex, wb_ertn_flush, wb_ecode,
+                     debug_wb_rf_we, debug_wb_rf_wnum, debug_wb_rf_wdata,
+                     cmt_valid, cmt_ex, cmt_ertn, cmt_pc, cmt_ecode,
+                     cmt_rf_wen, cmt_rf_wnum, cmt_rf_wdata,
+                     dbg_csr_era, dbg_csr_badv, csr_estat_combined);
+            if (dbg_last_gpr22 == 32'h007aad7c && dbg_gpr22 == 32'h00000001) begin
+                $display("[R22-BAD] t=%0t gpr22 changed from expected frame pointer to 1", $time);
+            end
+            dbg_r22_change_count <= dbg_r22_change_count + 1'b1;
+        end
+        dbg_last_gpr22       <= dbg_gpr22;
+        dbg_last_gpr22_valid <= 1'b1;
     end
 end
 `endif
