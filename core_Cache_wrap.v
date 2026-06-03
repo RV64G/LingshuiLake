@@ -207,11 +207,7 @@ assign cache_inst_wr_len = cache_inst_wr_type[2] ? 8'h03
 //with CPU
 // inst sram interface
 wire        cpu_inst_req    ;
-wire        cpu_inst_wr     ;
-wire [ 1:0] cpu_inst_size   ;
 wire [31:0] cpu_inst_addr   ;
-wire [ 3:0] cpu_inst_wstrb  ;
-wire [31:0] cpu_inst_wdata  ;
 wire        cpu_inst_addr_ok;
 wire        cpu_inst_data_ok;
 wire        cpu_inst_addr_ok_c;
@@ -244,7 +240,7 @@ assign cache_inst_tag    = icache_cacop ? cpu_data_addr[31:12] : cpu_inst_addr[3
 assign cache_inst_index  = icache_cacop ? cpu_data_addr[11: 4] : cpu_inst_addr[11: 4];
 assign cache_inst_offset = icache_cacop ? cpu_data_addr[ 3: 0] : cpu_inst_addr[ 3: 0];
 
-assign cpu_inst_rdata = align_read_data(cache_inst_rdata, cpu_inst_size, cpu_inst_addr[1:0]);
+assign cpu_inst_rdata = cache_inst_rdata;
 
 // 多周期 CACOP 执行期间使用锁存后的 cache 类型。
 wire cacop_is_icache_r = (cacop_code_r[2:0] == 3'b000);
@@ -378,11 +374,7 @@ mycpu_core cpu_core(
     .resetn           (resetn          ),  //low active
 
     .inst_sram_req    (cpu_inst_req    ),
-    .inst_sram_wr     (cpu_inst_wr     ),
-    .inst_sram_size   (cpu_inst_size   ),
-    .inst_sram_wstrb  (cpu_inst_wstrb  ),
     .inst_sram_addr   (cpu_inst_addr   ),
-    .inst_sram_wdata  (cpu_inst_wdata  ),
     .inst_sram_addr_ok(cpu_inst_addr_ok),
     .inst_sram_data_ok(cpu_inst_data_ok),
     .inst_sram_rdata  (cpu_inst_rdata  ),
@@ -423,12 +415,12 @@ cache #(.IS_ICACHE(1)) icache(
     .resetn   (resetn              ),
 
     .valid    (cpu_inst_req        ),
-    .op       (cpu_inst_wr         ),
+    .op       (1'b0                ),
     .index    (cache_inst_index    ),
     .tag      (cache_inst_tag      ),
     .offset   (cache_inst_offset   ),
-    .wstrb    (cpu_inst_wstrb      ),
-    .wdata    (cpu_inst_wdata      ),
+    .wstrb    (4'b0                ),
+    .wdata    (32'b0               ),
 
     .cacop_valid(icache_cacop      ),
     .cacop_op   (cacop_op          ),

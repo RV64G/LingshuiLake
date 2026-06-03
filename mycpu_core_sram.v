@@ -35,11 +35,7 @@ module mycpu_core #
     
     // inst sram interface
     output wire        inst_sram_req    ,
-    output wire        inst_sram_wr     ,
-    output wire [ 1:0] inst_sram_size   ,
     output wire [31:0] inst_sram_addr   ,
-    output wire [ 3:0] inst_sram_wstrb  ,
-    output wire [31:0] inst_sram_wdata  ,
     input  wire        inst_sram_addr_ok,
     input  wire        inst_sram_data_ok,
     input  wire [31:0] inst_sram_rdata  ,
@@ -359,11 +355,7 @@ if_stage if_stage(
     .fs_to_ds_bus   (fs_to_ds_bus   ),
     // inst sram interface
     .inst_sram_req  (inst_sram_req  ),
-    .inst_sram_wr   (inst_sram_wr   ),
-    .inst_sram_wstrb(inst_sram_wstrb),
-    .inst_sram_size (inst_sram_size ),
     .inst_sram_addr (inst_sram_addr ),
-    .inst_sram_wdata(inst_sram_wdata),
     .inst_sram_rdata(inst_sram_rdata),
     .inst_sram_addr_ok(inst_sram_addr_ok),
     .inst_sram_data_ok(inst_sram_data_ok),

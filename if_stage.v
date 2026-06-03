@@ -12,11 +12,7 @@ module if_stage(
     output wire[`FS_TO_DS_BUS_WD -1:0] fs_to_ds_bus   ,
     //inst sram interface
     output wire       inst_sram_req  ,
-    output wire       inst_sram_wr   ,
-    output wire[ 3:0] inst_sram_wstrb,
-    output wire[ 1:0] inst_sram_size ,
     output wire[31:0] inst_sram_addr ,
-    output wire[31:0] inst_sram_wdata,
     input  wire[31:0] inst_sram_rdata,
     input  wire       inst_sram_addr_ok,
     input  wire       inst_sram_data_ok,
@@ -384,11 +380,7 @@ end
 // so vaddr_trans would use stale PG/DA mode for the exception entry.
 assign inst_sram_req   = fs_allowin && ~redirect_flush && ~idle_lock
                        && ~inst_req_pending;
-assign inst_sram_wr    = 1'b0;
-assign inst_sram_wstrb = 4'h0;
-assign inst_sram_size  = 2'h2;
 assign inst_sram_addr  = next_paddr;
-assign inst_sram_wdata = 32'b0;
 
 assign fs_inst         = inst_sram_rdata;
 
