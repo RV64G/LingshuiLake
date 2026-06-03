@@ -19,8 +19,6 @@
 module core_cache_wrap(
     input  wire       clk               ,
     input  wire       resetn            ,
-    //AXI
-    input  wire        axi_bridge_busy  ,//##########################
     //to AXI
     // with DCache
     output wire        cache_data_req,
@@ -389,8 +387,6 @@ mycpu_core cpu_core(
     .data_sram_data_ok(cpu_data_data_ok),
     .data_sram_rdata  (cpu_data_rdata  ),
     .data_mem_type    (data_mem_type_f ),
-    //AXI
-    .axi_bridge_busy  (axi_bridge_busy ),
     //CACOP
     .cacop_valid      (cacop_valid_f   ),
     .cacop_code       (cacop_code_f    ),

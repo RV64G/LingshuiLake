@@ -46,7 +46,7 @@ module wb_stage(
     output wire[ 4:0] ws_to_ds_dest ,
     output wire[31:0] ws_to_ds_value,
     //ex
-    input  wire       is_ex         ,
+    input  wire       wb_redirect_req         ,
     input  wire       has_int       ,
     output wire       idle_lock     ,
     //to csr(exception)
@@ -284,7 +284,7 @@ always @(posedge clk) begin
     if (reset) begin
         ws_valid <= 1'b0;
     end
-    else if (is_ex) begin
+    else if (wb_redirect_req) begin
         ws_valid <= 1'b0;
     end
     else if (ws_allowin) begin

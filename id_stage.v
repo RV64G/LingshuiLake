@@ -73,7 +73,7 @@ module id_stage #
     input  wire                         mem_data      , //当前es段指令的数据是否产生于ms�??
     input  wire                         ms_ld_valid   ,
     //ex
-    input  wire                         is_ex         ,
+    input  wire                         wb_redirect_req         ,
     input  wire                         ws_idle_op    ,
     input  wire                         idle_lock     ,
     input  wire                         es_is_ex      ,
@@ -789,12 +789,12 @@ assign rkd_value = src_reg_is_rd ? rd_raw_value : rk_raw_value;
 1. es段发现数据冲突且数据于ms段产�??
 2. ms段发现数据冲突且sram_data_ok未响�??
 */
-	assign load_stall  = ~(is_ex | va_cancel | ws_idle_op | idle_lock) && (mem_data & es_equal || ms_equal & ~ms_ld_valid);
+	assign load_stall  = ~(wb_redirect_req | va_cancel | ws_idle_op | idle_lock) && (mem_data & es_equal || ms_equal & ~ms_ld_valid);
 	// Board timing hardening: do not let a memory instruction consume an EX-stage
 	// result through the long EX->ID forwarding mux in the same cycle.  This path is
 	// especially risky for MMIO/DMA setup stores such as ld.w/ori/st.w; wait one
 	// cycle and forward the registered MS result instead.
-	assign mem_es_dep_stall = ~(is_ex | va_cancel | ws_idle_op | idle_lock)
+	assign mem_es_dep_stall = ~(wb_redirect_req | va_cancel | ws_idle_op | idle_lock)
 	                       && ((res_from_mem | mem_we | inst_cacop) && rj_need_es
 	                        || (mem_we && src_reg_is_rd && rd_need_es));
 	assign br_defer    = 1'b0;
@@ -841,11 +841,11 @@ assign inst_priv_err = (inst_csrrd | inst_csrwr | inst_csrxchg | inst_ertn
                      && (crmd_plv != 2'b00);
 
 assign ds_ex = (inst_syscall | inst_break | error_inst | inst_priv_err | has_int | error_faddr | vaddr_ex)
-            && ~(is_ex | va_cancel | ws_idle_op | idle_lock | es_br_flush)
+            && ~(wb_redirect_req | va_cancel | ws_idle_op | idle_lock | es_br_flush)
             && ds_valid;
 assign ds_ertn_flush = inst_ertn && !inst_priv_err;
 assign ds_is_ex = ds_ex | ds_ertn_flush;
-assign pre_no_ex = ~ds_is_ex & ~ms_is_ex & ~es_is_ex & ~(is_ex | va_cancel | ws_idle_op | idle_lock);
+assign pre_no_ex = ~ds_is_ex & ~ms_is_ex & ~es_is_ex & ~(wb_redirect_req | va_cancel | ws_idle_op | idle_lock);
 
 assign ds_ecode = inst_syscall  ? 7'h0b //SYS    0x0B
                 : inst_break    ? 7'h0c //BREAK  0x0C
@@ -952,7 +952,7 @@ assign br_cancel = br_taken && (~load_stall & ~csr_stall);
 assign br_taken_cancel = br_cancel_r_valid ? br_cancel_r
                                            : br_cancel;
 always @(posedge clk) begin
-    if(reset || (is_ex | va_cancel | ws_idle_op | idle_lock | es_br_flush)) begin
+    if(reset || (wb_redirect_req | va_cancel | ws_idle_op | idle_lock | es_br_flush)) begin
         br_cancel_r_valid <= 1'b0;
     end
     else if(br_cancel && ~fs_to_ds_valid && ds_ready_go) begin//�??要跳转，但传来的指令不可�??
@@ -972,7 +972,7 @@ always @(posedge clk) begin
         ds_valid <= 1'b0;
         fs_to_ds_bus_r <= 0;
     end
-    else if (is_ex | va_cancel | ws_idle_op | idle_lock | es_br_flush) begin
+    else if (wb_redirect_req | va_cancel | ws_idle_op | idle_lock | es_br_flush) begin
         ds_valid <= 1'b0;
     end
     else if (br_taken_cancel && ds_allowin) begin

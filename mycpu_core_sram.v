@@ -8,7 +8,7 @@
 //
 // B. IDLE instruction routing
 //    ws_idle_op, idle_lock from WB to IF/ID/EX/MEM;
-//    idle_entry from WB to IF; has_int from CSR to WB and IF.
+//    idle_entry from WB to IF; has_int from CSR to ID/EX/WB.
 //
 // C. LLbit register implementation
 //    Set by ll.w commit, cleared by ERTN (unless KLO), WCLLB, or sc.w.
@@ -51,8 +51,6 @@ module mycpu_core #
     input  wire        data_sram_data_ok,
     input  wire [31:0] data_sram_rdata  ,
     output wire        data_mem_type    ,
-    //AXI
-    input  wire        axi_bridge_busy  ,
     // CACOP
     output wire        cacop_valid      ,
     output wire [ 4:0] cacop_code       ,
@@ -112,6 +110,9 @@ wire        ws_is_csr_rstat;
 wire        ws_idle_op;
 wire        idle_lock;
 wire [31:0] idle_entry;
+// IDLE被中断唤醒后应从IDLE后一条指令恢复取指。不要在IF看到has_int时
+// 直接跳ex_entry：ERA/ESTAT/CRMD等异常现场仍然要等异常载体到WB才更新。
+// 只有确认CSR异常现场可以可靠前递或提前提交时，这种捷径才安全。
 assign idle_entry = ws_pc + 32'h4;
 wire        ws_is_tlbfill;
 wire [`TLB_IDX_W -1:0] ws_tlbfill_index;
@@ -121,8 +122,9 @@ wire        ms_has_tlb_op;
 // CSR write stall from MEM stage
 wire        ms_csr_we;
 wire [15:0] ms_csr_wnum;
-//csr??????
-wire        is_ex;
+// WB提交级重定向请求：异常、ERTN、TLB/CSR管理指令refetch都会冲刷流水线并改PC。
+wire        wb_redirect_req;
+wire [31:0] wb_redirect_target;
 wire        ws_ex;
  (* MAX_FANOUT = "8" *) wire        es_is_ex;
 wire        ms_is_ex;
@@ -132,8 +134,8 @@ assign dbg_has_int = has_int;
 wire [ 6:0] ecode;
 wire [ 8:0] esubcode;
 wire [31:0] ws_pc;
-wire [31:0] ex_entry;
-wire [31:0] refetch_entry;
+wire [31:0] csr_redirect_target;
+wire [31:0] wb_refetch_target;
 wire        ws_refetch_flush;
 wire [31:0] ws_badv;
 wire        vaddr_ex;
@@ -143,8 +145,9 @@ wire[31:0] cntid;
 wire[31:0] cntvl;
 wire[31:0] cntvh;
 
-assign refetch_entry = ws_pc + 32'h4;
-assign is_ex = ws_ex | ertn_flush | ws_refetch_flush;
+assign wb_refetch_target  = ws_pc + 32'h4;
+assign wb_redirect_req    = ws_ex | ertn_flush | ws_refetch_flush;
+assign wb_redirect_target = ws_refetch_flush ? wb_refetch_target : csr_redirect_target;
 
 // LLbit register for ll.w/sc.w atomic operations
 wire ws_inst_ll_w;
@@ -169,7 +172,7 @@ end
 
 // Forward LLbit from WB to EXE: when ll.w is committing at WB this cycle,
 // LLbit will be 1 next cycle. Any sc.w currently at EXE should see it as 1.
-// (If is_ex is also set, EXE is being flushed, so the forwarded value is harmless.)
+// (If wb_redirect_req is also set, EXE is being flushed, so the forwarded value is harmless.)
 wire LLbit_fwd = ws_inst_ll_w || LLbit;
 
 //tlb
@@ -359,12 +362,10 @@ if_stage if_stage(
     .inst_sram_rdata(inst_sram_rdata),
     .inst_sram_addr_ok(inst_sram_addr_ok),
     .inst_sram_data_ok(inst_sram_data_ok),
-    .axi_bridge_busy  (axi_bridge_busy  ),
-    //from csr(ex)
-    .is_ex          (is_ex          ),
-    .ex_entry       (ws_refetch_flush ? refetch_entry : ex_entry),
+    // WB提交级重定向
+    .wb_redirect_req   (wb_redirect_req   ),
+    .wb_redirect_target(wb_redirect_target),
     // IDLE support
-    .has_int        (has_int        ),
     .ws_idle_op     (ws_idle_op     ),
     .idle_entry     (idle_entry     ),
     .idle_lock      (idle_lock      ),
@@ -426,7 +427,7 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
     .cntvl           (cntvl          ),
     .cntvh           (cntvh          ),
     .has_int         (has_int        ),
-    .is_ex           (is_ex          ),
+    .wb_redirect_req(wb_redirect_req),
     .ws_idle_op      (ws_idle_op     ),
     .idle_lock       (idle_lock      ),
     .es_is_ex        (es_is_ex       ),
@@ -543,7 +544,7 @@ exe_stage #(.TLBNUM(TLBNUM)) exe_stage(
     .es_csr_wnum    (csr_wnum       ),
     .es_csr_wdata   (csr_wdata      ),
     .es_is_ex       (es_is_ex       ),
-    .is_ex          (is_ex          ),
+    .wb_redirect_req(wb_redirect_req),
     .ms_is_ex       (ms_is_ex       ),
     .ws_idle_op      (ws_idle_op     ),
     .idle_lock       (idle_lock      ),
@@ -607,7 +608,7 @@ mem_stage mem_stage(
     .ms_to_ds_dest  (ms_to_ds_dest  ),
     .ms_to_ds_value (ms_to_ds_value ),
     .ms_ld_valid    (ms_ld_valid    ),
-    .is_ex          (is_ex          ),
+    .wb_redirect_req(wb_redirect_req),
     .ms_is_ex       (ms_is_ex       ),
     .ws_idle_op      (ws_idle_op     ),
     .idle_lock       (idle_lock      ),
@@ -634,7 +635,7 @@ wb_stage wb_stage(
     .ws_to_ds_dest    (ws_to_ds_dest    ),
     .ws_to_ds_value   (ws_to_ds_value   ),
     //ex
-    .is_ex            (is_ex            ),
+    .wb_redirect_req  (wb_redirect_req  ),
     .has_int          (has_int          ),
     .idle_lock        (idle_lock        ),
     //to csr(ex)
@@ -693,7 +694,7 @@ CSR_regfile u_csr(
     .wb_pc      (ws_pc      ),
     .wb_ecode   (ecode      ),
     .wb_esubcode(esubcode   ),
-    .ex_entry   (ex_entry   ),
+    .ex_entry   (csr_redirect_target),
     .has_int    (has_int    ),
     .wb_badv    (ws_badv    ),
     .vaddr_ex   (vaddr_ex   ),

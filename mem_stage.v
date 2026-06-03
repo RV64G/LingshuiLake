@@ -44,7 +44,7 @@ module mem_stage(
     output wire[31                 :0] ms_to_ds_value ,
     output wire                        ms_ld_valid    ,
     //ex
-    input  wire                        is_ex          ,
+    input  wire                        wb_redirect_req          ,
     input  wire                        ws_idle_op     ,
     input  wire                        idle_lock      ,
     output wire                        ms_is_ex       ,
@@ -232,8 +232,8 @@ assign {ms_invtlb      ,
 assign ms_ld_valid = ~(ms_res_from_mem) | data_sram_data_ok;
 
 //��ǰ�쳣�Ѿ�����������£��Ⱥ��Ե�ǰ��?
-assign ms_ex         = ~(is_ex | ws_idle_op | idle_lock) & ms_ex_t;
-assign ms_ertn_flush = ~(is_ex | ws_idle_op | idle_lock) & ms_ertn_flush_t;
+assign ms_ex         = ~(wb_redirect_req | ws_idle_op | idle_lock) & ms_ex_t;
+assign ms_ertn_flush = ~(wb_redirect_req | ws_idle_op | idle_lock) & ms_ertn_flush_t;
 
 assign ms_to_ds_dest = ms_valid ? ms_dest : 5'b0;
 
@@ -315,7 +315,7 @@ always @(posedge clk) begin
         ms_valid <= 1'b0;
         es_to_ms_bus_r <= 0;
     end
-    else if (is_ex | ws_idle_op | idle_lock) begin
+    else if (wb_redirect_req | ws_idle_op | idle_lock) begin
         ms_valid <= 1'b0;
     end
     else if (ms_allowin) begin

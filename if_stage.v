@@ -3,58 +3,56 @@
 module if_stage(
     input  wire                        clk            ,
     input  wire                        reset          ,
-    //allwoin
+    // 与ID级的流水线握手：ID能接收新指令时拉高
     input  wire                        ds_allowin     ,
-    //brbus
+    // ID级发来的早期分支请求，格式为 {taken, target}
     input  wire[`BR_BUS_WD       -1:0] br_bus         ,
-    //to ds
+    // IF -> ID流水线寄存总线：包含取回指令、PC和取指异常信息
     output wire                        fs_to_ds_valid ,
     output wire[`FS_TO_DS_BUS_WD -1:0] fs_to_ds_bus   ,
-    //inst sram interface
+    // 只读取指口：req/addr发请求，addr_ok表示请求被接收，data_ok表示rdata有效
     output wire       inst_sram_req  ,
     output wire[31:0] inst_sram_addr ,
     input  wire[31:0] inst_sram_rdata,
     input  wire       inst_sram_addr_ok,
     input  wire       inst_sram_data_ok,
-    input  wire       axi_bridge_busy  ,
-    //exceptions
-    input  wire       is_ex          ,
-    input  wire[31:0] ex_entry       ,
-    // IDLE support: hold pipeline during low-power wait
-    input  wire       has_int        ,
+    // WB提交级重定向：异常、ERTN、TLB/CSR提交后refetch都会从这里改PC
+    input  wire       wb_redirect_req   ,
+    input  wire[31:0] wb_redirect_target,
+    // IDLE支持：idle_entry是IDLE+4恢复PC，不是异常入口。idle+4会被附上中断信号，但是我们需要等待csr写入中断相关信息才能跳转至中断入口。
+    // 中断唤醒后仍需让异常载体走到WB更新CSR现场，再由wb_redirect跳ex_entry。
     input  wire       ws_idle_op     ,
     input  wire[31:0] idle_entry     ,
     input  wire       idle_lock      ,
-    //Vaddr
-    input  wire         crmd_da ,
-    input  wire         crmd_pg ,
-    input  wire [ 1:0]  crmd_plv,
-    input  wire [ 9:0]  asid    ,
-    // dmw
-    input  wire         dmw0_plv0,
-    input  wire         dmw0_plv3,
-    input  wire         dmw1_plv0,
-    input  wire         dmw1_plv3,
-    input  wire [ 2:0]  dmw0_vseg,
-    input  wire [ 2:0]  dmw0_pseg,
-    input  wire [ 2:0]  dmw1_vseg,
-    input  wire [ 2:0]  dmw1_pseg,
-    // tlb
-    output wire [18:0]  s0_vppn    ,
-    output wire         s0_va_bit12,
-    output wire [ 9:0]  s0_asid    ,
-    input  wire         s0_found   ,
-    input  wire [19:0]  s0_ppn     ,
-    input  wire [ 5:0]  s0_ps      ,
-    input  wire [ 1:0]  s0_plv     ,
-    input  wire [ 1:0]  s0_mat     ,
-    input  wire         s0_d       ,
-    input  wire         s0_v       ,
-    // vaddr cancel
+    // 取指地址翻译使用的CSR状态
+    input  wire         crmd_da , //Direct Address，直接地址模式。
+    input  wire         crmd_pg , //Paging，分页/TLB 模式。
+    input  wire [ 1:0]  crmd_plv, //当前特权级，取指时用来判断是否允许访问某些地址。
+    input  wire [ 9:0]  asid    , //地址空间 ID，TLB 查询时用来区分不同进程/地址空间。
+    // 直接映射窗口配置，供取指虚拟地址翻译使用
+    input  wire         dmw0_plv0, // DMW0是否允许PLV0使用
+    input  wire         dmw0_plv3, // DMW0是否允许PLV3使用
+    input  wire         dmw1_plv0, // DMW1是否允许PLV0使用
+    input  wire         dmw1_plv3, // DMW1是否允许PLV3使用
+    input  wire [ 2:0]  dmw0_vseg, // DMW0匹配的虚地址高3位
+    input  wire [ 2:0]  dmw0_pseg, // DMW0映射后的物地址高3位
+    input  wire [ 2:0]  dmw1_vseg, // DMW1匹配的虚地址高3位
+    input  wire [ 2:0]  dmw1_pseg, // DMW1映射后的物地址高3位
+    // TLB search port 0：IF给出查询key，TLB返回命中项属性
+    output wire [18:0]  s0_vppn    , // 查询用虚页号
+    output wire         s0_va_bit12, // 4KB页选择奇偶页；大页时配合VPPN选择页内半区
+    output wire [ 9:0]  s0_asid    , // 查询用地址空间ID
+    input  wire         s0_found   , // TLB是否命中
+    input  wire [19:0]  s0_ppn     , // 命中项给出的物页号
+    input  wire [ 5:0]  s0_ps      , // 命中项页大小
+    input  wire [ 1:0]  s0_plv     , // 命中项允许访问的特权级
+    input  wire [ 1:0]  s0_mat     , // 命中项访存属性
+    input  wire         s0_d       , // 命中项脏位，取指不用但接口统一保留
+    input  wire         s0_v       , // 命中项有效位
+    // EX级发现地址翻译相关状态改变，要求前端丢掉旧翻译结果并从下一条重新取指
     input  wire         va_cancel  ,
     input  wire [31:0]  va_cancel_entry,
-    // EX-stage deferred branch: when branch needs EX forwarding,
-    // decision is delayed one cycle; redirect arrives here.
+    // EX级分支重定向：分支条件依赖转发结果时，最终跳转从EX送回IF
     input  wire         es_br_flush    ,
     input  wire [31:0]  es_br_target_in
 );
@@ -90,11 +88,10 @@ reg  [ 6:0] fs_ecode;
 reg         fs_error_faddr;
 reg  [31:0] fs_badv;
 
-//�쳣����ݴ�?
-wire       fs_ex;
-wire[31:0] fs_ex_entry;
-reg        fs_ex_valid;
-reg [31:0] fs_ex_entry_r;
+wire       fs_redirect;
+wire[31:0] fs_redirect_target;
+reg        redirect_pending;
+reg [31:0] redirect_target_r;
 reg  ex_throw;
 reg  fs_ready_go_r;
 wire redirect_flush;
@@ -103,7 +100,7 @@ reg  inst_req_pending;
 wire inst_req_unreturned;
 wire inst_data_ok_clean;
 
-assign redirect_flush = is_ex | ws_idle_op | va_cancel | es_br_flush;
+assign redirect_flush = wb_redirect_req | ws_idle_op | va_cancel | es_br_flush;
 assign inst_req_fire  = inst_sram_req && inst_sram_addr_ok;
 
 always @(posedge clk) begin
@@ -124,44 +121,44 @@ assign inst_data_ok_clean  = inst_sram_data_ok && !ex_throw
 
 always @(posedge clk) begin
     if(reset) begin
-        fs_ex_valid <= 1'b0;
-        fs_ex_entry_r <= 32'b0;
+        redirect_pending <= 1'b0;
+        redirect_target_r <= 32'b0;
     end
-    else if(is_ex && ~pre_ready_go) begin
-        // Exceptions/ERTN/refetch redirects must override any older deferred redirect.
-        fs_ex_valid <= 1'b1;
-        fs_ex_entry_r <= ex_entry;
+    else if(wb_redirect_req && ~pre_ready_go) begin
+        // WB级redirect优先级最高；若pre-IF暂时发不出去，先锁存目标PC。
+        redirect_pending <= 1'b1;
+        redirect_target_r <= wb_redirect_target;
     end
-    else if(~fs_ex_valid && idle_lock) begin
+    else if(~redirect_pending && idle_lock) begin
         // IDLE lock: save idle_entry so pipeline resumes from correct PC
         // after interrupt wakes CPU from idle.
-        fs_ex_valid <= 1'b1;
-        fs_ex_entry_r <= idle_entry;
+        redirect_pending <= 1'b1;
+        redirect_target_r <= idle_entry;
     end
-    else if(~fs_ex_valid && ws_idle_op && ~pre_ready_go) begin
-        fs_ex_valid <= 1'b1;
-        fs_ex_entry_r <= idle_entry;
+    else if(~redirect_pending && ws_idle_op && ~pre_ready_go) begin
+        redirect_pending <= 1'b1;
+        redirect_target_r <= idle_entry;
     end
-    else if(~fs_ex_valid && va_cancel && ~pre_ready_go) begin
-        fs_ex_valid <= 1'b1;
-        fs_ex_entry_r <= va_cancel_entry;
+    else if(~redirect_pending && va_cancel && ~pre_ready_go) begin
+        redirect_pending <= 1'b1;
+        redirect_target_r <= va_cancel_entry;
     end
-    else if(~fs_ex_valid && es_br_flush && ~pre_ready_go) begin
+    else if(~redirect_pending && es_br_flush && ~pre_ready_go) begin
         // EX-stage deferred branch: save target for redirect
-        fs_ex_valid <= 1'b1;
-        fs_ex_entry_r <= es_br_target_in;
+        redirect_pending <= 1'b1;
+        redirect_target_r <= es_br_target_in;
     end
-    else if(fs_ex_valid && pre_ready_go) begin
-        fs_ex_valid <= 1'b0;
+    else if(redirect_pending && pre_ready_go) begin
+        redirect_pending <= 1'b0;
     end
 end
 
-assign fs_ex       = fs_ex_valid | is_ex | ws_idle_op | va_cancel | es_br_flush;
-assign fs_ex_entry = is_ex       ? ex_entry
-                   : fs_ex_valid ? fs_ex_entry_r
-                   : ws_idle_op  ? idle_entry
-                   : es_br_flush ? es_br_target_in
-                                 : va_cancel_entry;
+assign fs_redirect        = redirect_pending | wb_redirect_req | ws_idle_op | va_cancel | es_br_flush;
+assign fs_redirect_target = wb_redirect_req  ? wb_redirect_target
+                          : redirect_pending ? redirect_target_r
+                          : ws_idle_op       ? idle_entry
+                          : es_br_flush      ? es_br_target_in
+                                             : va_cancel_entry;
 
 wire ext_case1;
 wire ext_case2;
@@ -185,7 +182,7 @@ always @(posedge clk) begin
     if(reset) begin
         fs_ready_go_r <= 1'b0;
     end
-    else if(fs_ex) begin
+    else if(fs_redirect) begin
         fs_ready_go_r <= 1'b0;
     end
     else if(ex_throw) begin
@@ -206,7 +203,7 @@ reg                   br_bus_r_valid;
 assign {br_taken,br_target} = br_bus_r_valid ? br_bus_r : br_bus;
 
 always @(posedge clk) begin
-    if(reset | fs_ex | ex_throw) begin
+    if(reset | fs_redirect | ex_throw) begin
         fs_to_ds_bus_r <= 32'b0;
         fs_to_ds_bus_r_valid <= 1'b0;
     end
@@ -226,7 +223,7 @@ wire bd_case2; // ָ����Ч����������
 assign bd_case1 = ~fs_valid && (pre_ready_go & fs_allowin);
 assign bd_case2 = fs_valid && ~(pre_ready_go & fs_allowin);
 always @(posedge clk) begin
-    if(reset | fs_ex) begin
+    if(reset | fs_redirect) begin
         bd_done <= 1'b0;
     end
     else if(br_taken && ~bd_done &&(bd_case1 | bd_case2)) begin
@@ -238,7 +235,7 @@ always @(posedge clk) begin
 end
 
 always @(posedge clk) begin
-    if(reset | fs_ex) begin
+    if(reset | fs_redirect) begin
         br_bus_r_valid<=1'b0;
     end
     else if(br_bus[32] && ds_allowin && ~(fs_valid & pre_ready_go & fs_allowin))begin
@@ -277,7 +274,7 @@ assign to_fs_valid  = ~reset & pre_ready_go;
 assign pre_ready_go = ~ext_case1 && (inst_sram_req & inst_sram_addr_ok);//ext_case1ʱ����ready_go
 
 assign seq_pc = fs_pc + 3'h4;
-assign nextpc = fs_ex       ? fs_ex_entry
+assign nextpc = fs_redirect ? fs_redirect_target
               : br_taken && (fs_valid | bd_done) ? br_target
               : error_faddr_r ? fetch_fault_pc_r
                               : seq_pc;
@@ -287,8 +284,8 @@ assign nextpc = fs_ex       ? fs_ex_entry
 // Keep the old board-hole check visible for future work.  If we need this
 // protection later, it should guard/handle the SRAM request after translation,
 // not be ORed into fetch_error_faddr as an architectural ADEF source.
-// assign fetch_paddr_hole_adef = ~fs_ex && (next_paddr[31:8] == 24'h00f000);
-assign fetch_priv_adef      = ~fs_ex && (crmd_plv != 2'b00) && nextpc[31];
+// assign fetch_paddr_hole_adef = ~fs_redirect && (next_paddr[31:8] == 24'h00f000);
+assign fetch_priv_adef      = ~fs_redirect && (crmd_plv != 2'b00) && nextpc[31];
 assign fetch_error_faddr = ~(nextpc[1:0] == 2'b00) | fetch_priv_adef;
 assign fetch_vaddr_ex = (tlb_miss | ex_v | ex_plv) && ~fetch_error_faddr;
 assign fetch_ecode = tlb_miss ? 7'h3f

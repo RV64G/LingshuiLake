@@ -232,7 +232,6 @@ core_cache_wrap core_with_caches(
 
     .data_sram_addr_ok      (data_sram_addr_ok   ),
     .data_sram_data_ok      (data_sram_data_ok   ),
-    .axi_bridge_busy        (axi_bridge_busy     ),
 
     .debug_wb_pc            (debug_wb_pc      ),
     .debug_wb_rf_we         (debug_wb_rf_we   ),

@@ -60,7 +60,7 @@ module exe_stage #
     output wire[31:0] es_csr_wdata                   ,
     //ex
     output wire       es_is_ex      ,
-    input  wire       is_ex         ,
+    input  wire       wb_redirect_req         ,
     input  wire       ws_idle_op    ,
     input  wire       idle_lock     ,
     input  wire       ms_is_ex      ,
@@ -246,7 +246,7 @@ assign va_cancel_entry = es_pc + 3'h4;
 
 // exceptions happened in exe_stage
 assign es_is_ex    = es_ex | es_ertn_flush && es_valid ;
-assign pre_in_ex   = es_is_ex | ms_is_ex | is_ex | ws_idle_op | idle_lock;
+assign pre_in_ex   = es_is_ex | ms_is_ex | wb_redirect_req | ws_idle_op | idle_lock;
 // sc.w with LLbit=0: suppress store, result=0
 assign sc_w_fail   = es_inst_sc_w & ~LLbit;
 assign es_mem_we   = es_mem_we_f && ~pre_in_ex && es_valid && ~sc_w_fail;
@@ -288,7 +288,7 @@ wire es_br_taken_raw;
 wire es_br_self_loop;
 wire es_int_ex = has_int && es_valid && !es_ex_f && !es_ertn_flush
               && es_br_self_loop
-              && !(ms_is_ex | is_ex | ws_idle_op | idle_lock);
+              && !(ms_is_ex | wb_redirect_req | ws_idle_op | idle_lock);
 assign es_ex       = error_laddr | adem_error | es_vaddr_ex | es_int_ex | es_ex_f;
 assign es_ecode    = error_laddr ? 7'h09
                    : adem_error  ? 7'h08 //ADEM
@@ -489,7 +489,7 @@ always @(posedge clk) begin
         es_valid <= 1'b0;
         ds_to_es_bus_r <= 0;
     end
-    else if (is_ex | ws_idle_op | idle_lock) begin
+    else if (wb_redirect_req | ws_idle_op | idle_lock) begin
         es_valid <= 1'b0; //�����ˮ��??
     end
     else if (es_allowin) begin
