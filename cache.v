@@ -70,7 +70,8 @@ module cache #(
     output wire [ 3:0]  wr_wstrb,
     output wire[127:0]  wr_data,
     input  wire         wr_rdy,
-    // Debug outputs
+
+    // ILA 观测信号
     output wire [ 3:0]  dbg_main_state,
     output wire         dbg_write_state,
     output wire         dbg_read_out,
@@ -78,7 +79,18 @@ module cache #(
     output wire         dbg_addr_ok,
     output wire         dbg_data_ok,
     output wire         dbg_cacop_valid_in,
-    output wire         dbg_cache_hit
+    output wire         dbg_cache_hit,
+    output wire         dbg_way0_hit,
+    output wire         dbg_way1_hit,
+    output wire         dbg_way0_dirty,
+    output wire         dbg_way1_dirty,
+    output wire         dbg_inv_needs_wr,
+    output wire         dbg_wr_req_raw,
+    output wire [31:0]  dbg_wr_addr,
+    output wire         dbg_cacop_tlb_inv_dirty,
+    output wire         dbg_cacop_dir_inv_dirty,
+    output wire         dbg_pending_way0_dirty,
+    output wire         dbg_pending_way1_dirty
     );
 wire        reset;
 assign reset = ~resetn;
@@ -92,16 +104,6 @@ reg         rd_req_r;
 assign addr_ok = addr_ok_r;
 // data_ok from three sources: main FSM hit (r), refill/cacop complete (f), write hit (w)
 assign data_ok = data_ok_r | data_ok_f | data_ok_w;
-
-// Debug signal assignments
-assign dbg_main_state    = main_state;
-assign dbg_write_state   = write_state;
-assign dbg_read_out      = read_out;
-assign dbg_cacop_mode_r  = cacop_mode_r;
-assign dbg_addr_ok       = addr_ok;
-assign dbg_data_ok       = data_ok;
-assign dbg_cacop_valid_in= cacop_valid;
-assign dbg_cache_hit     = cache_hit;
 
 // cache status
 parameter [3:0] IDLE    = 4'b0000;
@@ -125,15 +127,19 @@ reg         write_state;
 reg         write_next_state;
 wire        write_stall;
 
-wire [ 3:0] cacop_mode; // 0001:init; 0010:dir_inv; 0100:tlb_inv;
+wire [ 3:0] cacop_mode; // 0001:init; 0010:index inv/wb; 0100:hit inv/wb
 wire [ 3:0] cacop_mode_f;
 reg  [ 3:0] cacop_mode_r;
+wire        cacop_req_f;
+wire        cacop_write_stall;
 
 assign cacop_mode_f = cacop_valid ? ((cacop_op == 2'b00) ? 4'b0001
                                     :(cacop_op == 2'b01) ? 4'b0010
                                     :(cacop_op == 2'b10) ? 4'b0100
-                                      /*unknown*/        : 4'b1000)
+                                      /*2'b11*/          : 4'b0010)
                                   : 4'b0000;
+assign cacop_req_f        = |cacop_mode_f;
+assign cacop_write_stall  = cacop_req_f && (write_state == WR_WRT);
 assign cacop_mode   = cacop_mode_f | cacop_mode_r;
 assign cacop_stall  = ~(main_state == IDLE || main_state == INIT || main_state == INV
                         || main_state == IFLUSH);
@@ -151,6 +157,15 @@ reg  [ 3:0] rq_offset;
 reg  [ 3:0] rq_wstrb;
 reg  [31:0] rq_wdata;
 reg         read_out; //stall one clk in LOOKUP, to read new data to ways
+
+assign dbg_main_state     = main_state;
+assign dbg_write_state    = write_state;
+assign dbg_read_out       = read_out;
+assign dbg_cacop_mode_r   = cacop_mode_r;
+assign dbg_addr_ok        = addr_ok;
+assign dbg_data_ok        = data_ok;
+assign dbg_cacop_valid_in = cacop_valid;
+assign dbg_cache_hit      = cache_hit;
 
 // cache output data
 reg  [19:0] way0_tag;
@@ -273,13 +288,18 @@ always @(*) begin
             if(reset_flush_pending || (ibar_flush & IS_ICACHE))begin
                 main_next_state = IFLUSH;
             end
-            else if(cacop_mode_f[0])begin
-                main_next_state = INIT;
-                addr_ok_r       = 1'b1;
-            end
-            else if(cacop_mode_f[1] | cacop_mode_f[2])begin
-                main_next_state = LOOKUP;
-                addr_ok_r       = 1'b1;
+            else if(cacop_req_f)begin
+                // 等待上一拍写命中真正落到 data/tag/dirty RAM 后再执行 CACOP。
+                // 否则紧跟 store 的 hit-writeback 可能把旧 cache line 写回 DDR。
+                if(!cacop_write_stall) begin
+                    if(cacop_mode_f[0]) begin
+                        main_next_state = INIT;
+                    end
+                    else begin
+                        main_next_state = LOOKUP;
+                    end
+                    addr_ok_r = 1'b1;
+                end
             end
             else if(~write_stall) begin
                 addr_ok_r       = 1'b1;
@@ -314,7 +334,7 @@ always @(*) begin
                 main_next_state = LOOKUP;
             end
             
-            if(read_out & cache_hit & ~rq_op)begin
+            if(read_out & cache_hit & ~rq_op & ~(cacop_mode_r[1] | cacop_mode_r[2]))begin
                 data_ok_r = 1'b1;
             end
         end
@@ -338,9 +358,7 @@ always @(*) begin
             end
         end
         PREINV: begin
-            if(wr_rdy | ~need_write_back) begin
-                main_next_state = INV;
-            end
+            main_next_state = INV;
             
             if(cacop_mode_r[1]) begin
                 init_tagv0_we = ~rq_offset[0];
@@ -365,7 +383,9 @@ always @(*) begin
         end
         INV:    begin
             if(inv_needs_wr) begin
-                main_next_state = WBWAIT;
+                if(wr_rdy) begin
+                    main_next_state = WBWAIT;
+                end
             end
             else begin
                 main_next_state = IDLE;
@@ -708,9 +728,12 @@ assign replace_way = ~way0_v ? 1'b0
                    : ~way1_v ? 1'b1
                              : random_way;
 
-// Dirty way detection
-wire way0_dirty = way0_v & way0_d;
-wire way1_dirty = way1_v & way1_d;
+// Dirty way detection.  Match theirCPU's behavior by considering a hit write
+// still resident in the write buffer as dirty for a following CACOP lookup.
+wire pending_way0_dirty = (write_state == WR_WRT) && !wb_way && (wb_index == rq_index);
+wire pending_way1_dirty = (write_state == WR_WRT) &&  wb_way && (wb_index == rq_index);
+wire way0_dirty = way0_v & (way0_d | pending_way0_dirty);
+wire way1_dirty = way1_v & (way1_d | pending_way1_dirty);
 
 // Full cache line address and data for each way
 wire [31:0]  way0_line_addr = {way0_tag, rq_index, 4'b0};
@@ -753,6 +776,18 @@ wire [127:0] cacop_wb_data   = cacop_mode_r[2] ? (way0_hit ? way0_line_data : wa
 assign wr_data = (main_state == REPLACE) ? replace_wb_data
                : (main_state == INV)     ? cacop_wb_data
                                          : 128'b0;
+
+assign dbg_way0_hit              = way0_hit;
+assign dbg_way1_hit              = way1_hit;
+assign dbg_way0_dirty            = way0_dirty;
+assign dbg_way1_dirty            = way1_dirty;
+assign dbg_inv_needs_wr          = inv_needs_wr;
+assign dbg_wr_req_raw            = wr_req;
+assign dbg_wr_addr               = wr_addr;
+assign dbg_cacop_tlb_inv_dirty   = cacop_tlb_inv_dirty;
+assign dbg_cacop_dir_inv_dirty   = cacop_dir_inv_dirty;
+assign dbg_pending_way0_dirty    = pending_way0_dirty;
+assign dbg_pending_way1_dirty    = pending_way1_dirty;
 
 //refill
 assign rd_req  = rd_req_r;

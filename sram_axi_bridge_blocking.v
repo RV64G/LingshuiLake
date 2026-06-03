@@ -74,20 +74,7 @@ module sram_axi_bridge_blocking(
     input  wire [ 3:0]  bid       ,
     input  wire [ 1:0]  bresp     ,
     input  wire         bvalid    ,
-    output wire         bready    ,
-
-    output wire         debug_r1_valid      ,
-    output wire         debug_r2_valid      ,
-    output wire         debug_wr_valid      ,
-    output wire         debug_arvalid_r     ,
-    output wire         debug_wvalid_r      ,
-    output wire [ 3:0]  debug_r1_id         ,
-    output wire [ 7:0]  debug_r1_addr_hi    ,
-    output wire         debug_wr_buf_valid  ,
-    output wire         debug_awvalid_r     ,
-    output wire         debug_cache_data_wr ,
-    output wire         debug_cache_data_req,
-    output wire         debug_wr_req
+    output wire         bready
 );
 
 localparam [2:0] ST_IDLE       = 3'd0;
@@ -208,19 +195,6 @@ assign wstrb   = pending_wstrb;
 assign wlast   = wvalid_r & write_last_beat;
 assign wvalid  = wvalid_r;
 assign bready  = bready_r;
-
-assign debug_r1_valid       = (state == ST_READ_DATA);
-assign debug_r2_valid       = 1'b0;
-assign debug_wr_valid       = (state == ST_WRITE_DATA) | (state == ST_WRITE_RESP);
-assign debug_arvalid_r      = arvalid_r;
-assign debug_wvalid_r       = wvalid_r;
-assign debug_r1_id          = pending_id;
-assign debug_r1_addr_hi     = pending_addr[31:24];
-assign debug_wr_buf_valid   = pending_is_write & ~idle_state;
-assign debug_awvalid_r      = awvalid_r;
-assign debug_cache_data_wr  = cache_data_wr;
-assign debug_cache_data_req = cache_data_req;
-assign debug_wr_req         = data_write_req;
 
 always @(posedge aclk) begin
     if(~aresetn) begin

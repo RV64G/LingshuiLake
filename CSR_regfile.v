@@ -93,7 +93,8 @@ module CSR_regfile(
     // LLBCTL: atomic ll.w/sc.w support
     input  wire        LLbit      ,
     output wire        llbctl_wcllb,
-    output wire        llbctl_klo
+    output wire        llbctl_klo,
+    output wire [`DIFFTEST_CSR_BUS_WD -1:0] difftest_csr_bus
     );
 
 reg  [31:0] rf [26:0];
@@ -113,6 +114,35 @@ assign crmd_da  = rf[5'h01][  3];
 assign crmd_pg  = rf[5'h01][  4];
 assign crmd_plv = rf[5'h01][1:0];
 assign crmd_datm= rf[5'h01][8:7];
+
+wire [31:0] difftest_llbctl = {29'd0, rf[5'h1a][2], 1'b0, LLbit};
+assign difftest_csr_bus = {
+    rf[5'h16],       // DMW1
+    rf[5'h15],       // DMW0
+    rf[5'h14],       // TLBRENTRY
+    difftest_llbctl, // LLBCTL
+    time_cnt,        // TVAL
+    rf[5'h0d],       // TCFG
+    rf[5'h0c],       // TID
+    rf[5'h0b],       // SAVE3
+    rf[5'h0a],       // SAVE2
+    rf[5'h09],       // SAVE1
+    rf[5'h08],       // SAVE0
+    rf[5'h18],       // PGDH
+    rf[5'h17],       // PGDL
+    rf[5'h13],       // ASID
+    rf[5'h12],       // TLBELO1
+    rf[5'h11],       // TLBELO0
+    rf[5'h10],       // TLBEHI
+    rf[5'h0f],       // TLBIDX
+    rf[5'h07],       // EENTRY
+    rf[5'h06],       // BADV
+    rf[5'h05],       // ERA
+    rf[5'h04],       // ESTAT
+    rf[5'h03],       // ECFG
+    rf[5'h02],       // PRMD
+    rf[5'h01]        // CRMD
+};
 
 assign dmw0_plv0 = rf[5'h15][0];
 assign dmw0_plv3 = rf[5'h15][3];

@@ -79,17 +79,17 @@ module sram_axi_bridge_2x1(
     input  wire [ 1:0]  bresp     , //????
     input  wire         bvalid    ,
     output wire         bready    ,
-    // Debug outputs for ILA
-    output wire         debug_r1_valid  ,
-    output wire         debug_r2_valid  ,
-    output wire         debug_wr_valid  ,
-    output wire         debug_arvalid_r ,
-    output wire         debug_wvalid_r  ,
-    output wire [ 3:0]  debug_r1_id     ,
+
+    // ILA 观测信号
+    output wire         debug_r1_valid,
+    output wire         debug_r2_valid,
+    output wire         debug_wr_valid,
+    output wire         debug_arvalid_r,
+    output wire         debug_wvalid_r,
+    output wire [ 3:0]  debug_r1_id,
     output wire [ 7:0]  debug_r1_addr_hi,
     output wire         debug_wr_buf_valid,
     output wire         debug_awvalid_r,
-    // Bug13 investigation probes
     output wire         debug_cache_data_wr,
     output wire         debug_cache_data_req,
     output wire         debug_wr_req
@@ -390,6 +390,19 @@ wire wr_req;
 assign wr_req_i = ~wr_valid && (cache_inst_req & cache_inst_wr);
 assign wr_req_d = ~wr_valid && cache_data_wr_rdy && (cache_data_req & cache_data_wr);
 assign wr_req = wr_req_d || wr_req_i;
+
+assign debug_r1_valid       = r1_valid;
+assign debug_r2_valid       = r2_valid;
+assign debug_wr_valid       = wr_valid;
+assign debug_arvalid_r      = arvalid_r;
+assign debug_wvalid_r       = wvalid_r;
+assign debug_r1_id          = r1_id;
+assign debug_r1_addr_hi     = r1_addr[31:24];
+assign debug_wr_buf_valid   = wr_buffer_valid;
+assign debug_awvalid_r      = awvalid_r;
+assign debug_cache_data_wr  = cache_data_wr;
+assign debug_cache_data_req = cache_data_req;
+assign debug_wr_req         = wr_req;
 wire[ 2:0] wr_size;
 wire[31:0] wr_addr;
 reg [ 3:0] aw_strb;
@@ -522,20 +535,5 @@ assign awlock  = 2'b0;
 assign awcache = 4'b0;
 assign awprot  = 3'b0;
 assign wid     = 4'b1;
-
-// Debug outputs
-assign debug_r1_valid    = r1_valid;
-assign debug_r2_valid    = r2_valid;
-assign debug_wr_valid    = wr_valid;
-assign debug_arvalid_r   = arvalid_r;
-assign debug_wvalid_r    = wvalid_r;
-assign debug_r1_id       = r1_id;
-assign debug_r1_addr_hi  = r1_addr[31:24];
-assign debug_wr_buf_valid = wr_buffer_valid;
-assign debug_awvalid_r    = awvalid_r;
-assign debug_cache_data_wr  = cache_data_wr;
-assign debug_cache_data_req = cache_data_req;
-assign debug_wr_req         = wr_req;
-
 
 endmodule

@@ -89,7 +89,9 @@ module wb_stage(
     output wire [31:0]  ws_wd_tlbehi ,
     output wire [31:0]  ws_wd_tlbelo0,
     output wire [31:0]  ws_wd_tlbelo1,
-    output wire [31:0]  ws_wd_asid
+    output wire [31:0]  ws_wd_asid,
+    input  wire [63:0]  difftest_timer_64,
+    output wire [`DIFFTEST_COMMIT_BUS_WD -1:0] difftest_commit_bus
 );
 
 reg         ws_valid;
@@ -305,6 +307,27 @@ assign debug_wb_pc       = ws_pc;
 assign debug_wb_rf_we   = {4{rf_we}};
 assign debug_wb_rf_wnum  = ws_dest;
 assign debug_wb_rf_wdata = ws_final_result;
+
+assign difftest_commit_bus = {
+    ws_valid,
+    ws_ex,
+    ws_ertn_flush,
+    ws_ecode,
+    debug_wb_pc,
+    debug_wb_rf_we,
+    debug_wb_rf_wnum,
+    debug_wb_rf_wdata,
+    ws_is_cnt_inst,
+    ws_is_csr_rstat,
+    ws_is_tlbfill,
+    ws_tlbfill_index,
+    ws_res_from_mem_f,
+    ws_data_addr_pa,
+    ws_inst_st_en,
+    ws_st_vaddr,
+    ws_st_data,
+    difftest_timer_64
+};
 
 `ifdef VERILATOR_DEBUG_PRINT
 reg [31:0] ws_prev_pc;

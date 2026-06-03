@@ -69,6 +69,9 @@ module mycpu_core #
     output wire [ 3:0] debug_wb_rf_we   ,
     output wire [ 4:0] debug_wb_rf_wnum ,
     output wire [31:0] debug_wb_rf_wdata,
+    output wire [`DIFFTEST_COMMIT_BUS_WD -1:0] difftest_commit_bus,
+    output wire [`DIFFTEST_CSR_BUS_WD    -1:0] difftest_csr_bus,
+    output wire [`DIFFTEST_GPR_BUS_WD    -1:0] difftest_gpr_bus,
     output wire        dbg_has_int
 );
 reg         reset;
@@ -515,7 +518,8 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
     .va_cancel      (va_cancel      ),
     .es_br_flush    (es_br_flush    ),
     .ds_es_br_op    (ds_es_br_op    ),
-    .ds_es_br_offs  (ds_es_br_offs  )
+    .ds_es_br_offs  (ds_es_br_offs  ),
+    .difftest_gpr_bus(difftest_gpr_bus)
 );
 // EXE stage
 exe_stage #(.TLBNUM(TLBNUM)) exe_stage(
@@ -677,7 +681,9 @@ wb_stage wb_stage(
     .ws_wd_tlbehi     (wd_tlbehi       ),
     .ws_wd_tlbelo0    (wd_tlbelo0      ),
     .ws_wd_tlbelo1    (wd_tlbelo1      ),
-    .ws_wd_asid       (wd_asid         )
+    .ws_wd_asid       (wd_asid         ),
+    .difftest_timer_64({cntvh, cntvl}   ),
+    .difftest_commit_bus(difftest_commit_bus)
 );
 //CSR regfile
 CSR_regfile u_csr(
@@ -735,7 +741,8 @@ CSR_regfile u_csr(
     .LLbit           (LLbit_fwd      ),
     .llbctl_wcllb    (llbctl_wcllb   ),
     .llbctl_klo      (llbctl_klo     ),
-    .hw_int          (hw_int         )
+    .hw_int          (hw_int         ),
+    .difftest_csr_bus(difftest_csr_bus)
     );
 //cnt
 timer time_cnt_0(

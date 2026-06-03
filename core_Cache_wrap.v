@@ -1,3 +1,5 @@
+`include "mycpu.h"
+
 // Key fixes applied (vs exp23-old):
 //   A. IBAR flush propagation: ibar_flush wired from CPU core to icache.
 //   B. IS_ICACHE parameter: icache instantiated with .IS_ICACHE(1), dcache with 0.
@@ -55,12 +57,15 @@ module core_cache_wrap(
     output wire[127:0] cache_inst_wr_data,
     input  wire        cache_inst_wr_rdy,   //# awready
 
-    //debug interface
+    // 写回级 trace 接口
     output wire [31:0] debug_wb_pc      ,
     output wire [ 3:0] debug_wb_rf_we   ,
     output wire [ 4:0] debug_wb_rf_wnum ,
     output wire [31:0] debug_wb_rf_wdata,
-    // DCache debug
+    output wire [`DIFFTEST_COMMIT_BUS_WD -1:0] difftest_commit_bus,
+    output wire [`DIFFTEST_CSR_BUS_WD    -1:0] difftest_csr_bus,
+    output wire [`DIFFTEST_GPR_BUS_WD    -1:0] difftest_gpr_bus,
+    // ILA 观测信号
     output wire [ 3:0] dcache_dbg_main_state,
     output wire        dcache_dbg_write_state,
     output wire        dcache_dbg_read_out,
@@ -69,12 +74,27 @@ module core_cache_wrap(
     output wire        dcache_dbg_data_ok,
     output wire        dcache_dbg_cacop_valid_in,
     output wire        dcache_dbg_cache_hit,
-    // Bug13 investigation: pipeline store signal
+    output wire        dcache_dbg_way0_hit,
+    output wire        dcache_dbg_way1_hit,
+    output wire        dcache_dbg_way0_dirty,
+    output wire        dcache_dbg_way1_dirty,
+    output wire        dcache_dbg_inv_needs_wr,
+    output wire        dcache_dbg_wr_req_raw,
+    output wire [31:0] dcache_dbg_wr_addr,
+    output wire        dcache_dbg_cacop_tlb_inv_dirty,
+    output wire        dcache_dbg_cacop_dir_inv_dirty,
+    output wire        dcache_dbg_pending_way0_dirty,
+    output wire        dcache_dbg_pending_way1_dirty,
     output wire        dbg_cpu_data_wr,
     output wire        dbg_cpu_data_req,
+    output wire [31:0] dbg_cpu_data_addr,
+    output wire [31:0] dbg_cpu_data_wdata,
+    output wire [ 3:0] dbg_cpu_data_wstrb,
+    output wire        dbg_cpu_data_addr_ok,
     output wire        dbg_data_mem_type,
-    output wire                              dbg_has_int,
-    // Hardware interrupt inputs
+    output wire        dbg_has_int,
+    output wire [13:0] dbg_cacop_bus,
+    // 硬件中断输入
     input  wire [ 7:0] hw_int
 );
 
@@ -129,14 +149,17 @@ wire         icache_cacop;
 wire         dcache_cacop;
 wire         unsupported_cacop;
 wire [ 1:0]  cacop_op;
+wire         cacop_is_icache_f;
+wire         cacop_is_dcache_f;
 
-assign icache_cacop = cacop_valid_f & (cacop_code_f[2:0] == 3'b000);
-assign dcache_cacop = cacop_valid_f & (cacop_code_f[2:0] == 3'b001);
-// PMON/Linux may issue CACOPs for cache level/type 2 (for example code 0x12).
-// This core only implements primary I/D caches, so unsupported cache types must
-// complete as no-ops instead of being latched forever waiting for cache data_ok.
-assign unsupported_cacop = cacop_valid_f & ~(cacop_code_f[2:0] == 3'b000)
-                                         & ~(cacop_code_f[2:0] == 3'b001);
+assign cacop_is_icache_f = (cacop_code_f[2:0] == 3'b000);
+// Linux 的 DMA cache 维护可能发到 type/level 2。当前 CPU 没有独立二级 cache，
+// 所以把它并入 DCache 处理，避免 descriptor 仍停在 DCache 里而 DMA 从 DDR 读到 0。
+assign cacop_is_dcache_f = (cacop_code_f[2:0] == 3'b001) |
+                           (cacop_code_f[2:0] == 3'b010);
+assign icache_cacop = cacop_valid_f & cacop_is_icache_f;
+assign dcache_cacop = cacop_valid_f & cacop_is_dcache_f;
+assign unsupported_cacop = cacop_valid_f & ~cacop_is_icache_f & ~cacop_is_dcache_f;
 assign cacop_op = cacop_code_f[4:3];
 
 wire         data_mem_type;
@@ -223,11 +246,26 @@ assign cache_inst_offset = icache_cacop ? cpu_data_addr[ 3: 0] : cpu_inst_addr[ 
 
 assign cpu_inst_rdata = align_read_data(cache_inst_rdata, cpu_inst_size, cpu_inst_addr[1:0]);
 
-// Registered cacop type flags (valid during multi-cycle cacop execution)
-wire icache_cacop_r = cacop_valid_r & (cacop_code_r[2:0] == 3'b000);
-wire dcache_cacop_r = cacop_valid_r & (cacop_code_r[2:0] == 3'b001);
-wire unsupported_cacop_r = cacop_valid_r & ~(cacop_code_r[2:0] == 3'b000)
-                                          & ~(cacop_code_r[2:0] == 3'b001);
+// 多周期 CACOP 执行期间使用锁存后的 cache 类型。
+wire cacop_is_icache_r = (cacop_code_r[2:0] == 3'b000);
+wire cacop_is_dcache_r = (cacop_code_r[2:0] == 3'b001) |
+                         (cacop_code_r[2:0] == 3'b010);
+wire icache_cacop_r = cacop_valid_r & cacop_is_icache_r;
+wire dcache_cacop_r = cacop_valid_r & cacop_is_dcache_r;
+wire unsupported_cacop_r = cacop_valid_r & ~cacop_is_icache_r & ~cacop_is_dcache_r;
+
+assign dbg_cacop_bus = {
+    cacop_valid_f,                 // [13] 新发出的 CACOP
+    dcache_cacop,                  // [12] 本拍走 DCache
+    unsupported_cacop,             // [11] 本拍 unsupported/no-op
+    cacop_code_f[2:0] == 3'b010,   // [10] type/level 2
+    cacop_code_f,                  // [ 9: 5] 原始 CACOP code
+    cacop_valid_r,                 // [ 4] 多周期 CACOP 已锁存
+    dcache_cacop_r,                // [ 3] 锁存后走 DCache
+    unsupported_cacop_r,           // [ 2] 锁存后 unsupported/no-op
+    cacop_code_r[2:0] == 3'b010,   // [ 1] 锁存后 type/level 2
+    cpu_data_data_ok               // [ 0] CACOP/数据口完成返回
+};
 
 // Block CPU instruction access while icache cacop is being serviced
 assign cpu_inst_addr_ok = ~(icache_cacop & ~cacop_stall) & cpu_inst_addr_ok_c;
@@ -248,31 +286,41 @@ wire [31:0] cache_data_wr_addr_c;
 wire [ 3:0] cache_data_wr_wstrb_c;
 wire [127:0] cache_data_wr_data_c;
 
-assign cache_data_tag    = cpu_data_addr[31:12];
-assign cache_data_index  = cpu_data_addr[11: 4];
-assign cache_data_offset = cpu_data_addr[ 3: 0];
+    // CPU 不在 DMA order 写入处做硬件特判。Linux/PMON 应通过通用 cache
+    // 属性和 CACOP 保证 descriptor 对 DMA 可见；这也和参考核 theirCPU 的做法一致。
+    wire dcache_cacop_any      = dcache_cacop;
+    wire [1:0] dcache_cacop_op = cacop_op;
+    // CACOP 可能从 uncached 映射地址发出，但 DCache 产生的 dirty writeback
+    // 仍必须走 cache_data_* 到 AXI bridge，不能被 CPU 访问属性挡掉。
+    wire dcache_bus_active     = data_mem_type | dcache_cacop_any | dcache_cacop_r |
+                                  cache_data_rd_req | cache_data_wr_req;
+wire [31:0] cache_data_addr = cpu_data_addr;
 
-assign cache_data_req    = data_mem_type ? (cache_data_rd_req | cache_data_wr_req)
-                                         : cpu_data_req;
-assign cache_data_wr     = data_mem_type ? cache_data_wr_req
-                                         : cpu_data_wr;
-assign cache_data_rd_len = data_mem_type ? (cache_data_rd_type[2] ? 8'h03
-                                                                  : 8'h00)
-                                         : 8'h00;
-assign cache_data_rd_addr= data_mem_type ? cache_data_rd_addr_c
-                                         : cpu_data_addr; // Bug17: use exact byte address; ARSIZE now matches CPU size
-assign cache_data_rd_size= data_mem_type ? 3'b010           // cached: always word
-                                         : {1'b0, cpu_data_size}; // uncached: actual CPU ld size
+assign cache_data_tag    = cache_data_addr[31:12];
+assign cache_data_index  = cache_data_addr[11: 4];
+assign cache_data_offset = cache_data_addr[ 3: 0];
 
-assign cache_data_wr_len   = data_mem_type ? (cache_data_wr_type[2] ? 8'h03
-                                                                    : 8'h00)
-                                           : 8'h00;
-assign cache_data_wr_addr  = data_mem_type ? cache_data_wr_addr_c
-                                           : cpu_data_addr;
-assign cache_data_wr_wstrb = data_mem_type ? cache_data_wr_wstrb_c
-                                           : cpu_data_wstrb;
-assign cache_data_wr_data  = data_mem_type ? cache_data_wr_data_c
-                                           : cpu_data_wdata;
+assign cache_data_req    = dcache_bus_active ? (cache_data_rd_req | cache_data_wr_req)
+                                             : cpu_data_req;
+assign cache_data_wr     = dcache_bus_active ? cache_data_wr_req
+                                             : cpu_data_wr;
+assign cache_data_rd_len = dcache_bus_active ? (cache_data_rd_type[2] ? 8'h03
+                                                                      : 8'h00)
+                                             : 8'h00;
+assign cache_data_rd_addr= dcache_bus_active ? cache_data_rd_addr_c
+                                             : cpu_data_addr; // Bug17: use exact byte address; ARSIZE now matches CPU size
+assign cache_data_rd_size= dcache_bus_active ? 3'b010           // cached burst: word beats
+                                             : {1'b0, cpu_data_size}; // uncached: actual CPU ld size
+
+assign cache_data_wr_len   = dcache_bus_active ? (cache_data_wr_type[2] ? 8'h03
+                                                                        : 8'h00)
+                                               : 8'h00;
+assign cache_data_wr_addr  = dcache_bus_active ? cache_data_wr_addr_c
+                                               : cpu_data_addr;
+assign cache_data_wr_wstrb = dcache_bus_active ? cache_data_wr_wstrb_c
+                                               : cpu_data_wstrb;
+assign cache_data_wr_data  = dcache_bus_active ? cache_data_wr_data_c
+                                               : {96'b0, cpu_data_wdata};
 
 // Suppress dcache request during dcache cacop (cache handles it internally)
 // Bug 16 fix: Also require data_mem_type_f=1 (fresh cached type from CPU) to
@@ -281,7 +329,7 @@ assign cache_data_wr_data  = data_mem_type ? cache_data_wr_data_c
 // arrives in the same cycle, stale data_mem_type_r[0]=1 makes data_mem_type=1,
 // wrongly routing the uncached request into DCache.  Next cycle data_mem_type_r
 // flips to 2'b10 -> data_mem_type=0 -> bridge can't see DCache's rd_req -> deadlock.
-assign cpu_data_req_c   = dcache_cacop                      ? 1'b0
+assign cpu_data_req_c   = dcache_cacop_any                  ? 1'b0
                         : (data_mem_type & data_mem_type_f) ? cpu_data_req
                                                             : 1'b0;
 // Icache cacop: redirect addr_ok from icache (cacop address goes through data port)
@@ -290,13 +338,13 @@ assign cpu_data_req_c   = dcache_cacop                      ? 1'b0
 // Bug 16 fix: Suppress DCache addr_ok when data_mem_type_f=0 (fresh uncached) but
 // data_mem_type=1 (stale). This prevents the CPU from thinking an uncached request
 // was accepted by DCache. The CPU retries next cycle when data_mem_type is correct.
-assign cpu_data_addr_ok = unsupported_cacop              ? 1'b1
+assign cpu_data_addr_ok = unsupported_cacop                 ? 1'b1
                         : (icache_cacop & ~cacop_stall) ? cpu_inst_addr_ok_c
                         : icache_cacop                   ? 1'b0
                         : dcache_cacop                   ? cpu_data_addr_ok_c
                         : (data_mem_type & data_mem_type_f) ? cpu_data_addr_ok_c
-                        : ~data_mem_type                 ? data_sram_addr_ok
-                                                         : 1'b0;
+                        : ~data_mem_type                    ? data_sram_addr_ok
+                                                            : 1'b0;
 assign cpu_data_data_ok = unsupported_cacop_r              ? 1'b1
                         : (icache_cacop_r & ~cacop_stall) ? cpu_inst_data_ok_c
                         : dcache_cacop_r                   ? cpu_data_data_ok_c
@@ -359,12 +407,15 @@ mycpu_core cpu_core(
     // Hardware interrupts
     .hw_int           (hw_int          ),
     
-    //debug interface
+    // 写回级 trace 接口
     .debug_wb_pc      (debug_wb_pc      ),
     .debug_wb_rf_we   (debug_wb_rf_we   ),
     .debug_wb_rf_wnum (debug_wb_rf_wnum ),
     .debug_wb_rf_wdata(debug_wb_rf_wdata),
-    .dbg_has_int      (dbg_has_int       )
+    .difftest_commit_bus(difftest_commit_bus),
+    .difftest_csr_bus   (difftest_csr_bus   ),
+    .difftest_gpr_bus   (difftest_gpr_bus   ),
+    .dbg_has_int        (dbg_has_int        )
 );
 
 cache #(.IS_ICACHE(1)) icache(
@@ -402,7 +453,7 @@ cache #(.IS_ICACHE(1)) icache(
     .wr_wstrb (cache_inst_wr_wstrb ),
     .wr_data  (cache_inst_wr_data  ),
     .wr_rdy   (cache_inst_wr_rdy   ),
-    // Debug (not used for icache)
+
     .dbg_main_state    (),
     .dbg_write_state   (),
     .dbg_read_out      (),
@@ -410,7 +461,18 @@ cache #(.IS_ICACHE(1)) icache(
     .dbg_addr_ok       (),
     .dbg_data_ok       (),
     .dbg_cacop_valid_in(),
-    .dbg_cache_hit     ()
+    .dbg_cache_hit     (),
+    .dbg_way0_hit      (),
+    .dbg_way1_hit      (),
+    .dbg_way0_dirty    (),
+    .dbg_way1_dirty    (),
+    .dbg_inv_needs_wr  (),
+    .dbg_wr_req_raw    (),
+    .dbg_wr_addr       (),
+    .dbg_cacop_tlb_inv_dirty(),
+    .dbg_cacop_dir_inv_dirty(),
+    .dbg_pending_way0_dirty (),
+    .dbg_pending_way1_dirty ()
 );
 
 cache dcache(
@@ -425,8 +487,9 @@ cache dcache(
     .wstrb    (cpu_data_wstrb      ),
     .wdata    (cpu_data_wdata      ),
 
-    .cacop_valid(dcache_cacop      ),
-    .cacop_op   (cacop_op          ),
+    .cacop_valid(dcache_cacop_any  ),
+    .cacop_op   (dcache_cacop_op   ),
+    .cacop_stall(                  ),
     .ibar_flush (1'b0              ),
 
     .addr_ok  (cpu_data_addr_ok_c  ),
@@ -447,7 +510,7 @@ cache dcache(
     .wr_wstrb (cache_data_wr_wstrb_c),
     .wr_data  (cache_data_wr_data_c),
     .wr_rdy   (cache_data_wr_rdy   ),
-    // Debug
+
     .dbg_main_state    (dcache_dbg_main_state    ),
     .dbg_write_state   (dcache_dbg_write_state   ),
     .dbg_read_out      (dcache_dbg_read_out      ),
@@ -455,15 +518,26 @@ cache dcache(
     .dbg_addr_ok       (dcache_dbg_addr_ok       ),
     .dbg_data_ok       (dcache_dbg_data_ok       ),
     .dbg_cacop_valid_in(dcache_dbg_cacop_valid_in),
-    .dbg_cache_hit     (dcache_dbg_cache_hit     )
+    .dbg_cache_hit     (dcache_dbg_cache_hit     ),
+    .dbg_way0_hit      (dcache_dbg_way0_hit      ),
+    .dbg_way1_hit      (dcache_dbg_way1_hit      ),
+    .dbg_way0_dirty    (dcache_dbg_way0_dirty    ),
+    .dbg_way1_dirty    (dcache_dbg_way1_dirty    ),
+    .dbg_inv_needs_wr  (dcache_dbg_inv_needs_wr  ),
+    .dbg_wr_req_raw    (dcache_dbg_wr_req_raw    ),
+    .dbg_wr_addr       (dcache_dbg_wr_addr       ),
+    .dbg_cacop_tlb_inv_dirty(dcache_dbg_cacop_tlb_inv_dirty),
+    .dbg_cacop_dir_inv_dirty(dcache_dbg_cacop_dir_inv_dirty),
+    .dbg_pending_way0_dirty (dcache_dbg_pending_way0_dirty ),
+    .dbg_pending_way1_dirty (dcache_dbg_pending_way1_dirty )
 );
 
-// Bug13 investigation probes
 assign dbg_cpu_data_wr   = cpu_data_wr;
 assign dbg_cpu_data_req  = cpu_data_req;
+assign dbg_cpu_data_addr = cpu_data_addr;
+assign dbg_cpu_data_wdata = cpu_data_wdata;
+assign dbg_cpu_data_wstrb = cpu_data_wstrb;
+assign dbg_cpu_data_addr_ok = cpu_data_addr_ok;
 assign dbg_data_mem_type = data_mem_type;
-
-`ifdef VERILATOR
-`endif
 
 endmodule

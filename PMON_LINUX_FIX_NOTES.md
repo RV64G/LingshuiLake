@@ -51,8 +51,9 @@
   - `CPUCFG10 = 32'h00000005`
   - `CPUCFG11 = 32'h04080001`
   - `CPUCFG12 = 32'h04080001`
-- `core_Cache_wrap.v` 中把非 I-cache、非 D-cache 的 CACOP 作为 unsupported CACOP 处理。
-- unsupported CACOP 对当前硬件等价于 no-op：给 CPU `addr_ok/data_ok`，但不操作 cache。
+- `core_Cache_wrap.v` 中把 I-cache type 0 路由到 ICache，把 D-cache type 1 路由到 DCache。
+- Linux 的 DMA cache 维护可能发到 type/level 2；当前硬件没有独立二级 cache，因此把 type 2 并入 DCache 处理。
+- 其它 unsupported CACOP 对当前硬件等价于 no-op：给 CPU `addr_ok/data_ok`，但不操作 cache。
 
 效果：
 
@@ -299,23 +300,65 @@
   - 随后 `order_addr_in` 从上一笔有效地址变成了 `0x00000000`。
   - NAND 再拉起 `dma_req` 时，DMA 没有有效 start/order，所以不会访问 NAND APB 数据窗口，Linux 一直轮询 `1fe7_8000` bit10。
 - 因此当前优先怀疑点不再是 NAND/DMA 框架，而是 CPU 内部 `ld.w -> ori -> st.w` 这段的 store-data 前递或流水暂停。框架侧暂不做功能修改。
+- 2026-06-02 新抓数确认 CPU order 写已经正确出现：
+  - CPU 对 `1fd0_1160` 的 AW/W/B 都完成。
+  - 实际写入 order 数据为 `0x0115b008`。DMA 代码中 `order_addr_in[3]` 是 start，`ask_addr={order_addr_in[31:5],5'h0}`，所以 DMA 会读 `0x0115b000`，这个 order 值本身合理。
+  - order 写之后，CPU status 从 `0x00f10440` 变为 `0x87e12203`，即 `bit31=1`、`bit10=0`，随后进入连续 busy 轮询。
+- 新抓数还显示 order 前尝试过的内部 DCache index writeback/invalidate 没有产生 descriptor 页写回。因此 CPU order 路径已经不像主因，主因仍更像 descriptor 数据没有正确落到 DMA 可见的 DDR 中。
+- 曾尝试在写 order 前做两条 16B cache line、两路 index writeback/invalidate，但后续数据证明它会碰到同 index 的其它脏行，且没有解决 descriptor 可见性问题；这段实验逻辑已经从数据路径中移除。
+- 2026-06-02 后续 DMA ILA 用当前 256-bit bus 的 `[195]` 抓到 DMA start：
+  - `order_addr_in` 从旧值变为 `0x0115b008`，随后被 `finish_read_order` 清成 `0x0115b000`。
+  - DMA 发出 `ARVALID`，`ARADDR=0x0115b000`。
+  - 随后 4 拍 `RVALID` 返回，`dma0_rdata` 全部为 `0`。
+  - DMA 因此把 `dma_dev_addr/dma_mem_addr/count_length` 解码成 0，随后对 APB 地址 0 做无效 ack，最后再次进入 `dma_req` 无 ack。
+- 2026-06-02 16:02 的 CPU ILA 用旧 `[349]` 抓到第一批 descriptor 页原始 store：
+  - 触发点为 `0x0115b000`，随后连续写到 `0x0115b189`。
+  - 所有写数据都是 `0`，`wstrb` 按 byte lane 轮转。
+  - 这更像 descriptor/buffer 清零阶段，不是最终填 descriptor 字段。因此旧 `[349]` 会过早触发，不能继续靠加深窗口硬等。
+- 因此当前最直接的下一步不是继续抓 DMA，而是抓 CPU core 发出的 descriptor 页非零原始 store。新 ILA 映射已改成：
+  - `[349]`：CPU descriptor 页非零 store 已被接受，推荐触发。
+  - `[348]`：CPU descriptor 页任意 store 已被接受。
+  - `[347]`：CPU descriptor 页 store 请求。
+  - `[223:192]`：触发时的 CPU store 地址。
+  - `[127:96]`：触发时/最近一次 CPU descriptor store 地址。
+  - `[95:64]`：触发时/最近一次 CPU descriptor store 写数据。
+  - `[63:32]`：低 4 位是 `wstrb`。
+  - `[31:0]`：抓到该 store 附近的 PC 参考值。
+- 2026-06-02 16:26 的 CPU ILA 用新 `[349]` 抓到 descriptor 非零原始 store：
+  - `0x0115b000 = 0x00000000`
+  - `0x0115b004 = 0x0115d000`
+  - `0x0115b008 = 0x1fe78040`
+  - `0x0115b00c = 0x00000010`
+  - `0x0115b010 = 0x00000000`
+  - `0x0115b014 = 0x00000001`
+  - `0x0115b018 = 0x00000001`
+  - 随后 CPU 写 `1fd0_1160 = 0x0115b008`，order 本身仍正确。
+- 同一窗口显示 order 前软件 CACOP 和实验性硬件 index writeback/invalidate 都没有产生 `0x0115bxxx` descriptor 页写回；硬件实验逻辑期间反而出现同 index 的其它脏行写回，如 `0x010dc010`。因此当前问题已经不是 CPU descriptor 内容，而是 descriptor 内容没有稳定写到 DMA 可见的 DDR。
+- 当前修复转为参考 `theirCPU` 的通用路径：CPU 不在 DMA order 写入处做功能特判，依赖 Linux/PMON 发出的 CACOP 和内存属性保证 descriptor 对 DMA 可见。`cache.v` 已按参考核思路补上 CACOP 与写命中 buffer 的互锁，避免紧跟 store 的 hit writeback/invalidate 把旧 cache line 写回 DDR；`core_Cache_wrap.v` 仍把 Linux 可能发出的 type/level 2 CACOP 并入 DCache 处理。
+- DMA order 前硬件清理宏已经删除；当前代码里没有 descriptor 页特判、没有固定 `0x0115bxxx` 页特判，也没有全 DCache 扫描。
+- 功能路径里已经去掉固定 `0x0115bxxx` 页 uncached 回退，避免把当前 Linux 分配到的偶然物理页写进硬件行为。
+- 2026-06-02 新 ILA `iladata1..4` 确认：CPU 在 order 前对 `0x0115b000/0x0115b010` 发出 DCache CACOP，DCache 内部进入 `INV/WBWAIT`，但 `core_Cache_wrap.v` 原来只在 `data_mem_type` 为 cached 时才把 `cache_data_wr_req` 转给 AXI bridge；因此 CACOP dirty writeback 被 wrapper 屏蔽，DMA 读 `0x0115b000` 仍返回全 0。当前已把 `dcache_cacop` 新发/锁存期间并入 `dcache_bus_active`。
+- 2026-06-02 后续 `iladata1/2` 仍显示同一现场：descriptor 写入后，CACOP lookup 命中并返回 `data_ok`，但 `INV` 期间没有 raw/writeback 请求，DMA 仍从 `0x0115b000` 读到四拍全 0。对照 `theirCPU` 后，`cache.v` 的 dirty 判定也把 pending hit-write buffer 并入；同时把 DCache `read_out/cache_hit/way*_dirty/inv_needs_wr/raw_wr_req` 放入 CPU ILA 高位 `[341:320]`，用于区分 dirty 判定失败还是总线请求被挡。
+- 2026-06-02 新 ILA 高位确认：DCache 在 `0x0115b000/0x0115b010` 的 CACOP 中 `cache_hit=1`、dirty=1、`inv_needs_wr=1`、raw `wr_req=1`，但 wrapper 外侧 `[367]` 仍为 0。原因是 CACOP 在 LOOKUP 命中时误给了 `data_ok`，导致 wrapper 的 `dcache_cacop_r` 提前清零；随后 DCache 内部到 `INV` 才抬 raw `wr_req` 时，`data_mem_type` 已经回到 0，写回又被 bus selector 挡住。当前修复：CACOP LOOKUP 不再早给普通读 hit 的 `data_ok`；`dcache_bus_active` 也额外并入 raw `cache_data_rd_req/cache_data_wr_req`。
 
 下一步 ILA 建议：
 
+- `core_top.sv` 里的 ILA 打包逻辑已经直接常开，不再需要 Vivado Verilog define 里额外打开调试宏。
 - 为了减少 ILA 的 BRAM 占用，现在只把两个收窄后的 packed bus 标成 `MARK_DEBUG`：
   - `dbg_cpu_nand_bus[383:0]`
-  - `dbg_dma_nand_bus[287:0]`
+  - `dbg_soc_nand_dma_bus[255:0]`
 - 旧的 `dbg_ila_*`、`dbg_dma_*` 宽 bus 只作为内部拼接来源保留，不再建议放进 ILA。
 - 推荐触发位：
-  - 一次性总触发：CPU ILA 用 `dbg_cpu_nand_bus[383] == 1`，DMA ILA 用 `dbg_dma_nand_bus[287] == 1`。
-  - CPU ILA：`dbg_cpu_nand_bus[380] == 1` 抓 CPU 写 `1fd0_1160` 的 B 响应，`dbg_cpu_nand_bus[379] == 1` 抓同一笔 W 数据握手。
-  - DMA ILA：`dbg_dma_nand_bus[20] == 1`，表示同一个 CPU order 写事件已经同步到 DMA 时钟域。
-  - 如果要直接抓卡死现场，CPU ILA 用 `dbg_cpu_nand_bus[382] == 1`，DMA ILA 用 `dbg_dma_nand_bus[21] == 1`。这表示 CPU 正在读到 NAND busy status。
-  - 如果怀疑 DMA 收到 NAND 请求但不响应，DMA ILA 用 `dbg_dma_nand_bus[286] == 1`。
+  - 最高位自检触发：CPU ILA 用 `dbg_cpu_nand_bus[383] == 1`，DMA ILA 用 `dbg_soc_nand_dma_bus[255] == 1`。CPU 位常 1，DMA 位是 `aclk` 下的计数翻转位，用于确认 bitstream/LTX/probe/clock 链路。
+  - CPU ILA：`dbg_cpu_nand_bus[373] == 1` 抓 CPU 写 `1fd0_1160` 的 W 握手；`[374]` 是对应 B 握手，`[372]` 是 AW 握手。
+  - CPU ILA：抓 `dbg_cpu_nand_bus[361] == 1` 看 DCache CACOP 输入，抓 `[371]` 看 CPU 侧 CACOP 事件。
+  - 如果要直接抓连续 busy 卡死现场，CPU ILA 用 `dbg_cpu_nand_bus[381] == 1`。
+  - 如果只想抓任意一次 busy status 返回，CPU ILA 用 `dbg_cpu_nand_bus[382] == 1`。
+  - 如果怀疑 DMA 收到 NAND 请求但不响应，DMA ILA 用 `dbg_soc_nand_dma_bus[254] == 1`。
 
-`dbg_cpu_nand_bus` 位定义（最新状态轮询版）：
+`dbg_cpu_nand_bus` 位定义（早期 NAND FSM 直连版，当前以后一段 `core_top.sv` 单顶层映射为准）：
 
-- `[383]`：推荐 CPU 触发，包含 status bit10 未置位、busy-stuck、DMA req-stuck。
+- `[383]`：CPU ILA 自检触发，常 1。
 - `[382]`：CPU 读 NAND status 返回，但 `RDATA[10] == 0`。
 - `[381]`：CPU 连续读到 busy status。
 - `[380]`：CPU NAND status 读 R 握手。
@@ -337,13 +380,100 @@
 - `[63:32]`：`data_count / READ_MAX_COUNT`。
 - `[31:0]`：`NAND_OP_NUM`。
 
-判读方法：
+当前 `core_top.sv` 单顶层里的兼容实现：
+
+- 仍然通过 chiplab 原来的 `dbg_ila_store_bus[383:0]` 输出，不额外改框架端口。
+- `dbg_ila_store_bus` 已经在 `aclk` 下打一拍，ILA 看到的事件整体晚 1 拍，用来隔离 ILA 对 CPU 主路径的负载。
+- `soc_top.v` 里只把 `dbg_cpu_nand_bus[383:0]` 标成 CPU ILA probe；旧的 PC/addr/core/wrap/cache/axi 宽 probe 已经空接，给 ILA 深度让路。
+- 只接了 CPU/AXI 侧能直接拿到的通用信号，还没有接 NAND 内部 FSM；DMA 侧仍然用独立的 `dbg_soc_nand_dma_bus[255:0]`。代码中已经去掉固定 descriptor 页探针，`0x0115bxxx` 只保留在历史抓波记录里。
+- `[383]`：CPU ILA 自检触发，常 1。如果这位无法触发，先查 bitstream/LTX/probe 是否对应。
+- `[382]`：CPU 读 `1fe7_8000` 返回且 bit10 为 0。
+- `[381]`：连续 16 次以上读到 busy status。
+- `[380]`：CPU 读 `1fe7_8000` 的 R 握手。
+- `[379]`：CPU 读 `1fe7_8000` 的 AR 握手。
+- `[378]`：最近一次 status bit10。
+- `[377]`：最近一次 status bit31。
+- `[376]`：CPU 写 `1fd0_1160` 时 WDATA 为 0。
+- `[375]`：CPU 侧宽事件，包含 NAND/status/order 访问、CACOP 事件、descriptor cache 写回事件。
+- `[374:372]`：CPU DMA order B/W/AW 事件。
+- `[371]`：CPU 侧 CACOP 事件。
+- `[370]`：当前/锁存 CACOP type/level 2。
+- `[369]`：当前 CACOP 走 DCache。
+- `[368]`：当前 CACOP 被当作 unsupported/no-op。
+- `[367]`：DCache/数据口正在向 bridge 发写请求：`cache_data_req & cache_data_wr`。
+- `[366]`：bridge 当前可接受 DCache 写请求：`cache_data_wr_rdy`。
+- `[365]`：bridge 内部写请求已采样/启动：`debug_wr_req`。
+- `[364]`：bridge `AWVALID` 寄存态。
+- `[363]`：bridge 写事务未完成：`debug_wr_valid`。
+- `[362]`：bridge 写 buffer 有效：`debug_wr_buf_valid`。
+- `[361]`：DCache CACOP 输入有效。
+- `[360]`：DCache CACOP mode 已锁存。
+- `[359]`：DCache `data_ok`。
+- `[358]`：DCache `addr_ok`。
+- `[357:356]`：DCache 返回 `ret_valid/ret_last`。
+- `[355:350]`：CPU 数据 AXI `AW/W/B/AR/R` 握手和 `WLAST`。
+- `[349:347]`：保留，当前为 0。
+- `[346:343]`：DCache `main_state[3:0]`。
+- `[342]`：DCache `write_state`。
+- `[341]`：DCache `read_out`，LOOKUP 已读出 tag/data/dirty。
+- `[340]`：DCache `cache_hit`。
+- `[339:338]`：DCache `way0_hit/way1_hit`。
+- `[337:336]`：DCache `way0_dirty/way1_dirty`，已经并入 pending hit-write buffer。
+- `[335]`：DCache CACOP `INV` 期间认为需要写回：`inv_needs_wr`。
+- `[334]`：DCache 原始 `wr_req`，在 wrapper 总线选择前观察。
+- `[333:332]`：CACOP hit/index invalidation dirty 判断：`cacop_tlb_inv_dirty/cacop_dir_inv_dirty`。
+- `[331:330]`：pending hit-write buffer 对 dirty 的贡献：`pending_way0_dirty/pending_way1_dirty`。
+- `[329]`：CPU 数据口 `addr_ok`。
+- `[328]`：数据口当前 `mem_type`。
+- `[327:320]`：DCache 原始写回地址 index：`wr_addr[11:4]`。
+- `[319:288]`：最近一次 `1fe7_8000` status 返回数据。
+- `[287:256]`：最近一次数据 AXI `ARADDR`。
+- `[255:224]`：最近一次 CPU 写 `1fd0_1160` 的 order 指针。
+- `[223:192]`：CPU 数据口当前地址。
+- `[191:160]`：当前/最近 active AXI `AWADDR`。
+- `[159:128]`：WB PC。
+- `[127:0]`：`{dbg_cpu_data_addr, last_dma_order_wdata, last_cacop_bus, 18'b0, WB_PC}`。
+
+完整接入 NAND FSM 版本的判读方法：
 
 - 如果 `[319:288]` 的 bit10 为 0，同时 `[95:64]` 里 `NAND_DONE=0`，说明 NAND FSM 没走完。
 - 如果 `NAND_DONE=1` 但 `[319:288]` bit10 仍为 0，说明 NAND command/status 寄存器更新或 CPU 读回链路有问题。
 - 如果 `data_count` 已到 `READ_MAX_COUNT`、`NAND_OP_NUM=0` 但 `NAND_DONE=0`，继续看 `NAND_STATE/WAIT_NUM/DMA_OP_DONE/NAND_IORDY` 卡在哪个条件。
 
-`dbg_dma_nand_bus` 位定义：
+当前单顶层版本的优先判读方法：
+
+- 如果 CPU ILA 最高位能抓到、DMA ILA 最高位抓不到，优先查 `soc_up.xdc` 里的 `u_ila_1` 时钟/probe 连接和 `.ltx` 是否匹配；当前 DMA 最高位是 `aclk` 计数翻转位，不依赖 NAND/DMA 事件。
+- 如果 `[376]` 拉高，说明 CPU 写 `1fd0_1160` 的 AXI WDATA 为 0，继续回头看 store-data 前递/暂停和该 bitstream 是否包含 `mem_es_dep_stall`。
+- `[367:362]` 可用来看 CACOP dirty writeback 有没有持续等到 bridge 接收；正常应先见 `[367]` 请求，等 `[366]` 为 1 时 `[365]` 拉起，随后看 `[355]`/`[353]` 的 AXI AW/B。
+- 如果 `[370]` 拉高但 `[369]` 不拉高或 `[368]` 拉高，说明 type 2 CACOP 没有正确走 DCache。
+- 如果 `[374:372]` 有完整 AW/W/B，且 `[255:224]` 是非 0 order 地址，但 DMA ILA 仍然没有读 order，再看框架 DMA 仲裁/请求侧。
+- 如果 `[382]` 或 `[381]` 拉高，且 `[319:288]` 长期保持 bit31=1、bit10=0，说明 Linux 仍在等 NAND DMA 请求完成。
+
+当前 `soc_top.v` 里 `dbg_soc_nand_dma_bus[255:0]` 的收窄映射：
+
+- `[255]`：DMA ILA 自检触发，来自 `aclk` 域计数器 `dbg_dma_alive_cnt[7]`。如果这位无法触发，先查 bitstream/LTX/probe/clock 是否对应。
+- `[254]`：`dma_req` 连续保持且没有 `dma_ack`。
+- `[253:248]`：`dma_req/dma_ack/dma0_gnt/dma_int/write_dma_end/nand_int`。
+- `[247:243]`：DMA AXI `AR/R` 控制。
+- `[242:236]`：DMA AXI `AW/W/B` 控制。
+- `[235:232]`：DMA APB `start/rw/psel/penable`。
+- `[231:224]`：`dma_req` 无 ack 计数。
+- `[223:192]`：`order_addr_in`。
+  - `[195]` 对应 `order_addr_in[3]`，也就是 DMA start 位；当前推荐用它抓 DMA 刚收到 order 的窗口。
+- `[191:160]`：DMA `ARADDR`。
+- `[159:96]`：DMA 读 descriptor 的返回数据 `dma0_rdata`。
+- `[95:64]`：DMA 解码出的设备地址 `dma_dev_addr`。
+- `[63:32]`：DMA 解码出的内存地址 `dma_mem_addr`。
+- `[31:0]`：DMA 剩余长度 `count_length`。
+
+当前 `iladata2.csv` 的关键判读：
+
+- 触发点附近 DMA 读取 `ARADDR=0x0115b000`，随后 4 拍 `RVALID` 到来。
+- 这 4 拍 `dma0_rdata` 全为 0，因此 DMA 解码出的 `dma_dev_addr/dma_mem_addr/count_length` 也变成 0。
+- 后续 DMA 对 APB 地址 0 做了一次无效访问并 ack，然后外部 NAND `dma_req` 继续保持，最终表现为 `dma_req` 长时间无 ack。
+- 所以当前主因不是 DMA 没读 descriptor，而是 CPU/cache 没把 descriptor 的有效内容写回 DDR。
+
+早期 `dbg_dma_nand_bus[287:0]` 位定义（已废弃，当前不要按这个触发）：
 
 - `[287]`：一次性总触发，包含 DMA req-stuck、CPU busy-stuck、post-DMA idle
 - `[286]`：`dma_req` 长时间保持但没有 `dma_ack`
@@ -366,7 +496,7 @@
 - `[23]`：`nand_int`
 - `[22]`：`dma_int`
 - `[21]`：CPU 连续 busy status 触发同步到 DMA 时钟域，推荐用于抓卡死现场
-- `[20]`：CPU DMA order 写事件同步到 DMA 时钟域，推荐 DMA ILA 触发
+- `[20]`：CPU DMA order 写事件同步到 DMA 时钟域，推荐 DMA ILA 触发。注意：这是早期 288-bit bus 的定义；当前 256-bit `dbg_soc_nand_dma_bus` 里 `[20]` 是 `count_length[20]`，不是 order 事件。
 - `[19]`：DMA B 响应
 - `[18]`：`write_dma_end`
 - `[17]`：`finish_read_order`

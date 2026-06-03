@@ -166,7 +166,8 @@ module id_stage #
     // EX-stage deferred branch
     input  wire         es_br_flush  ,
     output wire [ 7:0]  ds_es_br_op  ,
-    output wire [31:0]  ds_es_br_offs
+    output wire [31:0]  ds_es_br_offs,
+    output wire [`DIFFTEST_GPR_BUS_WD -1:0] difftest_gpr_bus
 );
 
 reg         ds_valid   ;
@@ -1245,7 +1246,8 @@ regfile u_regfile(
     .rdata2 (rf_rdata2),
     .we     (rf_we    ),
     .waddr  (rf_waddr ),
-    .wdata  (rf_wdata )
+    .wdata  (rf_wdata ),
+    .difftest_gpr_bus(difftest_gpr_bus)
     );
 
 wire [31:0] rd_neg;     //rd的取反（补码），实现 rj-rd
@@ -1266,8 +1268,5 @@ assign rj_lt_rd_u = (rkd_value_for_br != 32'b0) ? ~sub_cout
 
 assign br_taken = 1'b0;
 assign br_target = 32'b0;
-
-`ifdef VERILATOR
-`endif
 
 endmodule
