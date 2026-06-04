@@ -6,40 +6,28 @@
 // A. TIMING FIX: Resolve branch redirects in EX stage
 //    ID passes branch type/offset to EX via ds_es_br_op[7:0] and
 //    ds_es_br_offs. EX resolves the branch one cycle later and flushes IF/ID.
-//    This removes the critical feedback path:
-//      ID decode/compare → br_taken/br_target → IF nextpc → IF TLB/exception
+//    This keeps the branch compare/target path out of IF nextpc/TLB timing.
 //
-// B. LOOP FIX: _for_br versions of rj/rkd values
-//    rj_value_for_br and rkd_value_for_br SKIP es_to_ds_value entirely,
-//    using only ms/ws forwarding or register file. This physically removes
-//    the EX ALU from the branch comparison fan-in (~28ns path reduction).
-//
-// C. LOOP FIX: br_cancel timing
-//    Old: br_cancel = br_taken && ds_ready_go
-//    New: br_cancel = br_taken && (~load_stall & ~csr_stall)
-//    Removes tlb_stall from br_cancel, breaking the path:
-//      EX ALU → forward → ds_mem_vaddr → TLB → tlb_stall → br_cancel → IF
-//
-// D. LOOP FIX: Remove error_inst from no_rj
+// B. LOOP FIX: Remove error_inst from no_rj
 //    Breaks combinational loop: rj_value → ds_mem_vaddr → vaddr_trans →
 //    tlb_adem_error → error_addr → error_inst → no_rj → rj_value.
 //    Correctness: when error_inst=1, instruction is INE exception and
 //    never writes back, so forwarding result is irrelevant.
 //
-// E. ADEM detection moved to EX stage
+// C. ADEM detection moved to EX stage
 //    tlb_adem_error removed from id_stage error_addr. Detection uses
 //    registered data_sram_addr in EX (no combinational TLB feedback).
 //
-// F. Enhanced CSR/TLB hazard detection
+// D. Enhanced CSR/TLB hazard detection
 //    CSR stall now checks ALL pipeline stages (ES, MS, WS) for pending
 //    CSR writes (was ES-only). TLB stall covers es_has_tlb_op and
 //    ms_has_tlb_op. CSR-TLB interaction: CSR writes to TLB-related
 //    registers stall if TLB operation is pending.
 //
-// G. New ISA instructions
+// E. New ISA instructions
 //    ll.w, sc.w, dbar, ibar, idle, preld, cpucfg, need_si14 format.
 //
-// H. ds_to_es_valid gates on es_br_flush
+// F. ds_to_es_valid gates on es_br_flush
 //    Prevents stale instruction from entering EX when deferred branch
 //    redirects the pipeline.
 // ============================================================================
@@ -59,8 +47,6 @@ module id_stage #
     //to es
     output wire                        ds_to_es_valid,
     output wire[`DS_TO_ES_BUS_WD -1:0] ds_to_es_bus  ,
-    //to fs
-    output wire[`BR_BUS_WD       -1:0] br_bus        ,
     //to rf: for write back
     input  wire[`WS_TO_RF_BUS_WD -1:0] ws_to_rf_bus  ,
     //冲突
@@ -161,8 +147,8 @@ module id_stage #
     input  wire [ 2:0]  dmw0_pseg,
     input  wire [ 2:0]  dmw1_vseg,
     input  wire [ 2:0]  dmw1_pseg,
-    // vaddr cancel
-    input  wire         va_cancel    ,
+    // 地址翻译状态改变引发的前端refetch，也需要清掉ID级年轻指令
+    input  wire         addr_trans_refetch_req    ,
     // EX-stage deferred branch
     input  wire         es_br_flush  ,
     output wire [ 7:0]  ds_es_br_op  ,
@@ -214,9 +200,6 @@ assign {rf_we   ,  //37:37
         rf_waddr,  //36:32 即dest
         rf_wdata   //31:0
        } = ws_to_rf_bus;
-
-wire        br_taken;
-wire [31:0] br_target;
 
 wire [ 6:0] md_alu_op;
 wire [11:0] alu_op;
@@ -384,8 +367,6 @@ wire [ 4:0] rf_raddr1;
 wire [31:0] rf_rdata1;
 wire [ 4:0] rf_raddr2;
 wire [31:0] rf_rdata2;
-
-wire        rj_eq_rd;
 
 //tlb_inst
 wire        tlb_stall;
@@ -789,20 +770,17 @@ assign rkd_value = src_reg_is_rd ? rd_raw_value : rk_raw_value;
 1. es段发现数据冲突且数据于ms段产�??
 2. ms段发现数据冲突且sram_data_ok未响�??
 */
-	assign load_stall  = ~(wb_redirect_req | va_cancel | ws_idle_op | idle_lock) && (mem_data & es_equal || ms_equal & ~ms_ld_valid);
+	assign load_stall  = ~(wb_redirect_req | addr_trans_refetch_req | ws_idle_op | idle_lock) && (mem_data & es_equal || ms_equal & ~ms_ld_valid);
 	// Board timing hardening: do not let a memory instruction consume an EX-stage
 	// result through the long EX->ID forwarding mux in the same cycle.  This path is
 	// especially risky for MMIO/DMA setup stores such as ld.w/ori/st.w; wait one
 	// cycle and forward the registered MS result instead.
-	assign mem_es_dep_stall = ~(wb_redirect_req | va_cancel | ws_idle_op | idle_lock)
+	assign mem_es_dep_stall = ~(wb_redirect_req | addr_trans_refetch_req | ws_idle_op | idle_lock)
 	                       && ((res_from_mem | mem_we | inst_cacop) && rj_need_es
 	                        || (mem_we && src_reg_is_rd && rd_need_es));
 	assign br_defer    = 1'b0;
 	assign ds_ready_go = ~load_stall & ~mem_es_dep_stall & ~tlb_stall & ~csr_stall;
-// Branch redirects are generated in EX, not directly from ID.  This makes the
-// ID->IF br_bus static and cuts the long branch-to-fetch timing path.
-wire [31:0] rj_value_for_br  = 32'b0;
-wire [31:0] rkd_value_for_br = 32'b0;
+// Branch redirects are generated in EX, not directly from ID.
 assign ds_es_br_op   = {inst_b | inst_bl, inst_beq, inst_bne, inst_blt,
                         inst_bge, inst_bltu, inst_bgeu, inst_jirl};
 assign ds_es_br_offs = inst_jirl ? jirl_offs : br_offs;
@@ -841,11 +819,11 @@ assign inst_priv_err = (inst_csrrd | inst_csrwr | inst_csrxchg | inst_ertn
                      && (crmd_plv != 2'b00);
 
 assign ds_ex = (inst_syscall | inst_break | error_inst | inst_priv_err | has_int | error_faddr | vaddr_ex)
-            && ~(wb_redirect_req | va_cancel | ws_idle_op | idle_lock | es_br_flush)
+            && ~(wb_redirect_req | addr_trans_refetch_req | ws_idle_op | idle_lock | es_br_flush)
             && ds_valid;
 assign ds_ertn_flush = inst_ertn && !inst_priv_err;
 assign ds_is_ex = ds_ex | ds_ertn_flush;
-assign pre_no_ex = ~ds_is_ex & ~ms_is_ex & ~es_is_ex & ~(wb_redirect_req | va_cancel | ws_idle_op | idle_lock);
+assign pre_no_ex = ~ds_is_ex & ~ms_is_ex & ~es_is_ex & ~(wb_redirect_req | addr_trans_refetch_req | ws_idle_op | idle_lock);
 
 assign ds_ecode = inst_syscall  ? 7'h0b //SYS    0x0B
                 : inst_break    ? 7'h0c //BREAK  0x0C
@@ -856,9 +834,6 @@ assign ds_ecode = inst_syscall  ? 7'h0b //SYS    0x0B
                                 : 7'h00;//INT    0x00
 assign ds_esubcode = esubcode_is_1 ? 9'b1 : 9'b0;
 
-
-//ds_data_out
-assign br_bus       = {br_cancel, br_target};
 
 wire ds_is_unaligned = inst_ldl_w | inst_ldr_w | inst_stl_w | inst_str_w;
 wire ds_is_left      = inst_ldl_w | inst_stl_w;
@@ -937,45 +912,15 @@ assign ds_to_es_bus = {ds_invtlb      ,
                        ds_pc             //31 :0
                       };
 
-//引入类SRAM的br信号
-wire br_cancel;
-reg  br_cancel_r;
-reg  br_cancel_r_valid;
-wire br_taken_cancel;
-
-// When br_taken=1, the instruction is a branch (not a TLB instruction),
-// so tlb_stall is guaranteed to be 0. Removing tlb_stall from br_cancel
-// breaks the critical timing chain:
-//   EXE ALU → forwarding → ds_mem_vaddr → TLB → s1_index
-//   → tlb_stall → ds_ready_go → br_cancel → IF nextpc → IF TLB
-assign br_cancel = br_taken && (~load_stall & ~csr_stall);
-assign br_taken_cancel = br_cancel_r_valid ? br_cancel_r
-                                           : br_cancel;
-always @(posedge clk) begin
-    if(reset || (wb_redirect_req | va_cancel | ws_idle_op | idle_lock | es_br_flush)) begin
-        br_cancel_r_valid <= 1'b0;
-    end
-    else if(br_cancel && ~fs_to_ds_valid && ds_ready_go) begin//�??要跳转，但传来的指令不可�??
-        br_cancel_r_valid <= 1'b1;
-        br_cancel_r <= br_cancel;
-    end
-    else if(br_cancel_r_valid && fs_to_ds_valid) begin
-        br_cancel_r_valid <= 1'b0;
-    end
-end
-
 //阻塞控制信号
 assign ds_allowin     = !ds_valid || ds_ready_go && es_allowin;
-assign ds_to_es_valid = ds_valid && ds_ready_go && ~es_br_flush && ~va_cancel;
+assign ds_to_es_valid = ds_valid && ds_ready_go && ~es_br_flush && ~addr_trans_refetch_req;
 always @(posedge clk) begin
     if (reset) begin
         ds_valid <= 1'b0;
         fs_to_ds_bus_r <= 0;
     end
-    else if (wb_redirect_req | va_cancel | ws_idle_op | idle_lock | es_br_flush) begin
-        ds_valid <= 1'b0;
-    end
-    else if (br_taken_cancel && ds_allowin) begin
+    else if (wb_redirect_req | addr_trans_refetch_req | ws_idle_op | idle_lock | es_br_flush) begin
         ds_valid <= 1'b0;
     end
     else if (ds_allowin) begin
@@ -1249,24 +1194,5 @@ regfile u_regfile(
     .wdata  (rf_wdata ),
     .difftest_gpr_bus(difftest_gpr_bus)
     );
-
-wire [31:0] rd_neg;     //rd的取反（补码），实现 rj-rd
-wire        sub_cout;   //减法借位
-wire [31:0] sub_result; //减法结果（仅取其符号，第31位）
-wire        rj_lt_rd;
-wire        rj_lt_rd_u;
-
-// _for_br values are no longer used for redirect generation; constants keep
-// the old compare cone from reaching IF while leaving nearby debug names stable.
-assign rd_neg = ~rkd_value_for_br + 1'b1;
-assign {sub_cout, sub_result} = rj_value_for_br + rd_neg;
-
-assign rj_eq_rd   = (rj_value_for_br == rkd_value_for_br);
-assign rj_lt_rd   = (rj_value_for_br[31] & ~rkd_value_for_br[31]) || (~(rj_value_for_br[31]^rkd_value_for_br[31]) && sub_result[31]);
-assign rj_lt_rd_u = (rkd_value_for_br != 32'b0) ? ~sub_cout
-                                                  : 1'b0;
-
-assign br_taken = 1'b0;
-assign br_target = 32'b0;
 
 endmodule

@@ -98,9 +98,9 @@ module exe_stage #
     output wire         cacop_valid,
     output wire [  4:0] cacop_code ,
     output wire         ibar_flush ,
-    // vaddr cancel
-    output wire         va_cancel,
-    output wire [31:0]  va_cancel_entry,
+    // 地址翻译状态改变后，要求前端从EX下一条重新取指
+    output wire         addr_trans_refetch_req,
+    output wire [31:0]  addr_trans_refetch_pc,
     // EX-stage deferred branch
     input  wire [ 7:0]  ds_es_br_op  ,
     input  wire [31:0]  ds_es_br_offs,
@@ -229,19 +229,19 @@ wire        tlb_miss_lookup;
 wire [7:0]  es_store_diff_en;
 wire [31:0] es_store_diff_data;
 
-wire        va_cancel_f;    //inst fetch cancel because of csr
+wire        addr_trans_refetch_req_f;    // CSR修改地址翻译状态，旧取指需要丢弃并重新翻译
 wire        cacop_valid_f;
 wire        es_inst_ibar;
 
 wire        es_is_cnt_inst;
 wire        es_is_csr_rstat;
 
-assign va_cancel   = (va_cancel_f | es_inst_ibar) & es_valid & ~pre_in_ex;
-assign va_cancel_f = es_csr_we_r & ((es_csr_wnum == 16'h00 )//crmd
+assign addr_trans_refetch_req   = (addr_trans_refetch_req_f | es_inst_ibar) & es_valid & ~pre_in_ex;
+assign addr_trans_refetch_req_f = es_csr_we_r & ((es_csr_wnum == 16'h00 )//crmd
                                   | (es_csr_wnum == 16'h18 )//asid
                                   | (es_csr_wnum == 16'h180)//dmw0
                                   | (es_csr_wnum == 16'h181));
-assign va_cancel_entry = es_pc + 3'h4;
+assign addr_trans_refetch_pc = es_pc + 3'h4;
 
 
 // exceptions happened in exe_stage

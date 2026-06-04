@@ -4,11 +4,11 @@
 //
 // A. Deferred branch signals
 //    ds_es_br_op[7:0], ds_es_br_offs[31:0] from ID to EX;
-//    es_br_flush, es_br_target[31:0] from EX to IF and ID.
+//    es_br_flush, es_br_target[31:0] from EX to core front-end arbitration and ID.
 //
 // B. IDLE instruction routing
-//    ws_idle_op, idle_lock from WB to IF/ID/EX/MEM;
-//    idle_entry from WB to IF; has_int from CSR to ID/EX/WB.
+//    ws_idle_op, idle_lock from WB to core front-end arbitration and ID/EX/MEM;
+//    idle_entry used by core as IDLE+4 resume PC; has_int from CSR to ID/EX/WB and fetch_hold wakeup.
 //
 // C. LLbit register implementation
 //    Set by ll.w commit, cleared by ERTN (unless KLO), WCLLB, or sc.w.
@@ -84,7 +84,6 @@ wire [`DS_TO_ES_BUS_WD -1:0] ds_to_es_bus;
 wire [`ES_TO_MS_BUS_WD -1:0] es_to_ms_bus;
 wire [`MS_TO_WS_BUS_WD -1:0] ms_to_ws_bus;
 wire [`WS_TO_RF_BUS_WD -1:0] ws_to_rf_bus;
-wire [`BR_BUS_WD       -1:0] br_bus;
 //???
 wire [ 4:0] es_to_ds_dest;
 wire [ 4:0] ms_to_ds_dest;
@@ -125,6 +124,10 @@ wire [15:0] ms_csr_wnum;
 // WB提交级重定向请求：异常、ERTN、TLB/CSR管理指令refetch都会冲刷流水线并改PC。
 wire        wb_redirect_req;
 wire [31:0] wb_redirect_target;
+wire        fetch_redirect_req;
+wire [31:0] fetch_redirect_target;
+wire        fetch_cancel_req;
+wire        fetch_hold_req;
 wire        ws_ex;
  (* MAX_FANOUT = "8" *) wire        es_is_ex;
 wire        ms_is_ex;
@@ -294,9 +297,9 @@ wire [ 2:0] dmw0_pseg;
 wire [ 2:0] dmw1_vseg;
 wire [ 2:0] dmw1_pseg;
 
-//vaddr cancel
-wire        va_cancel;
-wire [31:0] va_cancel_entry;
+// 地址翻译状态改变后，EX要求前端从下一条重新取指
+wire        addr_trans_refetch_req;
+wire [31:0] addr_trans_refetch_pc;
 // EX-stage deferred branch
 wire [ 7:0] ds_es_br_op;
 wire [31:0] ds_es_br_offs;
@@ -304,6 +307,26 @@ wire        es_br_flush;
 wire [31:0] es_br_target;
 
 assign va_asid = csr_asid[9:0];
+// IF前端只关心“是否改PC/丢旧取指/暂停取指”，具体原因在core内先仲裁好。
+// IDLE被中断唤醒时提前解除fetch_hold，让IF早一拍取IDLE+4；中断异常仍由ID打标并在WB精确提交。
+// 重定向原因说明：
+//   wb_redirect_req：WB精确提交点产生的异常/ERTN/TLB-refetch，最老且会更新CSR状态，优先级最高。
+//   ws_idle_op：IDLE在WB提交，要求冲掉年轻指令并把前端PC放到IDLE+4恢复点。
+//   addr_trans_refetch_req：EX执行修改地址翻译状态的CSR/IBAR，旧取指可能按旧翻译得到，需从EX下一条重新取。
+//   es_br_flush：EX最终确认分支跳转，冲掉按旧PC取到的年轻指令。
+// 优先级按“更老的提交级事件优先于更年轻的EX级修正”排列；addr_trans_refetch_req和es_br_flush同属EX，
+// 正常不会由同一条指令同时产生，保留addr_trans_refetch_req在前只是让地址翻译状态改变的refetch更保守。
+assign fetch_redirect_req    = wb_redirect_req | ws_idle_op | addr_trans_refetch_req | es_br_flush;
+assign fetch_redirect_target = wb_redirect_req ? wb_redirect_target
+                             : ws_idle_op      ? idle_entry
+                             : addr_trans_refetch_req ? addr_trans_refetch_pc
+                                                       : es_br_target;
+// fetch_cancel_req表示“当前前端路径已经作废”这个事件。
+// IF内部会据此分别做三件事：冲掉已有IF级指令、挡住本拍旧方向请求、
+// 若旧取指请求已经发出且未返回，则等待data_ok回来后丢弃。
+assign fetch_cancel_req      = fetch_redirect_req;
+assign fetch_hold_req        = idle_lock && !has_int;
+
 assign tlb_commit_tlbfill = ws_is_tlbfill;
 assign tlb_commit_tlbwr   = we & ~ws_is_tlbfill;
 
@@ -351,8 +374,6 @@ if_stage if_stage(
     .reset          (reset          ),
     //allowin
     .ds_allowin     (ds_allowin     ),
-    //brbus
-    .br_bus         (br_bus         ),
     //outputs
     .fs_to_ds_valid (fs_to_ds_valid ),
     .fs_to_ds_bus   (fs_to_ds_bus   ),
@@ -362,13 +383,11 @@ if_stage if_stage(
     .inst_sram_rdata(inst_sram_rdata),
     .inst_sram_addr_ok(inst_sram_addr_ok),
     .inst_sram_data_ok(inst_sram_data_ok),
-    // WB提交级重定向
-    .wb_redirect_req   (wb_redirect_req   ),
-    .wb_redirect_target(wb_redirect_target),
-    // IDLE support
-    .ws_idle_op     (ws_idle_op     ),
-    .idle_entry     (idle_entry     ),
-    .idle_lock      (idle_lock      ),
+    // IF front-end control
+    .fetch_redirect_req   (fetch_redirect_req   ),
+    .fetch_redirect_target(fetch_redirect_target),
+    .fetch_cancel_req     (fetch_cancel_req     ),
+    .fetch_hold_req       (fetch_hold_req       ),
     //Vaddr
     .crmd_da        (crmd_da        ),
     .crmd_pg        (crmd_pg        ),
@@ -391,12 +410,8 @@ if_stage if_stage(
     .s0_plv         (s0_plv         ),
     .s0_mat         (s0_mat         ),
     .s0_d           (s0_d           ),
-    .s0_v           (s0_v           ),
-    //vaddr entry
-    .va_cancel      (va_cancel      ),
-    .va_cancel_entry(va_cancel_entry),
-    .es_br_flush    (es_br_flush    ),
-    .es_br_target_in(es_br_target   )
+    .s0_v           (s0_v           )
+    // 其他重定向/冲刷原因已经在core内合成为IF front-end control
 );
 id_stage #(.TLBNUM(TLBNUM)) id_stage(
     .clk            (clk            ),
@@ -410,8 +425,6 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
     //to es
     .ds_to_es_valid (ds_to_es_valid ),
     .ds_to_es_bus   (ds_to_es_bus   ),
-    //to fs
-    .br_bus         (br_bus         ),
     //to rf: for write back
     .ws_to_rf_bus    (ws_to_rf_bus   ),
     .es_to_ds_dest   (es_to_ds_dest  ),
@@ -507,8 +520,8 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
     .dmw0_pseg      (dmw0_pseg      ),
     .dmw1_vseg      (dmw1_vseg      ),
     .dmw1_pseg      (dmw1_pseg      ),
-    //vaddr entry
-    .va_cancel      (va_cancel      ),
+    // 地址翻译refetch
+    .addr_trans_refetch_req      (addr_trans_refetch_req      ),
     .es_br_flush    (es_br_flush    ),
     .ds_es_br_op    (ds_es_br_op    ),
     .ds_es_br_offs  (ds_es_br_offs  ),
@@ -579,9 +592,9 @@ exe_stage #(.TLBNUM(TLBNUM)) exe_stage(
     .cacop_valid (cacop_valid),
     .cacop_code  (cacop_code ),
     .ibar_flush  (ibar_flush ),
-    //vaddr entry
-    .va_cancel      (va_cancel      ),
-    .va_cancel_entry(va_cancel_entry),
+    // 地址翻译refetch
+    .addr_trans_refetch_req(addr_trans_refetch_req),
+    .addr_trans_refetch_pc (addr_trans_refetch_pc ),
     .ds_es_br_op    (ds_es_br_op    ),
     .ds_es_br_offs  (ds_es_br_offs  ),
     .es_br_flush    (es_br_flush    ),
