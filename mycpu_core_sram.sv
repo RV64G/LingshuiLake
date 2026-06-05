@@ -1,6 +1,7 @@
 `include "mycpu.h"
+`include "mycpu_bus_types.svh"
 // ============================================================================
-// mycpu_core_sram.v — Modified from exp23-old for the following wiring:
+// mycpu_core_sram.sv — Modified from exp23-old for the following wiring:
 //
 // A. Deferred branch signals
 //    ds_es_br_op[7:0], ds_es_br_offs[31:0] from ID to EX;

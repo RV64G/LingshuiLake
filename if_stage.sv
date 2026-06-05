@@ -1,4 +1,5 @@
 `include "mycpu.h"
+`include "mycpu_bus_types.svh"
 
 module if_stage(
     input  wire                        clk            ,
@@ -167,8 +168,9 @@ end
 // 4. IF->ID暂存
 // ============================================================================
 // IF->ID总线暂存：IF取到指令但ID暂时不能接收时使用
-reg  [`FS_TO_DS_BUS_WD-1:0] fs_to_ds_bus_r;
-reg                       fs_to_ds_bus_r_valid;//记录bus里是否有未被取走的数据，应该和bus_r同生共死
+fs_to_ds_bus_t fs_to_ds_bus_pack;
+fs_to_ds_bus_t fs_to_ds_bus_r;
+reg            fs_to_ds_bus_r_valid;//记录bus里是否有未被取走的数据，应该和bus_r同生共死
 
 always @(posedge clk) begin
     if(reset | fetch_redirect_active | stale_fetch_pending) begin
@@ -184,14 +186,15 @@ always @(posedge clk) begin
     end
 end
 
+assign fs_to_ds_bus_pack.vaddr_ex    = fs_vaddr_ex;
+assign fs_to_ds_bus_pack.ecode       = fs_ecode;
+assign fs_to_ds_bus_pack.badv        = fs_badv;
+assign fs_to_ds_bus_pack.error_faddr = fs_error_faddr;
+assign fs_to_ds_bus_pack.inst        = fs_inst;
+assign fs_to_ds_bus_pack.pc          = fs_pc;
+
 assign fs_to_ds_bus = fs_to_ds_bus_r_valid ? fs_to_ds_bus_r
-                    : {fs_vaddr_ex  ,//104:104
-                       fs_ecode     ,//103:97
-                       fs_badv      ,//96:65
-                       fs_error_faddr,//64:64
-                       fs_inst      ,//63:32
-                       fs_pc         //31:0
-                       };
+                                            : fs_to_ds_bus_pack;
 
 // IF流水线握手输出。放在IF->ID暂存之后，因为fs_ready_go依赖fs_to_ds_bus_r_valid。
 assign fs_ready_go    = inst_data_ok_valid | fs_to_ds_bus_r_valid;

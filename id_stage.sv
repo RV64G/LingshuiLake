@@ -1,7 +1,8 @@
 `include "mycpu.h"
+`include "mycpu_bus_types.svh"
 
 // ============================================================================
-// id_stage.v — Modified from exp23-old for the following fixes:
+// id_stage.sv — Modified from exp23-old for the following fixes:
 //
 // A. TIMING FIX: Resolve branch redirects in EX stage
 //    ID passes branch type/offset to EX via ds_es_br_op[7:0] and
@@ -159,7 +160,7 @@ module id_stage #
 reg         ds_valid   ;
 wire        ds_ready_go;
 
-reg  [`FS_TO_DS_BUS_WD -1:0] fs_to_ds_bus_r;
+fs_to_ds_bus_t fs_to_ds_bus_r;
 
 wire [31:0] ds_inst;
 wire [31:0] ds_pc  ;
@@ -180,13 +181,12 @@ wire        ds_ex_v;
 wire        ds_tlb_miss;
 wire        ds_mem_type; // 1:CC or 0:SUC
 
-assign {vaddr_ex   ,//104:104
-        va_ecode   ,//103:97
-        ds_badv_f  ,//96:65
-        error_faddr,//64:64
-        ds_inst    ,//63:32
-        ds_pc       //31:0
-        } = fs_to_ds_bus_r;
+assign vaddr_ex    = fs_to_ds_bus_r.vaddr_ex;
+assign va_ecode    = fs_to_ds_bus_r.ecode;
+assign ds_badv_f   = fs_to_ds_bus_r.badv;
+assign error_faddr = fs_to_ds_bus_r.error_faddr;
+assign ds_inst     = fs_to_ds_bus_r.inst;
+assign ds_pc       = fs_to_ds_bus_r.pc;
 // hazard: tlb_adem_error removed — detection moved to EX stage (data_sram_addr is
 // registered there, so no combinational path through TLB back to ds_allowin CE).
 assign error_addr = error_faddr | vaddr_ex;
@@ -918,7 +918,7 @@ assign ds_to_es_valid = ds_valid && ds_ready_go && ~es_br_flush && ~addr_trans_r
 always @(posedge clk) begin
     if (reset) begin
         ds_valid <= 1'b0;
-        fs_to_ds_bus_r <= 0;
+        fs_to_ds_bus_r <= {`FS_TO_DS_BUS_WD{1'b0}};
     end
     else if (wb_redirect_req | addr_trans_refetch_req | ws_idle_op | idle_lock | es_br_flush) begin
         ds_valid <= 1'b0;

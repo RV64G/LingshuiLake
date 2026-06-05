@@ -3,7 +3,8 @@
 `define MYCPU_DEFS_VH
 
 `define BR_BUS_WD       33
-`define FS_TO_DS_BUS_WD 105  //64 + 33ADEF + 7ecode + 1vaddr_ex
+// IF->ID bus宽度由SystemVerilog packed struct自动计算，类型见mycpu_bus_types.svh。
+`define FS_TO_DS_BUS_WD ($bits(fs_to_ds_bus_t))
 `define TLB_IDX_W       5
 `define DS_TO_ES_BUS_WD 456 // 32-entry TLB plus deferred INVTLB commit fields
                            //   + 2 (is_cnt_inst, is_csr_rstat)
