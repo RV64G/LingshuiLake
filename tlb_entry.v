@@ -140,6 +140,10 @@ begin
     same_asid = (entry_asid == lookup_asid);
     same_vppn = page_match(entry_ps, lookup_vppn, entry_vppn);
 
+    // INVTLB按op选择失效范围：
+    //   0/1: 所有有效项；2: 全局项；3: 非全局项；
+    //   4: 非全局且ASID匹配；5: 非全局且ASID/VPPN都匹配；
+    //   6: 全局或ASID匹配，并且VPPN匹配。其他op在ID阶段报INE。
     case (op)
         5'd0,
         5'd1: inv_match = entry_e;

@@ -8,46 +8,25 @@ module if_stage(
     input  wire                        ds_allowin     ,
     // IF -> ID流水线寄存总线：包含取回指令、PC和取指异常信息
     output wire                        fs_to_ds_valid ,
-    output wire[`FS_TO_DS_BUS_WD -1:0] fs_to_ds_bus   ,
+    output wire fs_to_ds_bus_t         fs_to_ds_bus   ,
     // 只读取指口：req/addr发请求，addr_ok表示请求被接收，data_ok表示rdata有效
     output wire       inst_sram_req  ,
     output wire[31:0] inst_sram_addr ,
     input  wire[31:0] inst_sram_rdata,
     input  wire       inst_sram_addr_ok,
     input  wire       inst_sram_data_ok,
-    // 前端统一重定向：异常/ERTN/refetch/IDLE/EX分支等原因已在core内仲裁好
-    input  wire       fetch_redirect_req   ,
-    input  wire[31:0] fetch_redirect_target,
-    // 前端取消/暂停：cancel丢弃旧取指，hold暂停发新请求
-    input  wire       fetch_cancel_req     ,
-    input  wire       fetch_hold_req       ,
-    // 取指地址翻译使用的CSR状态
-    input  wire         crmd_da , // 直接地址模式使能
-    input  wire         crmd_pg , // 分页/TLB模式使能
-    input  wire [ 1:0]  crmd_plv, //当前特权级，取指时用来判断是否允许访问某些地址。
-    input  wire [ 9:0]  asid    , //地址空间 ID，TLB 查询时用来区分不同进程/地址空间。
-    // 直接映射窗口配置，供取指虚拟地址翻译使用
-    input  wire         dmw0_plv0, // DMW0是否允许PLV0使用
-    input  wire         dmw0_plv3, // DMW0是否允许PLV3使用
-    input  wire         dmw1_plv0, // DMW1是否允许PLV0使用
-    input  wire         dmw1_plv3, // DMW1是否允许PLV3使用
-    input  wire [ 2:0]  dmw0_vseg, // DMW0匹配的虚地址高3位
-    input  wire [ 2:0]  dmw0_pseg, // DMW0映射后的物地址高3位
-    input  wire [ 2:0]  dmw1_vseg, // DMW1匹配的虚地址高3位
-    input  wire [ 2:0]  dmw1_pseg, // DMW1映射后的物地址高3位
-    // TLB查询端口0：IF给出查询key，TLB返回命中项属性
-    output wire [18:0]  s0_vppn    , // 查询用虚页号
-    output wire         s0_va_bit12, // 4KB页选择奇偶页；大页时配合VPPN选择页内半区
-    output wire [ 9:0]  s0_asid    , // 查询用地址空间ID
-    input  wire         s0_found   , // TLB是否命中
-    input  wire [19:0]  s0_ppn     , // 命中项给出的物页号
-    input  wire [ 5:0]  s0_ps      , // 命中项页大小
-    input  wire [ 1:0]  s0_plv     , // 命中项允许访问的特权级
-    input  wire [ 1:0]  s0_mat     , // 命中项访存属性
-    input  wire         s0_d       , // 命中项脏位，取指不用但接口统一保留
-    input  wire         s0_v         // 命中项有效位
+    // 前端统一控制：异常/ERTN/refetch/IDLE/EX分支等原因已在core内仲裁好，字段含义见mycpu_bus_types.svh
+    input  wire fetch_front_ctrl_t  fetch_ctrl      ,
+    // 取指地址翻译使用的CSR/DMW状态，字段含义见mycpu_bus_types.svh
+    input  wire fetch_trans_csr_t   fetch_trans_csr ,
+    // TLB查询端口0：IF给出查询key，TLB返回命中项属性，字段含义见mycpu_bus_types.svh
+    output wire tlb_search_req_t    fetch_tlb_req   ,
+    input  wire tlb_search_resp_t   fetch_tlb_resp
     // 其他冲刷/重定向原因不要直接接进IF；请先在core内合成上面的前端控制信号
 );
+
+// 结构化端口不再拆成一堆同名wire；主体逻辑直接使用fetch_ctrl.xxx/fetch_trans_csr.xxx。
+// 这样字段来源更明显，也避免迁移接口时把字段注释丢在旧散线旁边。
 
 // ============================================================================
 // 1. IF流水线握手和PC状态
@@ -102,17 +81,17 @@ reg  stale_fetch_pending;       // 已取消旧取指，但旧data_ok还没回�
 //   inst_req_pending  ：已经有一个地址请求被接收，但对应data_ok还没回来。
 //   inst_data_ok_valid：本拍data_ok属于仍然有效的取指，可以交给IF流水级。
 // 当前IF只支持单个未返回取指请求；若以后允许多个未返回请求，需要把这些1-bit状态扩展成请求队列。
-// fetch_cancel_req不是某个单一动作，而是“当前前端路径作废”的事件：
+// fetch_ctrl.cancel_req不是某个单一动作，而是“当前前端路径作废”的事件：
 //   1. 对已经在IF级的指令：清fs_valid，冲掉它。
 //   2. 对已经发出但还没返回的取指：置stale_fetch_pending，等data_ok回来后丢弃。
 //   3. 对尚未发出的新请求：本拍挡住inst_sram_req，避免继续按旧PC取指。
 wire       inst_fetch_accept   = inst_sram_req && inst_sram_addr_ok;
 wire       inst_req_unreturned = inst_req_pending; // 已发出取指请求，但data_ok还没回来
-wire       cancel_wait_data    = fetch_cancel_req && inst_req_unreturned; // 旧请求已发出，接口无cancel，只能等返回后丢
+wire       cancel_wait_data    = fetch_ctrl.cancel_req && inst_req_unreturned; // 旧请求已发出，接口无cancel，只能等返回后丢
 wire       inst_data_ok_valid  = inst_sram_data_ok && !stale_fetch_pending //数据有效当且仅当数据返回且没有被声明过期（stale）
                                && !cancel_wait_data;//且没有正好在返回的时候被取消（因为此时stale状态还未被更新）
-wire       fetch_redirect_active = redirect_pending | fetch_redirect_req;//有待执行的重定向：本拍新请求，或过去锁存的pending
-wire[31:0] fetch_redirect_pc   = fetch_redirect_req ? fetch_redirect_target//新重定向请求优先
+wire       fetch_redirect_active = redirect_pending | fetch_ctrl.redirect_req;//有待执行的重定向：本拍新请求，或过去锁存的pending
+wire[31:0] fetch_redirect_pc   = fetch_ctrl.redirect_req ? fetch_ctrl.redirect_target//新重定向请求优先
                                                     : redirect_target_r;
 
 // ============================================================================
@@ -138,10 +117,10 @@ always @(posedge clk) begin
         redirect_pending <= 1'b0;
         redirect_target_r <= 32'b0;
     end
-    else if(fetch_redirect_req && ~pre_ready_go) begin
+    else if(fetch_ctrl.redirect_req && ~pre_ready_go) begin
         // 前端暂时发不出去时，锁存core已经仲裁好的重定向目标PC。
         redirect_pending <= 1'b1;
-        redirect_target_r <= fetch_redirect_target;
+        redirect_target_r <= fetch_ctrl.redirect_target;
     end
     else if(redirect_pending && pre_ready_go) begin
         redirect_pending <= 1'b0;
@@ -172,11 +151,12 @@ fs_to_ds_bus_t fs_to_ds_bus_pack;
 fs_to_ds_bus_t fs_to_ds_bus_r;
 reg            fs_to_ds_bus_r_valid;//记录bus里是否有未被取走的数据，应该和bus_r同生共死
 
-always @(posedge clk) begin
-    if(reset | fetch_redirect_active | stale_fetch_pending) begin
-        fs_to_ds_bus_r <= {`FS_TO_DS_BUS_WD{1'b0}};
-        fs_to_ds_bus_r_valid <= 1'b0;
-    end
+	always @(posedge clk) begin
+	    if(reset | fetch_redirect_active | stale_fetch_pending) begin
+	        // SV assignment pattern：对struct每个字段按自身宽度填0，避免再手写总线宽度宏。
+	        fs_to_ds_bus_r <= '{default: '0};
+	        fs_to_ds_bus_r_valid <= 1'b0;
+	    end
     else if(fs_ready_go && ~ds_allowin) begin//只存有用的数据
         fs_to_ds_bus_r <= fs_to_ds_bus;
         fs_to_ds_bus_r_valid <= 1'b1;
@@ -236,7 +216,7 @@ assign nextpc = fetch_redirect_active ? fetch_redirect_pc
 //   2. fetch_priv_adef：当前不是PLV0，却尝试从高半虚地址取指。
 //      这用于保护内核/高地址空间，用户态代码不能直接跳进高半地址执行。
 // fetch_redirect_active期间不报fetch_priv_adef，避免重定向切PC时用中间态误报异常。
-assign fetch_priv_adef = ~fetch_redirect_active && (crmd_plv != 2'b00) && nextpc[31];
+assign fetch_priv_adef = ~fetch_redirect_active && (fetch_trans_csr.crmd_plv != 2'b00) && nextpc[31];
 assign fetch_addr_adef = ~(nextpc[1:0] == 2'b00) | fetch_priv_adef;
 
 // TLB类取指异常只在没有ADEF时才上报，保证异常优先级为：
@@ -256,33 +236,33 @@ assign fetch_trans_ecode = trans_tlb_miss     ? 7'h3f
 // 6. 虚实地址翻译
 // ============================================================================
 vaddr_trans inst_vaddr(
-    .crmd_da      (crmd_da   ),
-    .crmd_pg      (crmd_pg   ),
-    .crmd_plv     (crmd_plv  ),
+    .crmd_da      (fetch_trans_csr.crmd_da  ),
+    .crmd_pg      (fetch_trans_csr.crmd_pg  ),
+    .crmd_plv     (fetch_trans_csr.crmd_plv ),
     .crmd_datm    (2'b0      ),
-    .asid         (asid      ),
+    .asid         (fetch_trans_csr.asid     ),
     // 直接映射窗口
-    .dmw0_plv0    (dmw0_plv0 ),
-    .dmw0_plv3    (dmw0_plv3 ),
+    .dmw0_plv0    (fetch_trans_csr.dmw0_plv0),
+    .dmw0_plv3    (fetch_trans_csr.dmw0_plv3),
     .dmw0_mat     (2'b0      ),
-    .dmw1_plv0    (dmw1_plv0 ),
-    .dmw1_plv3    (dmw1_plv3 ),
+    .dmw1_plv0    (fetch_trans_csr.dmw1_plv0),
+    .dmw1_plv3    (fetch_trans_csr.dmw1_plv3),
     .dmw1_mat     (2'b0      ),
-    .dmw0_vseg    (dmw0_vseg ),
-    .dmw0_pseg    (dmw0_pseg ),
-    .dmw1_vseg    (dmw1_vseg ),
-    .dmw1_pseg    (dmw1_pseg ),
+    .dmw0_vseg    (fetch_trans_csr.dmw0_vseg),
+    .dmw0_pseg    (fetch_trans_csr.dmw0_pseg),
+    .dmw1_vseg    (fetch_trans_csr.dmw1_vseg),
+    .dmw1_pseg    (fetch_trans_csr.dmw1_pseg),
     // TLB查询key
-    .s_vppn       (s0_vppn    ),
-    .s_va_bit12   (s0_va_bit12),
-    .s_asid       (s0_asid    ),
-    .s_found      (s0_found   ),
-    .s_ppn        (s0_ppn     ),
-    .s_ps         (s0_ps      ),
-    .s_plv        (s0_plv     ),
-    .s_mat        (s0_mat     ),
-    .s_d          (s0_d       ),
-    .s_v          (s0_v       ),
+    .s_vppn       (fetch_tlb_req.vppn    ),
+    .s_va_bit12   (fetch_tlb_req.va_bit12),
+    .s_asid       (fetch_tlb_req.asid     ),
+    .s_found      (fetch_tlb_resp.found ),
+    .s_ppn        (fetch_tlb_resp.ppn   ),
+    .s_ps         (fetch_tlb_resp.ps    ),
+    .s_plv        (fetch_tlb_resp.plv   ),
+    .s_mat        (fetch_tlb_resp.mat   ),
+    .s_d          (fetch_tlb_resp.d     ),
+    .s_v          (fetch_tlb_resp.v     ),
     // 翻译结果
     .vaddr        (nextpc    ),
     .paddr        (next_paddr),
@@ -317,7 +297,7 @@ always @(posedge clk) begin
     if (reset) begin
         fs_valid <= 1'b0;
     end
-    else if(fetch_cancel_req) begin
+    else if(fetch_ctrl.cancel_req) begin
         // 前端路径被redirect/cancel判定作废，IF级已经持有的指令不能再流向ID。
         fs_valid <= 1'b0;
     end
@@ -336,9 +316,9 @@ end
 // ============================================================================
 // 8. 指令SRAM/cache请求输出
 // ============================================================================
-// fetch_cancel_req本拍挡住新请求，避免刚收到redirect时还按旧nextpc发出取指。
-// fetch_hold_req用于IDLE等主动暂停；异常/IDLE期间还要避免CSR CRMD等状态未更新时误用旧翻译模式。
-assign inst_sram_req   = fs_allowin && ~fetch_cancel_req && ~fetch_hold_req
+// fetch_ctrl.cancel_req本拍挡住新请求，避免刚收到redirect时还按旧nextpc发出取指。
+// fetch_ctrl.hold_req用于IDLE等主动暂停；异常/IDLE期间还要避免CSR CRMD等状态未更新时误用旧翻译模式。
+assign inst_sram_req   = fs_allowin && ~fetch_ctrl.cancel_req && ~fetch_ctrl.hold_req
                        && ~inst_req_pending;
 assign inst_sram_addr  = next_paddr;
 

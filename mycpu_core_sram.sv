@@ -80,11 +80,11 @@ wire         fs_to_ds_valid;
 wire         ds_to_es_valid;
 wire         es_to_ms_valid;
 wire         ms_to_ws_valid;
-wire [`FS_TO_DS_BUS_WD -1:0] fs_to_ds_bus;
-wire [`DS_TO_ES_BUS_WD -1:0] ds_to_es_bus;
-wire [`ES_TO_MS_BUS_WD -1:0] es_to_ms_bus;
-wire [`MS_TO_WS_BUS_WD -1:0] ms_to_ws_bus;
-wire [`WS_TO_RF_BUS_WD -1:0] ws_to_rf_bus;
+wire fs_to_ds_bus_t fs_to_ds_bus;
+wire ds_to_es_bus_t ds_to_es_bus;
+wire es_to_ms_bus_t es_to_ms_bus;
+wire ms_to_ws_bus_t ms_to_ws_bus;
+wire ws_to_rf_bus_t ws_to_rf_bus;
 //???
 wire [ 4:0] es_to_ds_dest;
 wire [ 4:0] ms_to_ds_dest;
@@ -129,6 +129,12 @@ wire        fetch_redirect_req;
 wire [31:0] fetch_redirect_target;
 wire        fetch_cancel_req;
 wire        fetch_hold_req;
+// IF专用结构化接口。core内部仍保留CSR/TLB/redirect的标量线给其他级复用，
+// 这里把IF需要的一组控制/翻译/TLB线打包后送进IF，字段含义见mycpu_bus_types.svh。
+wire fetch_front_ctrl_t fetch_ctrl;
+wire fetch_trans_csr_t  fetch_trans_csr;
+wire tlb_search_req_t   fetch_tlb_req;
+wire tlb_search_resp_t  fetch_tlb_resp;
 wire        ws_ex;
  (* MAX_FANOUT = "8" *) wire        es_is_ex;
 wire        ms_is_ex;
@@ -328,6 +334,39 @@ assign fetch_redirect_target = wb_redirect_req ? wb_redirect_target
 assign fetch_cancel_req      = fetch_redirect_req;
 assign fetch_hold_req        = idle_lock && !has_int;
 
+// core内部分散产生的前端控制信号，在这里统一装成IF端口包。 TODO:用struct
+assign fetch_ctrl.redirect_req    = fetch_redirect_req;
+assign fetch_ctrl.redirect_target = fetch_redirect_target;
+assign fetch_ctrl.cancel_req      = fetch_cancel_req;
+assign fetch_ctrl.hold_req        = fetch_hold_req;
+
+// CSR/DMW状态在core里仍以标量形式连接CSR模块；这里只整理出IF取指翻译需要的子集。
+assign fetch_trans_csr.crmd_da   = crmd_da;
+assign fetch_trans_csr.crmd_pg   = crmd_pg;
+assign fetch_trans_csr.crmd_plv  = crmd_plv;
+assign fetch_trans_csr.asid      = va_asid;
+assign fetch_trans_csr.dmw0_plv0 = dmw0_plv0;
+assign fetch_trans_csr.dmw0_plv3 = dmw0_plv3;
+assign fetch_trans_csr.dmw1_plv0 = dmw1_plv0;
+assign fetch_trans_csr.dmw1_plv3 = dmw1_plv3;
+assign fetch_trans_csr.dmw0_vseg = dmw0_vseg;
+assign fetch_trans_csr.dmw0_pseg = dmw0_pseg;
+assign fetch_trans_csr.dmw1_vseg = dmw1_vseg;
+assign fetch_trans_csr.dmw1_pseg = dmw1_pseg;
+
+// TLB search port 0仍是顶层标量端口；core边界负责和IF的结构化端口互相转换。
+assign s0_vppn     = fetch_tlb_req.vppn;
+assign s0_va_bit12 = fetch_tlb_req.va_bit12;
+assign s0_asid     = fetch_tlb_req.asid;
+
+assign fetch_tlb_resp.found = s0_found;
+assign fetch_tlb_resp.ppn   = s0_ppn;
+assign fetch_tlb_resp.ps    = s0_ps;
+assign fetch_tlb_resp.plv   = s0_plv;
+assign fetch_tlb_resp.mat   = s0_mat;
+assign fetch_tlb_resp.d     = s0_d;
+assign fetch_tlb_resp.v     = s0_v;
+
 assign tlb_commit_tlbfill = ws_is_tlbfill;
 assign tlb_commit_tlbwr   = we & ~ws_is_tlbfill;
 
@@ -384,34 +423,11 @@ if_stage if_stage(
     .inst_sram_rdata(inst_sram_rdata),
     .inst_sram_addr_ok(inst_sram_addr_ok),
     .inst_sram_data_ok(inst_sram_data_ok),
-    // IF front-end control
-    .fetch_redirect_req   (fetch_redirect_req   ),
-    .fetch_redirect_target(fetch_redirect_target),
-    .fetch_cancel_req     (fetch_cancel_req     ),
-    .fetch_hold_req       (fetch_hold_req       ),
-    //Vaddr
-    .crmd_da        (crmd_da        ),
-    .crmd_pg        (crmd_pg        ),
-    .crmd_plv       (crmd_plv       ),
-    .asid           (va_asid        ),
-    .dmw0_plv0      (dmw0_plv0      ),
-    .dmw0_plv3      (dmw0_plv3      ),
-    .dmw1_plv0      (dmw1_plv0      ),
-    .dmw1_plv3      (dmw1_plv3      ),
-    .dmw0_vseg      (dmw0_vseg      ),
-    .dmw0_pseg      (dmw0_pseg      ),
-    .dmw1_vseg      (dmw1_vseg      ),
-    .dmw1_pseg      (dmw1_pseg      ),
-    .s0_vppn        (s0_vppn        ),
-    .s0_va_bit12    (s0_va_bit12    ),
-    .s0_asid        (s0_asid        ),
-    .s0_found       (s0_found       ),
-    .s0_ppn         (s0_ppn         ),
-    .s0_ps          (s0_ps          ),
-    .s0_plv         (s0_plv         ),
-    .s0_mat         (s0_mat         ),
-    .s0_d           (s0_d           ),
-    .s0_v           (s0_v           )
+    // IF前端控制、取指地址翻译上下文、TLB search port 0
+    .fetch_ctrl      (fetch_ctrl      ),
+    .fetch_trans_csr (fetch_trans_csr ),
+    .fetch_tlb_req   (fetch_tlb_req   ),
+    .fetch_tlb_resp  (fetch_tlb_resp  )
     // 其他重定向/冲刷原因已经在core内合成为IF front-end control
 );
 id_stage #(.TLBNUM(TLBNUM)) id_stage(

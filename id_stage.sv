@@ -1,38 +1,6 @@
 `include "mycpu.h"
 `include "mycpu_bus_types.svh"
 
-// ============================================================================
-// id_stage.sv — Modified from exp23-old for the following fixes:
-//
-// A. TIMING FIX: Resolve branch redirects in EX stage
-//    ID passes branch type/offset to EX via ds_es_br_op[7:0] and
-//    ds_es_br_offs. EX resolves the branch one cycle later and flushes IF/ID.
-//    This keeps the branch compare/target path out of IF nextpc/TLB timing.
-//
-// B. LOOP FIX: Remove error_inst from no_rj
-//    Breaks combinational loop: rj_value → ds_mem_vaddr → vaddr_trans →
-//    tlb_adem_error → error_addr → error_inst → no_rj → rj_value.
-//    Correctness: when error_inst=1, instruction is INE exception and
-//    never writes back, so forwarding result is irrelevant.
-//
-// C. ADEM detection moved to EX stage
-//    tlb_adem_error removed from id_stage error_addr. Detection uses
-//    registered data_sram_addr in EX (no combinational TLB feedback).
-//
-// D. Enhanced CSR/TLB hazard detection
-//    CSR stall now checks ALL pipeline stages (ES, MS, WS) for pending
-//    CSR writes (was ES-only). TLB stall covers es_has_tlb_op and
-//    ms_has_tlb_op. CSR-TLB interaction: CSR writes to TLB-related
-//    registers stall if TLB operation is pending.
-//
-// E. New ISA instructions
-//    ll.w, sc.w, dbar, ibar, idle, preld, cpucfg, need_si14 format.
-//
-// F. ds_to_es_valid gates on es_br_flush
-//    Prevents stale instruction from entering EX when deferred branch
-//    redirects the pipeline.
-// ============================================================================
-
 module id_stage #
 (
     parameter TLBNUM = 32
@@ -44,12 +12,12 @@ module id_stage #
     output wire                        ds_allowin    ,
     //from fs
     input  wire                        fs_to_ds_valid,
-    input  wire[`FS_TO_DS_BUS_WD -1:0] fs_to_ds_bus  ,
+    input  wire fs_to_ds_bus_t         fs_to_ds_bus  ,
     //to es
     output wire                        ds_to_es_valid,
-    output wire[`DS_TO_ES_BUS_WD -1:0] ds_to_es_bus  ,
+    output wire ds_to_es_bus_t         ds_to_es_bus  ,
     //to rf: for write back
-    input  wire[`WS_TO_RF_BUS_WD -1:0] ws_to_rf_bus  ,
+    input  wire ws_to_rf_bus_t         ws_to_rf_bus  ,
     //冲突
     input  wire[4 :0]                   es_to_ds_dest ,
     input  wire[4 :0]                   ms_to_ds_dest ,
@@ -106,7 +74,8 @@ module id_stage #
     input  wire         s1_d            ,
     input  wire         s1_v            ,
     input  wire[$clog2(TLBNUM) -1:0] s1_index,
-        //invtlb
+        // INVTLB译码辅助端口：ID用TLB search port 1判断TLBSRCH/INVTLB相关信息。
+        // 真正的TLB失效副作用不会在ID发生，而是沿流水线到WB精确提交。
     output wire         invtlb_valid    ,
     output wire[   4:0] invtlb_op       ,
         //read port
@@ -196,10 +165,9 @@ assign ds_badv = error_addr ? ds_badv_f
 wire        rf_we   ;
 wire [ 4:0] rf_waddr;
 wire [31:0] rf_wdata;
-assign {rf_we   ,  //37:37
-        rf_waddr,  //36:32 即dest
-        rf_wdata   //31:0
-       } = ws_to_rf_bus;
+assign rf_we    = ws_to_rf_bus.rf_we;
+assign rf_waddr = ws_to_rf_bus.rf_waddr;
+assign rf_wdata = ws_to_rf_bus.rf_wdata;
 
 wire [ 6:0] md_alu_op;
 wire [11:0] alu_op;
@@ -321,6 +289,11 @@ wire        inst_ld_bu;
 wire        inst_ld_hu;
 wire        inst_st_b;
 wire        inst_st_h;
+// 已有的非对齐访存译码结果：ID只识别类型，EX/MEM再处理实际字节拼接/写使能。
+wire        inst_ldl_w;
+wire        inst_ldr_w;
+wire        inst_stl_w;
+wire        inst_str_w;
 //系统调用异常
 wire        inst_csrrd;
 wire        inst_csrwr;
@@ -546,7 +519,9 @@ assign ds_csr_tlbelo0 = csr_tlbelo0;
 assign ds_csr_tlbelo1 = csr_tlbelo1;
 assign ds_csr_tlbidx  = csr_tlbidx;
 assign ds_csr_estate  = csr_estate;
-    // tlbsrch & invtlb
+    // TLBSRCH/INVTLB共用TLB search port 1：
+    //   TLBSRCH查CSR.TLBEHI/ASID指定的页，结果写回CSR.TLBIDX。
+    //   INVTLB需要把rj/rk给出的ASID/VPPN随指令带到WB，提交时按op选择失效范围。
 assign s1_asid = inst_tlbsrch ? ds_csr_asid[ 9:0]
                : inst_invtlb  ? rj_value[ 9:0]
                               : 10'b0;
@@ -556,9 +531,8 @@ assign s1_vppn = inst_tlbsrch ? ds_csr_tlbehi[31:13]
 assign s1_va_bit12 = inst_invtlb ? rkd_value[12] : 1'b0;
 
 assign ds_s1_found = inst_tlbsrch & s1_found;
-// INVTLB has architectural side effects, so the actual TLB invalidate is
-// deferred to WB together with TLBWR/TLBFILL. Keeping this ID-side output low
-// avoids repeated invalidation while ID is stalled.
+// INVTLB会修改TLB，属于架构副作用；必须等到WB精确提交后才真正执行。
+// ID这里保持invtlb_valid为0，避免ID停顿或被冲刷时重复/错误地失效TLB项。
 assign invtlb_valid = 1'b0;
 assign error_inv_op = (inv_op[4] || inv_op[3] || inv_op[0] & inv_op[1] & inv_op[2]) && (inst_invtlb & ds_valid);
 assign invtlb_op    = inv_op;
@@ -838,88 +812,92 @@ assign ds_esubcode = esubcode_is_1 ? 9'b1 : 9'b0;
 wire ds_is_unaligned = inst_ldl_w | inst_ldr_w | inst_stl_w | inst_str_w;
 wire ds_is_left      = inst_ldl_w | inst_stl_w;
 
-assign ds_to_es_bus = {ds_invtlb      ,
-                       ds_invtlb_op   ,
-                       ds_invtlb_asid ,
-                       ds_invtlb_vppn ,
-                       inst_idle      ,  //418:418
-                       tlbfill_index  ,  //417:414
-                       inst_tlbfill   ,  //413:413
-                       is_csr_rstat   ,  //412:412
-                       is_cnt_inst    ,  //411:411
-                       inst_ibar       ,  //410:410
-                       ds_is_unaligned,  //409:409
-                       ds_is_left     ,  //408:408
-                       inst_sc_w      ,  //407:407
-                       inst_ll_w      ,  //406:406
-                       inst_cacop     ,  //405:405
-                       cacop_code     ,  //404:400
-                       ds_mem_type    ,  //399:399
-                       vaddr_ex       ,  //398:398
-                       ds_tlb_miss    ,  //397:397
-                       ds_ex_plv      ,  //396:396
-                       ds_ex_d        ,  //395:395
-                       ds_ex_v        ,  //394:394
-                       ds_mem_c_addr  ,  //393:362
-                       ds_we_asid     ,  //361:361
-                       ds_tlb_we      ,  //360:360
-                       ds_e           ,  //359:359
-                       ds_vppn        ,  //358:340
-                       ds_asid        ,  //339:330
-                       ds_g           ,  //329:329
-                       ds_ppn0        ,  //328:309
-                       ds_plv0        ,  //308:307
-                       ds_mat0        ,  //306:305
-                       ds_d0          ,  //304:304
-                       ds_v0          ,  //303:303
-                       ds_ppn1        ,  //302:283
-                       ds_plv1        ,  //282:281
-                       ds_mat1        ,  //280:279
-                       ds_d1          ,  //278:278
-                       ds_v1          ,  //277:277
-                       ds_index       ,  //276:273
-                       ds_ps          ,  //272:267
-                       ds_ne          ,  //266:266
-                       ds_we_tlbidx   ,  //265:265
-                       ds_we_tlbehi   ,  //264:264
-                       ds_we_tlbelo0  ,  //263:263
-                       ds_we_tlbelo1  ,  //262:262
-                       ds_badv        ,  //261:230
-                       error_addr     ,  //229:229
-                       ds_esubcode    ,  //228:220
-                       ds_ecode       ,  //219:213
-                       ds_ex          ,  //212:212
-                       ds_ertn_flush  ,  //211:211
-                       es_src1_is_andn,  //210:210
-                       ds_csr_value   ,  //209:178
-                       wb_is_src      ,  //177:177
-                       ds_csr_num     ,  //176:161
-                       ds_csr_we      ,  //160:160
-                       ds_mem_is_b    ,  //159:159
-                       ds_mem_is_h    ,  //158:158
-                       ds_mem_is_u    ,  //157:157
-                       md_alu_op      ,  //156:150
-                       alu_op         ,  //149:138
-                       res_from_mem   ,  //137:137
-                       ds_src1_is_pc  ,  //136:136
-                       ds_src2_is_imm ,  //135:135
-                       gr_we          ,  //134:134
-                       mem_we         ,  //133:133
-                       dest           ,  //132:128
-                       ds_imm         ,  //127:96
-                       ds_src1_value  ,  //95 :64
-                       ds_src2_value  ,  //63 :32
-                       ds_pc             //31 :0
-                      };
+// ID -> EX流水线总线。用struct字段赋值替代旧的手写拼包，避免再靠bit位号维护字段顺序。
+// 字段含义和打包顺序统一放在mycpu_bus_types.svh。
+assign ds_to_es_bus.invtlb        = ds_invtlb;
+assign ds_to_es_bus.invtlb_op     = ds_invtlb_op;
+assign ds_to_es_bus.invtlb_asid   = ds_invtlb_asid;
+assign ds_to_es_bus.invtlb_vppn   = ds_invtlb_vppn;
+assign ds_to_es_bus.idle          = inst_idle;
+assign ds_to_es_bus.tlbfill_index = tlbfill_index;
+assign ds_to_es_bus.is_tlbfill    = inst_tlbfill;
+assign ds_to_es_bus.is_csr_rstat  = is_csr_rstat;
+assign ds_to_es_bus.is_cnt_inst   = is_cnt_inst;
+assign ds_to_es_bus.inst_ibar     = inst_ibar;
+assign ds_to_es_bus.is_unaligned  = ds_is_unaligned;
+assign ds_to_es_bus.is_left       = ds_is_left;
+assign ds_to_es_bus.inst_sc_w     = inst_sc_w;
+assign ds_to_es_bus.inst_ll_w     = inst_ll_w;
+assign ds_to_es_bus.inst_cacop    = inst_cacop;
+assign ds_to_es_bus.cacop_code    = cacop_code;
+assign ds_to_es_bus.mem_type      = ds_mem_type;
+assign ds_to_es_bus.vaddr_ex      = vaddr_ex;
+assign ds_to_es_bus.tlb_miss      = ds_tlb_miss;
+assign ds_to_es_bus.ex_plv        = ds_ex_plv;
+assign ds_to_es_bus.ex_d          = ds_ex_d;
+assign ds_to_es_bus.ex_v          = ds_ex_v;
+assign ds_to_es_bus.mem_c_addr    = ds_mem_c_addr;
+
+assign ds_to_es_bus.we_asid       = ds_we_asid;
+assign ds_to_es_bus.tlb_we        = ds_tlb_we;
+assign ds_to_es_bus.tlb_e         = ds_e;
+assign ds_to_es_bus.tlb_vppn      = ds_vppn;
+assign ds_to_es_bus.tlb_asid      = ds_asid;
+assign ds_to_es_bus.tlb_g         = ds_g;
+assign ds_to_es_bus.tlb_ppn0      = ds_ppn0;
+assign ds_to_es_bus.tlb_plv0      = ds_plv0;
+assign ds_to_es_bus.tlb_mat0      = ds_mat0;
+assign ds_to_es_bus.tlb_d0        = ds_d0;
+assign ds_to_es_bus.tlb_v0        = ds_v0;
+assign ds_to_es_bus.tlb_ppn1      = ds_ppn1;
+assign ds_to_es_bus.tlb_plv1      = ds_plv1;
+assign ds_to_es_bus.tlb_mat1      = ds_mat1;
+assign ds_to_es_bus.tlb_d1        = ds_d1;
+assign ds_to_es_bus.tlb_v1        = ds_v1;
+assign ds_to_es_bus.tlb_index     = ds_index;
+assign ds_to_es_bus.tlb_ps        = ds_ps;
+assign ds_to_es_bus.tlb_ne        = ds_ne;
+assign ds_to_es_bus.we_tlbidx     = ds_we_tlbidx;
+assign ds_to_es_bus.we_tlbehi     = ds_we_tlbehi;
+assign ds_to_es_bus.we_tlbelo0    = ds_we_tlbelo0;
+assign ds_to_es_bus.we_tlbelo1    = ds_we_tlbelo1;
+
+assign ds_to_es_bus.badv          = ds_badv;
+assign ds_to_es_bus.error_addr    = error_addr;
+assign ds_to_es_bus.esubcode      = ds_esubcode;
+assign ds_to_es_bus.ecode         = ds_ecode;
+assign ds_to_es_bus.ex            = ds_ex;
+assign ds_to_es_bus.ertn_flush    = ds_ertn_flush;
+assign ds_to_es_bus.src1_is_andn  = es_src1_is_andn;
+assign ds_to_es_bus.csr_value     = ds_csr_value;
+assign ds_to_es_bus.wb_is_src     = wb_is_src;
+assign ds_to_es_bus.csr_num       = ds_csr_num;
+assign ds_to_es_bus.csr_we        = ds_csr_we;
+
+assign ds_to_es_bus.mem_is_b      = ds_mem_is_b;
+assign ds_to_es_bus.mem_is_h      = ds_mem_is_h;
+assign ds_to_es_bus.mem_is_u      = ds_mem_is_u;
+assign ds_to_es_bus.md_alu_op     = md_alu_op;
+assign ds_to_es_bus.alu_op        = alu_op;
+assign ds_to_es_bus.res_from_mem  = res_from_mem;
+assign ds_to_es_bus.src1_is_pc    = ds_src1_is_pc;
+assign ds_to_es_bus.src2_is_imm   = ds_src2_is_imm;
+assign ds_to_es_bus.gr_we         = gr_we;
+assign ds_to_es_bus.mem_we        = mem_we;
+assign ds_to_es_bus.dest          = dest;
+assign ds_to_es_bus.imm           = ds_imm;
+assign ds_to_es_bus.src1_value    = ds_src1_value;
+assign ds_to_es_bus.src2_value    = ds_src2_value;
+assign ds_to_es_bus.pc            = ds_pc;
 
 //阻塞控制信号
 assign ds_allowin     = !ds_valid || ds_ready_go && es_allowin;
 assign ds_to_es_valid = ds_valid && ds_ready_go && ~es_br_flush && ~addr_trans_refetch_req;
 always @(posedge clk) begin
-    if (reset) begin
-        ds_valid <= 1'b0;
-        fs_to_ds_bus_r <= {`FS_TO_DS_BUS_WD{1'b0}};
-    end
+	    if (reset) begin
+	        ds_valid <= 1'b0;
+	        fs_to_ds_bus_r <= '{default: '0};
+	    end
     else if (wb_redirect_req | addr_trans_refetch_req | ws_idle_op | idle_lock | es_br_flush) begin
         ds_valid <= 1'b0;
     end
@@ -1004,9 +982,9 @@ assign inst_ldr_w  = op_31_26_d[6'h0b] & op_25_22_d[4'h9];
 assign inst_stl_w  = op_31_26_d[6'h0b] & op_25_22_d[4'ha];
 assign inst_str_w  = op_31_26_d[6'h0b] & op_25_22_d[4'hb];
 assign inst_cacop  = op_31_26_d[6'h01] & op_25_22_d[4'h8];
-assign inst_csrrd  = op_31_26_d[6'h01] & op_25_24_d[2'h0] & op_09_05_d[6'h0];
-assign inst_csrwr  = op_31_26_d[6'h01] & op_25_24_d[2'h0] & op_09_05_d[6'h1];
-assign inst_csrxchg= op_31_26_d[6'h01] & op_25_24_d[2'h0] & ~op_09_05_d[6'h0] & ~op_09_05_d[6'h1];
+assign inst_csrrd  = op_31_26_d[6'h01] & op_25_24_d[2'h0] & op_09_05_d[5'h0];
+assign inst_csrwr  = op_31_26_d[6'h01] & op_25_24_d[2'h0] & op_09_05_d[5'h1];
+assign inst_csrxchg= op_31_26_d[6'h01] & op_25_24_d[2'h0] & ~op_09_05_d[5'h0] & ~op_09_05_d[5'h1];
 
 assign inst_tlbsrch= op_31_26_d[6'h01] & op_25_22_d[4'h9] & op_21_20_d[2'h0] & op_19_15_d[5'h10] & op_14_10_d[5'h0a];
 assign inst_tlbrd  = op_31_26_d[6'h01] & op_25_22_d[4'h9] & op_21_20_d[2'h0] & op_19_15_d[5'h10] & op_14_10_d[5'h0b];
@@ -1026,9 +1004,9 @@ assign inst_bgeu   = op_31_26_d[6'h1b];
 assign inst_lu12i_w= op_31_26_d[6'h05] & ~ds_inst[25];
 assign inst_pcaddu12i   = op_31_26_d[6'h07] & ~ds_inst[25];
 
-assign inst_rdcntid   = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h0] & op_19_15_d[5'h00] & op_14_10_d[5'h18] & op_04_00_d[6'h0];
-assign inst_rdcntvl_w = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h0] & op_19_15_d[5'h00] & op_14_10_d[5'h18] & op_09_05_d[6'h0];
-assign inst_rdcntvh_w = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h0] & op_19_15_d[5'h00] & op_14_10_d[5'h19] & op_09_05_d[6'h0];
+assign inst_rdcntid   = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h0] & op_19_15_d[5'h00] & op_14_10_d[5'h18] & op_04_00_d[5'h0];
+assign inst_rdcntvl_w = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h0] & op_19_15_d[5'h00] & op_14_10_d[5'h18] & op_09_05_d[5'h0];
+assign inst_rdcntvh_w = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h0] & op_19_15_d[5'h00] & op_14_10_d[5'h19] & op_09_05_d[5'h0];
 
 // cpucfg rd, rj: opcode[31:10] = 0000000000000000011011
 assign inst_cpucfg    = op_31_26_d[6'h00] & op_25_22_d[4'h0] & op_21_20_d[2'h0] & op_19_15_d[5'h00] & op_14_10_d[5'h1B];

@@ -1,5 +1,5 @@
 // ============================================================================
-// exe_stage.v — Modified from exp23-old for the following fixes:
+// exe_stage.sv — Modified from exp23-old for the following fixes:
 //
 // A. LOOP FIX: Deferred branch resolution
 //    When ID-stage branch needs EX forwarding (rj_need_es/rd_need_es),
@@ -25,6 +25,7 @@
 // E. Timing: MAX_FANOUT attribute on es_is_ex
 // ============================================================================
 `include "mycpu.h"
+`include "mycpu_bus_types.svh"
 
 module exe_stage #
 (
@@ -37,10 +38,10 @@ module exe_stage #
     output wire                        es_allowin    ,
     //from ds
     input  wire                        ds_to_es_valid,
-    input  wire[`DS_TO_ES_BUS_WD -1:0] ds_to_es_bus  ,
+    input  wire ds_to_es_bus_t         ds_to_es_bus  ,
     //to ms
     output wire                        es_to_ms_valid,
-    output wire[`ES_TO_MS_BUS_WD -1:0] es_to_ms_bus  ,
+    output wire es_to_ms_bus_t         es_to_ms_bus  ,
     // data sram interface
     output wire       data_sram_req                  ,
     output wire       data_sram_wr                   ,
@@ -114,7 +115,7 @@ wire        es_ready_go   ;
 reg  [ 7:0] es_br_op_r   ;  // branch type resolved in EX
 reg  [31:0] es_br_offs_r ; // deferred branch offset
 
-reg  [`DS_TO_ES_BUS_WD -1:0] ds_to_es_bus_r;
+ds_to_es_bus_t ds_to_es_bus_r;
 wire md_alu_valid;
 wire [ 6:0] es_md_alu_op  ;
 wire [ 6:0] es_md_alu_op_f; //�����쳣�ĳ˳��������쳣������
@@ -487,7 +488,7 @@ assign es_to_ms_valid =  es_valid && es_ready_go;
 always @(posedge clk) begin
     if (reset) begin
         es_valid <= 1'b0;
-        ds_to_es_bus_r <= 0;
+        ds_to_es_bus_r <= '{default: '0};
     end
     else if (wb_redirect_req | ws_idle_op | idle_lock) begin
         es_valid <= 1'b0; //�����ˮ��??

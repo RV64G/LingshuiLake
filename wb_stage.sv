@@ -1,6 +1,7 @@
 `include "mycpu.h"
+`include "mycpu_bus_types.svh"
 // ============================================================================
-// wb_stage.v — Modified from exp23-old for the following fixes:
+// wb_stage.sv — Modified from exp23-old for the following fixes:
 //
 // A. Deferred TLB write commit
 //    All TLB write fields arrive through pipeline bus. Commit ONLY when
@@ -34,9 +35,9 @@ module wb_stage(
     output wire                         ws_allowin    ,
     //from ms
     input  wire                         ms_to_ws_valid,
-    input  wire[`MS_TO_WS_BUS_WD -1:0]  ms_to_ws_bus  ,
+    input  wire ms_to_ws_bus_t          ms_to_ws_bus  ,
     //to rf: for write back
-    output wire[`WS_TO_RF_BUS_WD -1:0]  ws_to_rf_bus  ,
+    output wire ws_to_rf_bus_t          ws_to_rf_bus  ,
     //trace debug interface
     output wire[31:0] debug_wb_pc      ,
     output wire[ 3:0] debug_wb_rf_we   ,
@@ -97,7 +98,7 @@ module wb_stage(
 reg         ws_valid;
 wire        ws_ready_go;
 
-reg [`MS_TO_WS_BUS_WD -1:0] ms_to_ws_bus_r;
+ms_to_ws_bus_t ms_to_ws_bus_r;
 wire        ws_gr_we;
 wire [ 4:0] ws_dest;
 wire [31:0] ws_final_result;
@@ -268,10 +269,9 @@ assign ws_to_ds_dest = ws_valid ? ws_dest : 5'b0;
 wire        rf_we;
 wire [4 :0] rf_waddr;
 wire [31:0] rf_wdata;
-assign ws_to_rf_bus = {rf_we   ,  //37:37
-                       rf_waddr,  //36:32
-                       rf_wdata   //31:0
-                      };
+	assign ws_to_rf_bus.rf_we    = rf_we;
+	assign ws_to_rf_bus.rf_waddr = rf_waddr;
+	assign ws_to_rf_bus.rf_wdata = rf_wdata;
 
 assign ws_to_ds_value = ws_final_result;
 
@@ -291,7 +291,7 @@ always @(posedge clk) begin
         ws_valid <= ms_to_ws_valid;
     end
     if (reset) begin //ws_ex��ertn_flush��ʼ��Ϊ0
-        ms_to_ws_bus_r <= 0;
+        ms_to_ws_bus_r <= '{default: '0};
     end
     else if (ms_to_ws_valid && ws_allowin) begin
         ms_to_ws_bus_r <= ms_to_ws_bus;

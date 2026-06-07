@@ -1,6 +1,7 @@
 `include "mycpu.h"
+`include "mycpu_bus_types.svh"
 // ============================================================================
-// mem_stage.v — Modified from exp23-old for the following fixes:
+// mem_stage.sv — Modified from exp23-old for the following fixes:
 //
 // A. CSR pass-through for hazard detection
 //    ms_csr_we, ms_csr_wnum outputs to ID stage for multi-stage CSR stall.
@@ -32,10 +33,10 @@ module mem_stage(
     output wire                        ms_allowin    ,
     //from es
     input  wire                        es_to_ms_valid,
-    input  wire[`ES_TO_MS_BUS_WD -1:0] es_to_ms_bus  ,
+    input  wire es_to_ms_bus_t         es_to_ms_bus  ,
     //to ws
     output wire                        ms_to_ws_valid,
-    output wire[`MS_TO_WS_BUS_WD -1:0] ms_to_ws_bus  ,
+    output wire ms_to_ws_bus_t         ms_to_ws_bus  ,
     //from data-sram
     input  wire[31                 :0] data_sram_rdata,
     input  wire                        data_sram_data_ok,
@@ -58,7 +59,7 @@ module mem_stage(
 reg         ms_valid;
 wire        ms_ready_go;
 
-reg [`ES_TO_MS_BUS_WD -1:0] es_to_ms_bus_r;
+es_to_ms_bus_t es_to_ms_bus_r;
 wire [31:0] ms_data_addr_pa;
 wire        ms_res_from_mem;
 wire        ms_gr_we;
@@ -86,7 +87,7 @@ wire        ms_is_csr_rstat;
 
 // ��SRAM�ô��ݴ�
 wire        ms_sram_req;
-reg[`MS_TO_WS_BUS_WD-1:0] ms_to_ws_bus_r;
+ms_to_ws_bus_t ms_to_ws_bus_r;
 reg[                31:0] ms_to_ds_value_r;
 reg                       ms_bus_reg_valid;
 
@@ -144,7 +145,7 @@ wire [31:0] ms_st_vaddr;
 
 always @(posedge clk)begin
     if(reset) begin
-        ms_to_ws_bus_r   <= `MS_TO_WS_BUS_WD'b0;
+        ms_to_ws_bus_r   <= '{default: '0};
         ms_to_ds_value_r <= 32'b0;
         ms_bus_reg_valid <= 1'b0;
     end
@@ -313,7 +314,7 @@ assign ms_to_ws_valid = ms_valid && ms_ready_go && !ws_idle_op;
 always @(posedge clk) begin
     if (reset) begin
         ms_valid <= 1'b0;
-        es_to_ms_bus_r <= 0;
+        es_to_ms_bus_r <= '{default: '0};
     end
     else if (wb_redirect_req | ws_idle_op | idle_lock) begin
         ms_valid <= 1'b0;
