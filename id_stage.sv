@@ -25,7 +25,7 @@ module id_stage #
     input  wire[31:0]                   es_to_ds_value,
     input  wire[31:0]                   ms_to_ds_value,
     input  wire[31:0]                   ws_to_ds_value,
-    input  wire                         mem_data      , //当前es段指令的数据是否产生于ms�??
+	input  wire                         mem_data      , // EX级指令结果来自load，数据要到MEM/cache后才可前递
     input  wire                         ms_ld_valid   ,
     //ex
     input  wire                         wb_redirect_req         ,
@@ -41,28 +41,28 @@ module id_stage #
     // csr读取接口
     output wire[15:0]                   ds_csr_num   ,
     input  wire[31:0]                   ds_csr_out_rdata,
-    /* 原有嵌入ds段csr移为与各段平行，故其写接口从ds改为cup_top
-       但为前�?�解决数据冒险需要，仍需保留es段写回的信息 */
+    // CSR寄存器堆在core顶层统一实例化；ID负责给出读地址并接收读数据。
+    // 下面几组写回信息只用于ID做CSR RAW冒险判断，避免读到前面流水级尚未提交的旧CSR值。
     input  wire                         es_csr_we     ,
     input  wire[15:0]                   es_csr_wnum   ,
     input  wire                         ms_csr_we     ,
     input  wire[15:0]                   ms_csr_wnum   ,
     input  wire                         ws_csr_we     ,
     input  wire[15:0]                   ws_csr_wnum   ,
-        //tlb inst
+    // TLB管理指令会直接使用这些TLB相关CSR的当前值。
+    // csr_asid来自CSR.ASID，低10位是TLB查询/写表项使用的ASID。
     input  wire[31:0]                   csr_asid      ,
     input  wire[31:0]                   csr_tlbehi    ,
     input  wire[31:0]                   csr_tlbelo0   ,
     input  wire[31:0]                   csr_tlbelo1   ,
     input  wire[31:0]                   csr_tlbidx    ,
-    input  wire[31:0]                   csr_estate    ,
-    input  wire                         we_tlbidx     ,
-    input  wire                         we_tlbehi     ,
-    input  wire                         we_tlbelo0    ,
-    input  wire                         we_tlbelo1    ,
-    input  wire                         we_asid       ,
-    // tlb读取接口
-        //search port 1 & Vaddr tlb
+    input  wire[31:0]                   csr_estate    , // CSR.ESTAT(Exception Status)，estate是历史命名
+    input  wire                         wb_we_tlbidx  ,
+    input  wire                         wb_we_tlbehi  ,
+    input  wire                         wb_we_tlbelo0 ,
+    input  wire                         wb_we_tlbelo1 ,
+    input  wire                         wb_we_asid    ,
+    // TLB search port 1：ID用于TLBSRCH查询，也为INVTLB准备ASID/VPPN参数。
     output wire[  18:0] s1_vppn         ,
     output wire         s1_va_bit12     ,
     output wire[   9:0] s1_asid         ,
@@ -74,12 +74,8 @@ module id_stage #
     input  wire         s1_d            ,
     input  wire         s1_v            ,
     input  wire[$clog2(TLBNUM) -1:0] s1_index,
-        // INVTLB译码辅助端口：ID用TLB search port 1判断TLBSRCH/INVTLB相关信息。
-        // 真正的TLB失效副作用不会在ID发生，而是沿流水线到WB精确提交。
-    output wire         invtlb_valid    ,
-    output wire[   4:0] invtlb_op       ,
-        //read port
-    input  wire         r_e     ,
+    // TLB read port：TLBRD按r_index读取整项，ID整理后带到WB写回TLB相关CSR。
+    input  wire         tlbrd_entry_valid,
     input  wire[  18:0] r_vppn  ,
     input  wire[   5:0] r_ps    ,
     input  wire[   9:0] r_asid  ,
@@ -95,13 +91,13 @@ module id_stage #
     input  wire         r_d1    ,
     input  wire         r_v1    ,
     output wire[$clog2(TLBNUM) -1:0] r_index,
-    // form es, tlb stall
-    input  wire         tlb_we  ,
+    // WB提交侧的TLB副作用和写索引，用于ID判断后续TLB管理指令是否需要等待。
+    input  wire         wb_tlb_side_effect,
     input  wire[$clog2(TLBNUM) -1:0] w_index,
-    // TLB operation flags from EXE/MEM for pipeline stall detection
+    // EX/MEM中尚未提交的TLB管理指令，用于ID阶段串行化TLB副作用。
     input  wire         es_has_tlb_op,
     input  wire         ms_has_tlb_op,
-    //Vaddr
+    // 数据地址翻译需要的CSR/DMW状态
     input  wire         crmd_da ,
     input  wire         crmd_pg ,
     input  wire [ 1:0]  crmd_plv,
@@ -128,40 +124,48 @@ module id_stage #
 
 reg         ds_valid   ;
 wire        ds_ready_go;
+wire        ds_flush_req;       // 更老流水级/前端要求冲刷ID：本拍不能再向EX发出年轻指令
 
 fs_to_ds_bus_t fs_to_ds_bus_r;
 
 wire [31:0] ds_inst;
 wire [31:0] ds_pc  ;
-wire        error_faddr;//取指地址错ADEF
-wire        tlb_adem_error;
-wire [31:0] ds_badv_f;
-wire [31:0] ds_badv;
-wire        vaddr_ex;
-wire        error_addr;
-wire [ 6:0] va_ecode;
+wire        ds_fetch_adef;          // IF带来的取指地址错误ADEF：PC非对齐或用户态取高地址
+wire        ds_fetch_trans_ex;      // IF带来的取指地址翻译异常：TLBR/PIF/PPI
+wire [ 6:0] ds_fetch_trans_ecode;   // IF带来的取指翻译异常ecode
+wire [31:0] ds_fetch_badv;          // IF带来的异常虚地址，发生取指异常时写入CSR.BADV
+wire        ds_fetch_addr_ex;       // ID入口这条指令是否带取指地址类异常
 
-//vaddr
-wire [31:0] ds_mem_vaddr; // mem & CACOP
-wire [31:0] ds_mem_c_addr; // mem & CACOP
-wire        ds_ex_plv;
-wire        ds_ex_d;
-wire        ds_ex_v;
-wire        ds_tlb_miss;
-wire        ds_mem_type; // 1:CC or 0:SUC
+/*
+ADEF = Address Error for Fetch        取指地址错
+ADEM = Address Error for Memory       访存地址错
+ALE  = Address alignment Error        地址不对齐
 
-assign vaddr_ex    = fs_to_ds_bus_r.vaddr_ex;
-assign va_ecode    = fs_to_ds_bus_r.ecode;
-assign ds_badv_f   = fs_to_ds_bus_r.badv;
-assign error_faddr = fs_to_ds_bus_r.error_faddr;
+TLBR = TLB Refill                     TLB 没命中，需要 refill
+
+PIF  = Page Invalid for Fetch         取指页无效
+PIL  = Page Invalid for Load          load 页无效
+PIS  = Page Invalid for Store         store 页无效
+PME  = Page Modify Exception          store 写不可修改页
+PPI  = Page Privilege Illegal         页权限等级不允许
+
+INE  = Instruction Non-Existent       指令不存在
+IPE  = Instruction Privilege Error    特权指令/权限错误
+SYS  = syscall                        系统调用
+BRK  = break                          断点
+INT  = interrupt                      中断
+*/
+
+assign ds_fetch_trans_ex    = fs_to_ds_bus_r.vaddr_ex;
+assign ds_fetch_trans_ecode = fs_to_ds_bus_r.ecode;
+assign ds_fetch_badv        = fs_to_ds_bus_r.badv;
+assign ds_fetch_adef        = fs_to_ds_bus_r.error_faddr;
 assign ds_inst     = fs_to_ds_bus_r.inst;
 assign ds_pc       = fs_to_ds_bus_r.pc;
-// hazard: tlb_adem_error removed — detection moved to EX stage (data_sram_addr is
-// registered there, so no combinational path through TLB back to ds_allowin CE).
-assign error_addr = error_faddr | vaddr_ex;
-assign ds_badv = error_addr ? ds_badv_f
-                             : 32'b0;
-
+// 数据访存ADEM/地址错误放到EX级处理，避免ID里形成
+// rj_value -> 地址翻译 -> 异常 -> 阻塞/前递判断 -> rj_value 的组合环。
+assign ds_fetch_addr_ex  = ds_fetch_adef | ds_fetch_trans_ex;
+//前递用的
 wire        rf_we   ;
 wire [ 4:0] rf_waddr;
 wire [31:0] rf_wdata;
@@ -176,34 +180,36 @@ wire        ds_src2_is_imm;
 wire        res_from_mem;
 wire        dst_is_r1;
 wire        dst_is_rj;
-wire        gr_we;
-wire        mem_we;
+wire        ds_rf_we;
+wire        mem_we;               // store/sc.w指令属性载荷；真正写SRAM在EX级再用es_valid/异常/LLbit门控
 wire        src_reg_is_rd;
 wire        ds_src1_is_0;
 wire        es_src1_is_csr;
-wire        es_src1_is_andn; //csr_value & ~rj_value
+wire        ds_csr_xchg;          // CSRXCHG：EX用rj作写掩码，合成新的CSR写数据
 wire        ds_is_ex;
-(* KEEP = "TRUE" *) wire        pre_no_ex;
+wire        ds_no_flush_or_ex;    // 当前ID指令及更老流水级都没有异常/冲刷，允许产生副作用
 
-//异常相关走线
+// 异常/ERTN控制：ID在这里决定本指令是否触发同步异常，或是否执行ERTN返回。
 wire        error_inst;
 wire        inst_priv_err;
-wire        ds_csr_we;
-wire [31:0] ds_src1_value;
-wire [31:0] ds_src2_value;
-wire [31:0] ds_csr_value;
-wire        ds_src2_is_0;
-wire        wb_is_src; //exe段不经过alu直接取csr_value送入ms
 wire        ds_ex;
 wire        ds_ertn_flush;
-wire        esubcode_is_1; //仅ADEM 访存指令地址错例�??
 wire [6:0]  ds_ecode;
-wire [8:0]  ds_esubcode;
 
-// 内存操作
-wire ds_mem_is_b; // 操作�??个字�??
-wire ds_mem_is_h; // 操作半个字节
-wire ds_mem_is_u; // 取出后是0拓展而非符号拓展
+// CSR控制和CSR结果选择。
+wire        ds_csr_we;            // 当前ID指令会写CSR，且没有更老异常/冲刷时置位
+wire [31:0] ds_csr_value;         // CSR读口返回的旧值；CSR读写类指令需要把旧值写回GPR
+wire        ds_result_from_csr;   // CSRRD/CSRWR/CSRXCHG的GPR写回结果来自CSR旧值
+
+// 送往EX的两个源操作数。rj/rkd_value已经处理过前递；这里再处理“强制为0/特殊结果”等选择。
+wire [31:0] ds_src1_value;
+wire [31:0] ds_src2_value;
+wire        ds_src2_is_0;
+
+// 访存宽度/符号属性，供EX发起数据SRAM请求、MEM做load结果扩展。
+wire ds_mem_is_b; // 字节访存
+wire ds_mem_is_h; // 半字访存
+wire ds_mem_is_u; // load结果零扩展，而不是符号扩展
 
 wire [4: 0] dest;
 wire [31:0] rj_value;
@@ -308,7 +314,7 @@ wire        inst_tlbwr;
 wire        inst_tlbfill;
 wire        inst_invtlb;
 
-//计数器相�??
+	// 计数器相关
 wire        inst_rdcntvl_w;
 wire        inst_rdcntvh_w;
 wire        inst_rdcntid;
@@ -341,38 +347,20 @@ wire [31:0] rf_rdata1;
 wire [ 4:0] rf_raddr2;
 wire [31:0] rf_rdata2;
 
-//tlb_inst
+// TLB相关阻塞和非法指令判断。
 wire        tlb_stall;
-wire        csr_wr_stall;
+wire        csr_read_after_write_stall;
 wire        csr_tlb_stall;
 wire        csr_stall;
-wire        error_inv_op;
+wire        error_inv_op;   // INVTLB的op编码非法；这里的inv是invalid，不是取反invert
 
-wire        ds_we_tlbidx ;
-wire        ds_we_tlbehi ;
-wire        ds_we_tlbelo0;
-wire        ds_we_tlbelo1;
-wire        ds_we_asid   ;
-
-wire [`TLB_IDX_W -1:0] tlbfill_index;
-wire [`TLB_IDX_W -1:0] tlbwr_index;
-wire        ds_tlb_we;
-wire [`TLB_IDX_W -1:0] ds_w_index;
-wire        ds_w_e;
-wire [18:0] ds_w_vppn;
-wire [5 :0] ds_w_ps;
-wire [9 :0] ds_w_asid;
-wire        ds_w_g;
-wire [19:0] ds_w_ppn0;
-wire [1 :0] ds_w_plv0;
-wire [1 :0] ds_w_mat0;
-wire        ds_w_d0;
-wire        ds_w_v0;
-wire [19:0] ds_w_ppn1;
-wire [1 :0] ds_w_plv1;
-wire [1 :0] ds_w_mat1;
-wire        ds_w_d1;
-wire        ds_w_v1;
+// TLB管理指令对TLB相关CSR的写回使能。we = write enable，idx = index。
+// TLBSRCH/TLBRD会在WB提交时更新这些CSR；普通CSRRD/CSRWR不走这组专用通道。
+wire        ds_we_tlbidx ; // 写CSR.TLBIDX：TLBSRCH写命中索引/NE，TLBRD写读出项的PS/NE
+wire        ds_we_tlbehi ; // 写CSR.TLBEHI：TLBRD把TLB项的VPPN读回CSR
+wire        ds_we_tlbelo0; // 写CSR.TLBELO0：TLBRD把偶页属性读回CSR
+wire        ds_we_tlbelo1; // 写CSR.TLBELO1：TLBRD把奇页属性读回CSR
+wire        ds_we_asid   ; // 写CSR.ASID：TLBRD把TLB项ASID读回CSR
 
 wire [`TLB_IDX_W -1:0] ds_r_index;
 wire        ds_r_e;
@@ -399,7 +387,6 @@ wire [18:0] ds_invtlb_vppn;
 
 wire [`TLB_IDX_W -1:0] ds_index;
 wire        ds_ne;
-wire        ds_e;
 wire [18:0] ds_vppn;
 wire [5 :0] ds_ps;
 wire [9 :0] ds_asid;
@@ -414,95 +401,78 @@ wire [1 :0] ds_plv1;
 wire [1 :0] ds_mat1;
 wire        ds_d1;
 wire        ds_v1;
-    //data prepare
-wire        stall_asid;
-wire        stall_tlbehi;
-wire        stall_tlbelo0;
-wire        stall_tlbelo1;
-wire        stall_tlbidx;
-wire        stall_estate;
-wire        re_asid;
-wire        re_tlbehi;
-wire        re_tlbelo0;
-wire        re_tlbelo1;
-wire        re_tlbidx;
-wire        re_estate;
+// TLB相关CSR冒险检测：
+//   re_*    = 当前ID指令需要读取/依赖这个CSR或TLB副作用结果。
+//   stall_* = 前面流水级正在改这个CSR或TLB状态，当前ID指令必须等待。
+wire        stall_asid;    // 等待CSR.ASID更新；TLBSRCH/访存翻译会用ASID
+wire        stall_tlbehi;  // 等待CSR.TLBEHI更新；TLBSRCH需要VPPN
+wire        stall_tlbidx;  // 等待CSR.TLBIDX更新；TLBRD需要index
+wire        re_asid;       // 当前指令需要读取/依赖CSR.ASID
+wire        re_tlbehi;     // 当前指令需要读取/依赖CSR.TLBEHI
+wire        re_tlbidx;     // 当前指令需要读取/依赖CSR.TLBIDX
 
-wire        stall_csr_va; //csr stall because of data_vaddr
-wire        re_csr_va;
-
-wire [31:0] ds_csr_asid;
-wire [31:0] ds_csr_tlbehi;
-wire [31:0] ds_csr_tlbelo0;
-wire [31:0] ds_csr_tlbelo1;
-wire [31:0] ds_csr_tlbidx;
-wire [31:0] ds_csr_estate;
+wire        stall_csr_va;  // 等待CRMD/DMW更新；访存虚地址翻译不能使用旧地址翻译状态
+wire        re_csr_va;     // 当前指令会做数据地址翻译，需要CRMD/DMW状态稳定
 
 wire        inst_valid;
-assign inst_valid = ds_valid & pre_no_ex;
+assign inst_valid = ds_valid & ds_no_flush_or_ex;
 
-// Any TLB operation pending in pipeline (EXE, MEM, or WB stage)
-wire any_pipeline_tlb_op = tlb_we | we_tlbidx | es_has_tlb_op | ms_has_tlb_op;
+// 更老的指令存在尚未精确提交的TLB状态更新：
+//   es/ms_has_tlb_op：EX/MEM中有TLB管理指令，尚未到WB提交。
+//   wb_tlb_side_effect/wb_we_tlbidx：WB本拍正在提交TLB表项/INVTLB或TLB相关CSR写回。
+// 当前ID若也是TLB管理指令，需要等旧副作用先提交，避免查/读/写到旧TLB状态。
+wire older_tlb_side_effect_pending = wb_tlb_side_effect | wb_we_tlbidx | es_has_tlb_op | ms_has_tlb_op;
 
+// 这里的stall不是等待TLB查询延迟：当前TLB search/read端口是组合返回。
+// 它只是在串行化TLB管理指令，保证后来的TLBSRCH/TLBRD/TLBWR等看到更老指令提交后的TLB/CSR状态。
 assign tlb_stall = inst_valid 
-                && any_pipeline_tlb_op
+                && older_tlb_side_effect_pending
                 && (inst_tlbsrch | inst_invtlb | inst_tlbrd | inst_tlbwr | inst_tlbfill);
                             
-// Helper wires for CSR write in any pipeline stage
+// 任意前级正在通过普通CSR写指令修改TLB相关CSR；ID读这些CSR时需要等待最新值。
 wire any_csr_we_asid    = es_csr_we & (es_csr_wnum == 16'h18)
                         | ms_csr_we & (ms_csr_wnum == 16'h18)
                         | ws_csr_we & (ws_csr_wnum == 16'h18);
 wire any_csr_we_tlbehi  = es_csr_we & (es_csr_wnum == 16'h11)
                         | ms_csr_we & (ms_csr_wnum == 16'h11)
                         | ws_csr_we & (ws_csr_wnum == 16'h11);
-wire any_csr_we_tlbelo0 = es_csr_we & (es_csr_wnum == 16'h12)
-                        | ms_csr_we & (ms_csr_wnum == 16'h12)
-                        | ws_csr_we & (ws_csr_wnum == 16'h12);
-wire any_csr_we_tlbelo1 = es_csr_we & (es_csr_wnum == 16'h13)
-                        | ms_csr_we & (ms_csr_wnum == 16'h13)
-                        | ws_csr_we & (ws_csr_wnum == 16'h13);
 wire any_csr_we_tlbidx  = es_csr_we & (es_csr_wnum == 16'h10)
                         | ms_csr_we & (ms_csr_wnum == 16'h10)
                         | ws_csr_we & (ws_csr_wnum == 16'h10);
-wire any_csr_we_estate  = es_csr_we & (es_csr_wnum == 16'h05)
-                        | ms_csr_we & (ms_csr_wnum == 16'h05)
-                        | ws_csr_we & (ws_csr_wnum == 16'h05);
 
-assign csr_wr_stall  = inst_valid && ((ds_csr_num == es_csr_wnum) & es_csr_we
-                                    | (ds_csr_num == ms_csr_wnum) & ms_csr_we
-                                    | (ds_csr_num == ws_csr_wnum) & ws_csr_we
-                                    // TLB instructions write CSRs via separate path (we_tlb*);
-                                    // stall CSRRD/CSRWR to TLB-related CSRs while TLB op in pipeline
-                                    | (inst_csrrd | inst_csrwr | inst_csrxchg)
-                                      & any_pipeline_tlb_op
-                                      & (ds_csr_num == 16'h10   // TLBIDX
-                                       | ds_csr_num == 16'h11   // TLBEHI
-                                       | ds_csr_num == 16'h12   // TLBELO0
-                                       | ds_csr_num == 16'h13   // TLBELO1
-                                       | ds_csr_num == 16'h18)  // ASID
-                                    // PGD (0x1b) is computed from BADV[31], PGDL, PGDH
-                                    | (ds_csr_num == 16'h1b)
-                                      & ((es_csr_wnum == 16'h07 | es_csr_wnum == 16'h19 | es_csr_wnum == 16'h1a) & es_csr_we
-                                       | (ms_csr_wnum == 16'h07 | ms_csr_wnum == 16'h19 | ms_csr_wnum == 16'h1a) & ms_csr_we
-                                       | (ws_csr_wnum == 16'h07 | ws_csr_wnum == 16'h19 | ws_csr_wnum == 16'h1a) & ws_csr_we)
-                                    );
-assign csr_tlb_stall = stall_asid | stall_tlbehi | stall_tlbelo0 | stall_tlbelo1 | stall_tlbidx | stall_estate;
-assign csr_stall     = csr_wr_stall || csr_tlb_stall || stall_csr_va;
+wire csr_same_num_write_pending = ((ds_csr_num == es_csr_wnum) & es_csr_we)
+                                | ((ds_csr_num == ms_csr_wnum) & ms_csr_we)
+                                | ((ds_csr_num == ws_csr_wnum) & ws_csr_we);
+wire ds_access_tlb_csr = (ds_csr_num == 16'h10)   // TLBIDX
+                       | (ds_csr_num == 16'h11)   // TLBEHI
+                       | (ds_csr_num == 16'h12)   // TLBELO0
+                       | (ds_csr_num == 16'h13)   // TLBELO1
+                       | (ds_csr_num == 16'h18);  // ASID
+wire csr_tlb_side_effect_pending = (inst_csrrd | inst_csrwr | inst_csrxchg)
+                                 & older_tlb_side_effect_pending
+                                 & ds_access_tlb_csr;
+wire csr_pgd_dependency_pending = (ds_csr_num == 16'h1b)
+                                & (((es_csr_wnum == 16'h07 | es_csr_wnum == 16'h19 | es_csr_wnum == 16'h1a) & es_csr_we)
+                                 | ((ms_csr_wnum == 16'h07 | ms_csr_wnum == 16'h19 | ms_csr_wnum == 16'h1a) & ms_csr_we)
+                                 | ((ws_csr_wnum == 16'h07 | ws_csr_wnum == 16'h19 | ws_csr_wnum == 16'h1a) & ws_csr_we));
+// 普通CSR读/写/交换都在ID读CSR旧值；如果前面流水级还没提交相关CSR更新，就必须停住。
+// TLB管理指令还会通过专用通道写TLB相关CSR，访问TLBIDX/TLBEHI/TLBELO/ASID时也要等待。
+// CSR.PGD不是独立寄存器，而是由BADV[31]在PGDL/PGDH间选择；前面写BADV/PGDL/PGDH时读PGD也要等待。
+assign csr_read_after_write_stall = inst_valid && (csr_same_num_write_pending
+                                                 | csr_tlb_side_effect_pending
+                                                 | csr_pgd_dependency_pending);
+assign csr_tlb_stall = stall_asid | stall_tlbehi | stall_tlbidx;
+assign csr_stall     = csr_read_after_write_stall || csr_tlb_stall || stall_csr_va;
 
-assign re_asid    = inst_valid && (inst_tlbsrch | inst_tlbrd | inst_tlbwr | inst_tlbfill | res_from_mem | mem_we | cacop_pa);
-assign re_tlbehi  = inst_valid && (inst_tlbsrch | inst_tlbfill | inst_tlbwr);
-assign re_tlbelo0 = inst_valid && (inst_tlbfill | inst_tlbwr);
-assign re_tlbelo1 = inst_valid && (inst_tlbfill | inst_tlbwr);
-assign re_tlbidx  = inst_valid && (inst_tlbfill | inst_tlbwr | inst_tlbrd);
-assign re_estate  = inst_valid && (inst_tlbfill | inst_tlbwr);
+// 当前ID指令需要读取/依赖哪些TLB相关CSR；重复的小表达式交给综合器复用，优先保持直观。
+assign re_asid    = inst_valid && (inst_tlbsrch | res_from_mem | mem_we | cacop_pa);
+assign re_tlbehi  = inst_valid && inst_tlbsrch;
+assign re_tlbidx  = inst_valid && inst_tlbrd;
 assign re_csr_va  = inst_valid && (res_from_mem | mem_we | cacop_pa);
 
-assign stall_asid    = (we_asid || any_csr_we_asid || es_has_tlb_op || ms_has_tlb_op) && re_asid;
-assign stall_tlbehi  = (we_tlbehi  || any_csr_we_tlbehi  || es_has_tlb_op || ms_has_tlb_op) && re_tlbehi;
-assign stall_tlbelo0 = (we_tlbelo0 || any_csr_we_tlbelo0 || es_has_tlb_op || ms_has_tlb_op) && re_tlbelo0;
-assign stall_tlbelo1 = (we_tlbelo1 || any_csr_we_tlbelo1 || es_has_tlb_op || ms_has_tlb_op) && re_tlbelo1;
-assign stall_tlbidx  = (we_tlbidx  || any_csr_we_tlbidx  || es_has_tlb_op || ms_has_tlb_op) && re_tlbidx;
-assign stall_estate  = any_csr_we_estate && re_estate;
+assign stall_asid    = (wb_we_asid || any_csr_we_asid || es_has_tlb_op || ms_has_tlb_op) && re_asid;
+assign stall_tlbehi  = (wb_we_tlbehi  || any_csr_we_tlbehi  || es_has_tlb_op || ms_has_tlb_op) && re_tlbehi;
+assign stall_tlbidx  = (wb_we_tlbidx  || any_csr_we_tlbidx  || es_has_tlb_op || ms_has_tlb_op) && re_tlbidx;
 assign stall_csr_va  = (es_csr_we & ((es_csr_wnum == 16'h00 )
                                    | (es_csr_wnum == 16'h180)
                                    | (es_csr_wnum == 16'h181))
@@ -513,247 +483,188 @@ assign stall_csr_va  = (es_csr_we & ((es_csr_wnum == 16'h00 )
                                    | (ws_csr_wnum == 16'h180)
                                    | (ws_csr_wnum == 16'h181))) && re_csr_va;
 
-assign ds_csr_asid    = csr_asid;
-assign ds_csr_tlbehi  = csr_tlbehi;
-assign ds_csr_tlbelo0 = csr_tlbelo0;
-assign ds_csr_tlbelo1 = csr_tlbelo1;
-assign ds_csr_tlbidx  = csr_tlbidx;
-assign ds_csr_estate  = csr_estate;
-    // TLBSRCH/INVTLB共用TLB search port 1：
-    //   TLBSRCH查CSR.TLBEHI/ASID指定的页，结果写回CSR.TLBIDX。
-    //   INVTLB需要把rj/rk给出的ASID/VPPN随指令带到WB，提交时按op选择失效范围。
-assign s1_asid = inst_tlbsrch ? ds_csr_asid[ 9:0]
+// TLBSRCH/INVTLB共用TLB search port 1：
+//   TLBSRCH查CSR.TLBEHI/ASID指定的页，结果写回CSR.TLBIDX。
+//   INVTLB需要把rj/rk给出的ASID/VPPN随指令带到WB，提交时按op选择失效范围。
+assign s1_asid = inst_tlbsrch ? csr_asid[ 9:0]
                : inst_invtlb  ? rj_value[ 9:0]
                               : 10'b0;
-assign s1_vppn = inst_tlbsrch ? ds_csr_tlbehi[31:13]
+assign s1_vppn = inst_tlbsrch ? csr_tlbehi[31:13]
                : inst_invtlb  ? rkd_value[31:13]
                               : 19'b0;
 assign s1_va_bit12 = inst_invtlb ? rkd_value[12] : 1'b0;
 
 assign ds_s1_found = inst_tlbsrch & s1_found;
-// INVTLB会修改TLB，属于架构副作用；必须等到WB精确提交后才真正执行。
-// ID这里保持invtlb_valid为0，避免ID停顿或被冲刷时重复/错误地失效TLB项。
-assign invtlb_valid = 1'b0;
 assign error_inv_op = (inv_op[4] || inv_op[3] || inv_op[0] & inv_op[1] & inv_op[2]) && (inst_invtlb & ds_valid);
-assign invtlb_op    = inv_op;
+// INVTLB会修改TLB，属于架构副作用；ID只把op/asid/vppn沿流水线带到WB，提交时才真正失效TLB项。
 assign ds_invtlb      = inst_invtlb;
 assign ds_invtlb_op   = inv_op;
 assign ds_invtlb_asid = rj_value[ 9:0];
 assign ds_invtlb_vppn = rkd_value[31:13];
 
-    // tlbwr & tlbfill
-assign tlbwr_index = csr_tlbidx[`TLB_IDX_W -1:0];
-// TLBFILL random index is allocated at WB commit.  ID only carries the fact
-// that this is a TLBFILL; allocating here would consume an index for flushed
-// or stalled instructions and can desynchronize difftest/NEMU.
-assign tlbfill_index = {`TLB_IDX_W{1'b0}};
-assign ds_w_index = ({`TLB_IDX_W{inst_tlbfill}} & tlbfill_index)
-                  | ({`TLB_IDX_W{inst_tlbwr  }} & tlbwr_index  );
-tlb_write_ctrl u_tlb_write_ctrl(
-    .inst_tlbfill   (inst_tlbfill     ),
-    .inst_tlbwr     (inst_tlbwr       ),
-    .csr_tlbidx_ne  (csr_tlbidx[31]   ),
-    .csr_estat_ecode(csr_estate[21:16]),
-    .write_e        (ds_w_e           )
-);
-assign ds_w_vppn = csr_tlbehi[31:13];
-assign ds_w_ps   = csr_tlbidx[29:24];
-assign ds_w_asid = csr_asid[9:0];
-assign ds_w_g    = csr_tlbelo0[6] & csr_tlbelo1[6];
-assign ds_w_ppn0 = csr_tlbelo0[27:8];
-assign ds_w_plv0 = csr_tlbelo0[ 3:2];
-assign ds_w_mat0 = csr_tlbelo0[ 5:4];
-assign ds_w_d0   = csr_tlbelo0[1];
-assign ds_w_v0   = csr_tlbelo0[0];
-assign ds_w_ppn1 = csr_tlbelo1[27:8];
-assign ds_w_plv1 = csr_tlbelo1[ 3:2];
-assign ds_w_mat1 = csr_tlbelo1[ 5:4];
-assign ds_w_d1   = csr_tlbelo1[1];
-assign ds_w_v1   = csr_tlbelo1[0];
-    //tlbrd
+// TLBWR/TLBFILL：ID只携带指令类型；真正写TLB的index/E/表项内容在WB提交时由tlb_commit从CSR生成。
+// TLBFILL的随机写入索引在WB提交时才分配；ID只携带“这是TLBFILL”的事实。
+// 如果ID提前分配，被阻塞/冲刷的TLBFILL也会消耗随机索引，导致difftest/NEMU不同步。
+// TLBRD：按CSR.TLBIDX指定的index读TLB表项，准备回写到TLB相关CSR。
 assign ds_r_index = csr_tlbidx[`TLB_IDX_W -1:0];
 assign r_index   = ds_r_index;
-wire r_e_eff   = r_e;
-assign ds_r_e    = r_e_eff;
-assign ds_r_vppn = r_e_eff ? r_vppn : 19'b0;
-assign ds_r_ps   = r_e_eff ? r_ps   :  6'b0;
-assign ds_r_asid = r_e_eff ? r_asid : 10'b0;
-assign ds_r_g    = r_e_eff ? r_g    :  1'b0;
-assign ds_r_ppn0 = r_e_eff ? r_ppn0 : 20'b0;
-assign ds_r_plv0 = r_e_eff ? r_plv0 :  2'b0;
-assign ds_r_mat0 = r_e_eff ? r_mat0 :  2'b0;
-assign ds_r_d0   = r_e_eff ? r_d0   :  1'b0;
-assign ds_r_v0   = r_e_eff ? r_v0   :  1'b0;
-assign ds_r_ppn1 = r_e_eff ? r_ppn1 : 20'b0;
-assign ds_r_plv1 = r_e_eff ? r_plv1 :  2'b0;
-assign ds_r_mat1 = r_e_eff ? r_mat1 :  2'b0;
-assign ds_r_d1   = r_e_eff ? r_d1   :  1'b0;
-assign ds_r_v1   = r_e_eff ? r_v1   :  1'b0;
+// TLBRD读口返回的TLB表项E位；E=0时按不存在项回写空值。
+assign ds_r_e    = tlbrd_entry_valid;
+assign ds_r_vppn = tlbrd_entry_valid ? r_vppn : 19'b0;
+assign ds_r_ps   = tlbrd_entry_valid ? r_ps   :  6'b0;
+assign ds_r_asid = tlbrd_entry_valid ? r_asid : 10'b0;
+assign ds_r_g    = tlbrd_entry_valid ? r_g    :  1'b0;
+assign ds_r_ppn0 = tlbrd_entry_valid ? r_ppn0 : 20'b0;
+assign ds_r_plv0 = tlbrd_entry_valid ? r_plv0 :  2'b0;
+assign ds_r_mat0 = tlbrd_entry_valid ? r_mat0 :  2'b0;
+assign ds_r_d0   = tlbrd_entry_valid ? r_d0   :  1'b0;
+assign ds_r_v0   = tlbrd_entry_valid ? r_v0   :  1'b0;
+assign ds_r_ppn1 = tlbrd_entry_valid ? r_ppn1 : 20'b0;
+assign ds_r_plv1 = tlbrd_entry_valid ? r_plv1 :  2'b0;
+assign ds_r_mat1 = tlbrd_entry_valid ? r_mat1 :  2'b0;
+assign ds_r_d1   = tlbrd_entry_valid ? r_d1   :  1'b0;
+assign ds_r_v1   = tlbrd_entry_valid ? r_v1   :  1'b0;
 
-    // tlb wb
+// TLB相关CSR回写选择：
+//   TLBSRCH只更新TLBIDX；TLBRD会把整项内容回写到TLBIDX/TLBEHI/TLBELO0/1/ASID。
 assign ds_we_tlbidx  = inst_tlbsrch | inst_tlbrd;
 assign ds_we_tlbehi  = inst_tlbrd;
 assign ds_we_tlbelo0 = inst_tlbrd;
 assign ds_we_tlbelo1 = inst_tlbrd;
 assign ds_we_asid    = inst_tlbrd;
-assign ds_tlb_we     = inst_tlbwr |inst_tlbfill;
-
 assign ds_index = ({`TLB_IDX_W{ds_s1_found}} & s1_index)
-                | ({`TLB_IDX_W{ds_tlb_we  }} & ds_w_index)
                 | ({`TLB_IDX_W{inst_tlbrd }} & ds_r_index);
 assign ds_ne    = (inst_tlbsrch & ~s1_found)
-                | (inst_tlbrd   & ~r_e_eff);
-assign ds_e     = ds_tlb_we & ds_w_e;
-assign ds_vppn  = ({19{inst_tlbrd}} & ds_r_vppn)
-                | ({19{ds_tlb_we }} & ds_w_vppn);
+                | (inst_tlbrd   & ~tlbrd_entry_valid);
+assign ds_vppn  = {19{inst_tlbrd}} & ds_r_vppn;
 assign ds_ps    = ({6{inst_tlbsrch}} & 6'h00)
-                | ({6{inst_tlbrd  }} & ds_r_ps)
-                | ({6{ds_tlb_we   }} & ds_w_ps);
-assign ds_asid  = ({10{inst_tlbrd}} & ds_r_asid)
-                | ({10{ds_tlb_we }} & ds_w_asid);
-assign ds_g     = (inst_tlbrd & ds_r_g)
-                | (ds_tlb_we  & ds_w_g);
-assign ds_ppn0  = ({20{inst_tlbrd}} & ds_r_ppn0)
-                | ({20{ds_tlb_we }} & ds_w_ppn0);
-assign ds_plv0  = ({2{inst_tlbrd}} & ds_r_plv0)
-                | ({2{ds_tlb_we }} & ds_w_plv0);
-assign ds_mat0  = ({2{inst_tlbrd}} & ds_r_mat0)
-                | ({2{ds_tlb_we }} & ds_w_mat0);
-assign ds_d0    = (inst_tlbrd & ds_r_d0)
-                | (ds_tlb_we  & ds_w_d0);
-assign ds_v0    = (inst_tlbrd & ds_r_v0)
-                | (ds_tlb_we  & ds_w_v0);
-assign ds_ppn1  = ({20{inst_tlbrd}} & ds_r_ppn1)
-                | ({20{ds_tlb_we }} & ds_w_ppn1);
-assign ds_plv1  = ({2{inst_tlbrd}} & ds_r_plv1)
-                | ({2{ds_tlb_we }} & ds_w_plv1);
-assign ds_mat1  = ({2{inst_tlbrd}} & ds_r_mat1)
-                | ({2{ds_tlb_we }} & ds_w_mat1);
-assign ds_d1    = (inst_tlbrd & ds_r_d1)
-                | (ds_tlb_we  & ds_w_d1);
-assign ds_v1    = (inst_tlbrd & ds_r_v1)
-                | (ds_tlb_we  & ds_w_v1);
+                | ({6{inst_tlbrd  }} & ds_r_ps);
+assign ds_asid  = {10{inst_tlbrd}} & ds_r_asid;
+assign ds_g     = inst_tlbrd & ds_r_g;
+assign ds_ppn0  = {20{inst_tlbrd}} & ds_r_ppn0;
+assign ds_plv0  = {2{inst_tlbrd}} & ds_r_plv0;
+assign ds_mat0  = {2{inst_tlbrd}} & ds_r_mat0;
+assign ds_d0    = inst_tlbrd & ds_r_d0;
+assign ds_v0    = inst_tlbrd & ds_r_v0;
+assign ds_ppn1  = {20{inst_tlbrd}} & ds_r_ppn1;
+assign ds_plv1  = {2{inst_tlbrd}} & ds_r_plv1;
+assign ds_mat1  = {2{inst_tlbrd}} & ds_r_mat1;
+assign ds_d1    = inst_tlbrd & ds_r_d1;
+assign ds_v1    = inst_tlbrd & ds_r_v1;
 
-// INE异常判断，在取指地址无错基础�??
-assign error_inst = ~error_addr && (~(inst_add_w | inst_sub_w | inst_slt | inst_sltu | inst_slti | inst_sltui
-                     | inst_nor | inst_and | inst_andi | inst_or | inst_ori | inst_xor | inst_xori
-                     | inst_sll_w | inst_slli_w | inst_srl_w | inst_srli_w | inst_sra_w | inst_srai_w | inst_addi_w | inst_lu12i_w | inst_pcaddu12i
-                     | inst_mul_w | inst_mulh_w | inst_mulh_wu | inst_div_w | inst_mod_w | inst_div_wu | inst_mod_wu 
-                     | inst_jirl | inst_b | inst_bl | inst_beq | inst_bne | inst_blt | inst_bge | inst_bltu | inst_bgeu 
-                     | inst_ld_w | inst_st_w | inst_ld_b | inst_ld_h | inst_ld_bu | inst_ld_hu | inst_st_b | inst_st_h 
-                     | inst_csrrd | inst_csrwr | inst_csrxchg | inst_ertn | inst_syscall | inst_break | inst_rdcntvl_w | inst_rdcntvh_w | inst_rdcntid
-                     | inst_tlbsrch | inst_tlbrd | inst_tlbwr | inst_tlbfill | inst_invtlb | inst_cacop
-                     | inst_ll_w | inst_sc_w | inst_dbar | inst_ibar | inst_idle | inst_preld
-                     | inst_cpucfg
-                     | inst_ldl_w | inst_ldr_w | inst_stl_w | inst_str_w) | error_inv_op);
+// 译码分类：这些wire只做组合归类，便于INE、源寄存器使用、访存/写回控制复用。
+wire decoded_alu_reg_inst = inst_add_w | inst_sub_w | inst_slt | inst_sltu
+                          | inst_nor | inst_and | inst_or | inst_xor
+                          | inst_sll_w | inst_srl_w | inst_sra_w
+                          | inst_mul_w | inst_mulh_w | inst_mulh_wu
+                          | inst_div_w | inst_mod_w | inst_div_wu | inst_mod_wu;
+wire decoded_alu_imm_rj_inst = inst_slti | inst_sltui | inst_andi | inst_ori | inst_xori
+                             | inst_slli_w | inst_srli_w | inst_srai_w | inst_addi_w
+                             | inst_cpucfg;
+wire decoded_alu_no_rj_inst = inst_lu12i_w | inst_pcaddu12i;
+wire decoded_alu_inst = decoded_alu_reg_inst | decoded_alu_imm_rj_inst | decoded_alu_no_rj_inst;
+wire decoded_branch_cmp_inst = inst_beq | inst_bne | inst_blt | inst_bge | inst_bltu | inst_bgeu;
+wire decoded_branch_inst = inst_jirl | inst_b | inst_bl | decoded_branch_cmp_inst;
+wire decoded_load_inst = inst_ld_w | inst_ld_b | inst_ld_h | inst_ld_bu | inst_ld_hu
+                       | inst_ll_w | inst_ldl_w | inst_ldr_w;
+wire decoded_store_inst = decoded_store_no_result_inst| inst_sc_w ;
+wire decoded_store_no_result_inst = inst_st_w | inst_st_b | inst_st_h | inst_stl_w | inst_str_w;
+wire decoded_left_right_load_inst = inst_ldl_w | inst_ldr_w;
+wire decoded_mem_inst = decoded_load_inst | decoded_store_inst;
+wire decoded_csr_inst = inst_csrrd | inst_csrwr | inst_csrxchg;
+wire decoded_csr_write_inst = inst_csrwr | inst_csrxchg;
+wire decoded_counter_inst = inst_rdcntvl_w | inst_rdcntvh_w | inst_rdcntid;
+wire decoded_tlb_inst = inst_tlbsrch | inst_tlbrd | inst_tlbwr | inst_tlbfill | inst_invtlb;
+wire decoded_tlb_no_invtlb_inst = inst_tlbsrch | inst_tlbrd | inst_tlbwr | inst_tlbfill;
+wire decoded_exception_inst = inst_ertn | inst_syscall | inst_break;
+wire decoded_cache_inst = inst_cacop;
+wire decoded_barrier_inst = inst_dbar | inst_ibar;
+wire decoded_misc_inst = decoded_barrier_inst | inst_idle | inst_preld;
+wire decoded_privileged_inst = decoded_csr_inst | inst_ertn | inst_idle
+                             | decoded_tlb_inst | inst_rdcntid;
+wire decoded_rd_source_inst = decoded_branch_cmp_inst | decoded_store_inst
+                            | decoded_csr_write_inst | decoded_left_right_load_inst;
+wire decoded_sys_inst = decoded_csr_inst | decoded_exception_inst
+                      | decoded_counter_inst | decoded_tlb_inst
+                      | decoded_cache_inst | decoded_misc_inst;
+wire decoded_valid_inst = decoded_alu_inst | decoded_branch_inst | decoded_mem_inst | decoded_sys_inst;
 
-//数据冲突判断�??
-wire no_rj;
-wire no_rk;
-wire no_rd;
-wire rj_equal;
-wire rk_equal;
-wire rd_equal;
+// INE只在取指地址无异常时判断；如果取指已经ADEF/TLB异常，应优先上报取指异常。
+// INVTLB主opcode合法但op字段非法时，也按INE上报。
+assign error_inst = ~ds_fetch_addr_ex && (~decoded_valid_inst | error_inv_op);
 
-//前�?�条件与结果�??
-wire rj_need_es;
-wire rj_need_ms;
-wire rj_need_ws;
-wire rk_need_es;
-wire rk_need_ms;
-wire rk_need_ws;
-wire rd_need_es;
-wire rd_need_ms;
-wire rd_need_ws;
-wire es_equal;
-wire ms_equal;
+// 数据相关判断。
+// 旧版曾把load/store/CACOP的数据地址翻译和异常放在ID级检测，不是IF取指地址。
+// 这样会形成组合环：先要前递出rj_value算数据虚地址，又用该异常结果反过来影响源寄存器前递判断。
+//   rj_value -> 数据虚地址 -> 地址翻译/异常 -> error_inst/源寄存器使用判断
+//   -> src_reads_rj -> rj_match_pipeline_dest -> rj_forward_from_es -> rj_value
+// 当error_inst=1时，本条指令只会触发INE异常，不会写回；是否前递源寄存器不影响架构结果。
+// src_reads_*由“会读取对应字段的合法作用类别”OR出来。
+// 不能反过来只用src_reads_*组成decoded_valid_inst：syscall/ertn/idle等合法指令不读源寄存器。
+wire source_read_suppressed = has_int | ds_fetch_adef | ds_fetch_trans_ex;
+wire src_reads_rj = ~source_read_suppressed
+                  && (decoded_alu_reg_inst | decoded_alu_imm_rj_inst
+                    | decoded_mem_inst | decoded_cache_inst
+                    | decoded_branch_cmp_inst | inst_jirl
+                    | inst_csrxchg | inst_invtlb);
+wire src_reads_rk = ~source_read_suppressed
+                  && (decoded_alu_reg_inst | inst_invtlb);
+wire src_reads_rd = ~source_read_suppressed && decoded_rd_source_inst;
 
-wire [31:0] rk_raw_value;
-wire [31:0] rd_raw_value;
+wire rj_match_pipeline_dest = (rj != 5'd0) & src_reads_rj
+                            & ((rj == es_to_ds_dest) | (rj == ms_to_ds_dest) | (rj == ws_to_ds_dest));
+wire rk_match_pipeline_dest = (rk != 5'd0) & src_reads_rk
+                            & ((rk == es_to_ds_dest) | (rk == ms_to_ds_dest) | (rk == ws_to_ds_dest));
+wire rd_match_pipeline_dest = (rd != 5'd0) & src_reads_rd
+                            & ((rd == es_to_ds_dest) | (rd == ms_to_ds_dest) | (rd == ws_to_ds_dest));
 
-wire load_stall;
-wire mem_es_dep_stall;
-wire br_defer;   // kept as a constant compatibility hook; all branches resolve in EX
+// 前递命中条件：优先级是ES > MS > WS。
+wire rj_forward_from_es = rj_match_pipeline_dest & (rj == es_to_ds_dest);
+wire rj_forward_from_ms = rj_match_pipeline_dest & (rj == ms_to_ds_dest);
+wire rj_forward_from_ws = rj_match_pipeline_dest & (rj == ws_to_ds_dest);
+wire rk_forward_from_es = rk_match_pipeline_dest & (rk == es_to_ds_dest);
+wire rk_forward_from_ms = rk_match_pipeline_dest & (rk == ms_to_ds_dest);
+wire rk_forward_from_ws = rk_match_pipeline_dest & (rk == ws_to_ds_dest);
+wire rd_forward_from_es = rd_match_pipeline_dest & (rd == es_to_ds_dest);
+wire rd_forward_from_ms = rd_match_pipeline_dest & (rd == ms_to_ds_dest);
+wire rd_forward_from_ws = rd_match_pipeline_dest & (rd == ws_to_ds_dest);
+wire id_depends_on_es = rj_forward_from_es | rk_forward_from_es | rd_forward_from_es;
+wire id_depends_on_ms = rj_forward_from_ms | rk_forward_from_ms | rd_forward_from_ms;
 
-//bubble
-// hazard: error_inst was removed from no_rj to break combinational loop:
-//   rj_value -> ds_mem_vaddr -> vaddr_trans -> tlb_adem_error -> error_addr
-//   -> error_inst = ~error_addr & (...) -> no_rj -> rj_equal -> rj_need_es -> rj_value
-// Correctness: when error_inst=1 the instruction triggers INE exception and
-// never writes back, so forwarding rj (or not) has no effect on the result.
-assign no_rj = inst_b | inst_bl | inst_lu12i_w | inst_pcaddu12i
-             | inst_csrrd | inst_csrwr | inst_rdcntid | inst_rdcntvl_w | inst_rdcntvh_w
-             | inst_syscall | inst_break | has_int | error_faddr | vaddr_ex
-             | inst_tlbsrch | inst_tlbrd | inst_tlbwr | inst_tlbfill
-             | inst_dbar | inst_ibar | inst_idle | inst_preld;
-assign no_rk = inst_slli_w | inst_srli_w | inst_srai_w | inst_addi_w | inst_ld_w | inst_st_w | inst_jirl | inst_b | inst_bl | inst_beq | inst_bne | inst_blt | inst_bge | inst_bltu | inst_bgeu | inst_lu12i_w
-             | inst_ld_b | inst_ld_h | inst_ld_bu | inst_ld_hu | inst_st_b | inst_st_h
-             | inst_ldl_w | inst_ldr_w | inst_stl_w | inst_str_w
-             | inst_pcaddu12i | inst_slti | inst_sltui | inst_andi | inst_ori | inst_xori
-             | inst_csrrd | inst_csrwr | inst_csrxchg | inst_rdcntid | inst_rdcntvl_w | inst_rdcntvh_w
-             | inst_syscall | inst_break | has_int | error_faddr | vaddr_ex
-             | inst_tlbsrch | inst_tlbrd | inst_tlbwr | inst_tlbfill | inst_cacop
-             | inst_ll_w | inst_sc_w | inst_dbar | inst_ibar | inst_idle | inst_preld
-             | inst_cpucfg;
-assign no_rd = inst_add_w | inst_addi_w | inst_sub_w | inst_ld_w | inst_b | inst_bl | inst_jirl | inst_slt | inst_sltu | inst_slli_w | inst_srli_w | inst_srai_w | inst_lu12i_w | inst_and | inst_or
-             | inst_ld_b | inst_ld_h | inst_ld_bu | inst_ld_hu
-             | inst_nor | inst_xor | inst_pcaddu12i | inst_slti | inst_sltui | inst_andi | inst_ori | inst_xori | inst_sll_w | inst_srl_w | inst_sra_w
-             | inst_mul_w | inst_mulh_w | inst_mulh_wu | inst_div_w | inst_mod_w | inst_div_wu | inst_mod_wu
-             | inst_csrrd | inst_rdcntid | inst_rdcntvl_w | inst_rdcntvh_w
-             | inst_syscall | inst_break | has_int | error_faddr | vaddr_ex
-             | inst_tlbsrch | inst_tlbrd | inst_tlbwr | inst_tlbfill | inst_invtlb | inst_cacop
-             | inst_ll_w | inst_dbar | inst_ibar | inst_idle | inst_preld
-             | inst_cpucfg;
-assign rj_equal=(rj!=5'd0) & (~no_rj) & ((rj==es_to_ds_dest) | (rj==ms_to_ds_dest) | (rj==ws_to_ds_dest));
-assign rk_equal=(rk!=5'd0) & (~no_rk) & ((rk==es_to_ds_dest) | (rk==ms_to_ds_dest) | (rk==ws_to_ds_dest)); 
-assign rd_equal=(rd!=5'd0) & (~no_rd) & ((rd==es_to_ds_dest) | (rd==ms_to_ds_dest) | (rd==ws_to_ds_dest));
-
-//前�??
-assign rj_need_es = rj_equal & (rj==es_to_ds_dest);
-assign rj_need_ms = rj_equal & (rj==ms_to_ds_dest);
-assign rj_need_ws = rj_equal & (rj==ws_to_ds_dest);
-assign rk_need_es = rk_equal & (rk==es_to_ds_dest);
-assign rk_need_ms = rk_equal & (rk==ms_to_ds_dest);
-assign rk_need_ws = rk_equal & (rk==ws_to_ds_dest);
-assign rd_need_es = rd_equal & (rd==es_to_ds_dest);
-assign rd_need_ms = rd_equal & (rd==ms_to_ds_dest);
-assign rd_need_ws = rd_equal & (rd==ws_to_ds_dest);
-assign es_equal = rj_need_es | rk_need_es | rd_need_es;
-assign ms_equal = rj_need_ms | rk_need_ms | rd_need_ms;
-
-// rj的�?��?�择：ES > MS > WS > 寄存器文�??
-assign rj_value = rj_need_es ? es_to_ds_value :
-                  rj_need_ms ? ms_to_ds_value :
-                  rj_need_ws ? ws_to_ds_value :
-                  rf_rdata1;
-
-// rk rd的�?��?�择
-assign rk_raw_value = rk_need_es ? es_to_ds_value :
-                           rk_need_ms ? ms_to_ds_value :
-                           rk_need_ws ? ws_to_ds_value :
+// rj的值选择：ES > MS > WS > 寄存器堆。
+	assign rj_value = rj_forward_from_es ? es_to_ds_value :
+	                  rj_forward_from_ms ? ms_to_ds_value :
+	                  rj_forward_from_ws ? ws_to_ds_value :
+	                  rf_rdata1;
+	
+// rk/rd的值选择；两者都来自寄存器堆读口2，只是按指令格式解释成rk或rd。
+wire [31:0] rk_raw_value = rk_forward_from_es ? es_to_ds_value :
+                           rk_forward_from_ms ? ms_to_ds_value :
+                           rk_forward_from_ws ? ws_to_ds_value :
                            rf_rdata2;
-
-assign rd_raw_value = rd_need_es ? es_to_ds_value :
-                           rd_need_ms ? ms_to_ds_value :
-                           rd_need_ws ? ws_to_ds_value :
+wire [31:0] rd_raw_value = rd_forward_from_es ? es_to_ds_value :
+                           rd_forward_from_ms ? ms_to_ds_value :
+                           rd_forward_from_ws ? ws_to_ds_value :
                            rf_rdata2;
-
+	
 assign rkd_value = src_reg_is_rd ? rd_raw_value : rk_raw_value;
-/*阻塞逻辑�??
-前提：当前非异常
-1. es段发现数据冲突且数据于ms段产�??
-2. ms段发现数据冲突且sram_data_ok未响�??
-*/
-	assign load_stall  = ~(wb_redirect_req | addr_trans_refetch_req | ws_idle_op | idle_lock) && (mem_data & es_equal || ms_equal & ~ms_ld_valid);
-	// Board timing hardening: do not let a memory instruction consume an EX-stage
-	// result through the long EX->ID forwarding mux in the same cycle.  This path is
-	// especially risky for MMIO/DMA setup stores such as ld.w/ori/st.w; wait one
-	// cycle and forward the registered MS result instead.
-	assign mem_es_dep_stall = ~(wb_redirect_req | addr_trans_refetch_req | ws_idle_op | idle_lock)
-	                       && ((res_from_mem | mem_we | inst_cacop) && rj_need_es
-	                        || (mem_we && src_reg_is_rd && rd_need_es));
-	assign br_defer    = 1'b0;
-	assign ds_ready_go = ~load_stall & ~mem_es_dep_stall & ~tlb_stall & ~csr_stall;
+
+// load-use阻塞：这是正确性要求，不是单纯时序优化。
+//   1. EX级是load，ID源寄存器命中EX目的寄存器时，load数据还没从MEM/cache回来，不能前递。
+//   2. ID命中MEM级目的寄存器，但MEM级load数据还没有效，也必须继续等。
+// 已经发生异常/重取/IDLE锁定时，当前ID指令会被冲掉或停住，不再额外制造普通数据冒险stall。
+wire load_use_data_wait = ~(wb_redirect_req | addr_trans_refetch_req | ws_idle_op | idle_lock)
+                        && (mem_data & id_depends_on_es || id_depends_on_ms & ~ms_ld_valid);
+
+// 访存/Cache操作的EX前递时序保护：这是板级时序加固。
+// load/store/CACOP会用rj作为地址基址；若rj来自EX同拍前递，会形成
+//   EX结果 -> ID前递mux -> rj_value -> 地址相关控制
+// 的长组合路径。这里主动等一拍，让结果先进入MS级寄存后再前递。
+// store类还可能用rd字段作为写入数据；如果store data来自EX，也同样等一拍。
+wire mem_addr_or_store_data_wait_ex_forward = ~(wb_redirect_req | addr_trans_refetch_req | ws_idle_op | idle_lock)
+                                           && (((res_from_mem | mem_we | decoded_cache_inst) && rj_forward_from_es)
+                                            || (mem_we && src_reg_is_rd && rd_forward_from_es));
+assign ds_ready_go = ~load_use_data_wait & ~mem_addr_or_store_data_wait_ex_forward & ~tlb_stall & ~csr_stall;
 // Branch redirects are generated in EX, not directly from ID.
 assign ds_es_br_op   = {inst_b | inst_bl, inst_beq, inst_bne, inst_blt,
                         inst_bge, inst_bltu, inst_bgeu, inst_jirl};
@@ -782,35 +693,33 @@ assign ds_src2_value = inst_cpucfg    ? cpucfg_result
                      : ds_src2_is_0   ? 32'b0 
                                       : rkd_value;
 
-assign esubcode_is_1 = 1'b0; // ADEM esubcode now detected in EX stage
-
-// IPE: privileged instructions executed at PLV != 0
-// CACOP with code[4:3]==2'b10 (Hit Invalidate) is legal at PLV=3
+// IPE：特权指令只能在PLV0执行。CACOP中code[4:3]==2'b10的Hit Invalidate允许PLV3执行，
+// 其余CACOP按特权操作处理。|crmd_plv 等价于 crmd_plv != 2'b00。
 wire inst_cacop_priv = inst_cacop && (ds_inst[4:3] != 2'b10);
-assign inst_priv_err = (inst_csrrd | inst_csrwr | inst_csrxchg | inst_ertn
-                      | inst_idle | inst_tlbsrch | inst_tlbrd | inst_tlbwr
-                      | inst_tlbfill | inst_invtlb | inst_rdcntid | inst_cacop_priv)
-                     && (crmd_plv != 2'b00);
+assign inst_priv_err = (decoded_privileged_inst | inst_cacop_priv) && |crmd_plv;
 
-assign ds_ex = (inst_syscall | inst_break | error_inst | inst_priv_err | has_int | error_faddr | vaddr_ex)
-            && ~(wb_redirect_req | addr_trans_refetch_req | ws_idle_op | idle_lock | es_br_flush)
+// ds_fetch_addr_ex已经合并了取指ADEF和取指TLB/页权限异常，不需要再单独或ds_fetch_trans_ex。
+assign ds_ex = (inst_syscall | inst_break | error_inst | inst_priv_err | has_int | ds_fetch_addr_ex)
+            && ~ds_flush_req
             && ds_valid;
 assign ds_ertn_flush = inst_ertn && !inst_priv_err;
 assign ds_is_ex = ds_ex | ds_ertn_flush;
-assign pre_no_ex = ~ds_is_ex & ~ms_is_ex & ~es_is_ex & ~(wb_redirect_req | addr_trans_refetch_req | ws_idle_op | idle_lock);
+assign ds_no_flush_or_ex = ~ds_is_ex & ~ms_is_ex & ~es_is_ex
+                         & ~ds_flush_req;
 
+// ecode只是异常编号载荷；是否真的作为异常提交，由ds_ex和后续流水级valid共同决定。
+// has_int对应INT，ecode为0，因此没有单独出现在下面的选择链里。
 assign ds_ecode = inst_syscall  ? 7'h0b //SYS    0x0B
                 : inst_break    ? 7'h0c //BREAK  0x0C
                 : inst_priv_err ? 7'h0e //IPE    0x0E
-                : error_faddr   ? 7'h08 //ADEF   0x08
+                : ds_fetch_adef ? 7'h08 //ADEF   0x08
                 : error_inst    ? 7'h0d //INE    0x0D
-                : vaddr_ex      ? va_ecode
+                : ds_fetch_trans_ex ? ds_fetch_trans_ecode
                                 : 7'h00;//INT    0x00
-assign ds_esubcode = esubcode_is_1 ? 9'b1 : 9'b0;
 
 
-wire ds_is_unaligned = inst_ldl_w | inst_ldr_w | inst_stl_w | inst_str_w;
-wire ds_is_left      = inst_ldl_w | inst_stl_w;
+wire ds_is_unaligned     = inst_ldl_w | inst_ldr_w | inst_stl_w | inst_str_w;
+wire ds_unalign_is_left  = inst_ldl_w | inst_stl_w; // 非对齐扩展访存方向：ldl/stl=left，ldr/str=right
 
 // ID -> EX流水线总线。用struct字段赋值替代旧的手写拼包，避免再靠bit位号维护字段顺序。
 // 字段含义和打包顺序统一放在mycpu_bus_types.svh。
@@ -819,28 +728,21 @@ assign ds_to_es_bus.invtlb_op     = ds_invtlb_op;
 assign ds_to_es_bus.invtlb_asid   = ds_invtlb_asid;
 assign ds_to_es_bus.invtlb_vppn   = ds_invtlb_vppn;
 assign ds_to_es_bus.idle          = inst_idle;
-assign ds_to_es_bus.tlbfill_index = tlbfill_index;
+assign ds_to_es_bus.tlbfill_index = {`TLB_IDX_W{1'b0}};
 assign ds_to_es_bus.is_tlbfill    = inst_tlbfill;
 assign ds_to_es_bus.is_csr_rstat  = is_csr_rstat;
 assign ds_to_es_bus.is_cnt_inst   = is_cnt_inst;
 assign ds_to_es_bus.inst_ibar     = inst_ibar;
 assign ds_to_es_bus.is_unaligned  = ds_is_unaligned;
-assign ds_to_es_bus.is_left       = ds_is_left;
+assign ds_to_es_bus.unalign_is_left = ds_unalign_is_left;
 assign ds_to_es_bus.inst_sc_w     = inst_sc_w;
 assign ds_to_es_bus.inst_ll_w     = inst_ll_w;
 assign ds_to_es_bus.inst_cacop    = inst_cacop;
 assign ds_to_es_bus.cacop_code    = cacop_code;
-assign ds_to_es_bus.mem_type      = ds_mem_type;
-assign ds_to_es_bus.vaddr_ex      = vaddr_ex;
-assign ds_to_es_bus.tlb_miss      = ds_tlb_miss;
-assign ds_to_es_bus.ex_plv        = ds_ex_plv;
-assign ds_to_es_bus.ex_d          = ds_ex_d;
-assign ds_to_es_bus.ex_v          = ds_ex_v;
-assign ds_to_es_bus.mem_c_addr    = ds_mem_c_addr;
+assign ds_to_es_bus.vaddr_ex      = ds_fetch_trans_ex;
 
 assign ds_to_es_bus.we_asid       = ds_we_asid;
-assign ds_to_es_bus.tlb_we        = ds_tlb_we;
-assign ds_to_es_bus.tlb_e         = ds_e;
+assign ds_to_es_bus.is_tlbwr      = inst_tlbwr;
 assign ds_to_es_bus.tlb_vppn      = ds_vppn;
 assign ds_to_es_bus.tlb_asid      = ds_asid;
 assign ds_to_es_bus.tlb_g         = ds_g;
@@ -862,15 +764,18 @@ assign ds_to_es_bus.we_tlbehi     = ds_we_tlbehi;
 assign ds_to_es_bus.we_tlbelo0    = ds_we_tlbelo0;
 assign ds_to_es_bus.we_tlbelo1    = ds_we_tlbelo1;
 
-assign ds_to_es_bus.badv          = ds_badv;
-assign ds_to_es_bus.error_addr    = error_addr;
-assign ds_to_es_bus.esubcode      = ds_esubcode;
+// badv只有在error_addr有效时才会被后级/CSR使用；无异常时不额外清零，避免多一个32位mux。
+assign ds_to_es_bus.badv          = ds_fetch_badv;
+assign ds_to_es_bus.error_addr    = ds_fetch_addr_ex;
+// ID级只产生取指异常、INE、IPE、SYS/BREAK/INT；访存ADEM的esubcode在EX级生成。
+assign ds_to_es_bus.esubcode      = 9'b0;
 assign ds_to_es_bus.ecode         = ds_ecode;
 assign ds_to_es_bus.ex            = ds_ex;
 assign ds_to_es_bus.ertn_flush    = ds_ertn_flush;
-assign ds_to_es_bus.src1_is_andn  = es_src1_is_andn;
+assign ds_to_es_bus.csr_xchg      = ds_csr_xchg;
 assign ds_to_es_bus.csr_value     = ds_csr_value;
-assign ds_to_es_bus.wb_is_src     = wb_is_src;
+// CSR读写类指令写回GPR的是CSR旧值；CSR新值只用于写CSR本身。
+assign ds_to_es_bus.result_from_csr = ds_result_from_csr;
 assign ds_to_es_bus.csr_num       = ds_csr_num;
 assign ds_to_es_bus.csr_we        = ds_csr_we;
 
@@ -882,7 +787,7 @@ assign ds_to_es_bus.alu_op        = alu_op;
 assign ds_to_es_bus.res_from_mem  = res_from_mem;
 assign ds_to_es_bus.src1_is_pc    = ds_src1_is_pc;
 assign ds_to_es_bus.src2_is_imm   = ds_src2_is_imm;
-assign ds_to_es_bus.gr_we         = gr_we;
+assign ds_to_es_bus.gr_we         = ds_rf_we;
 assign ds_to_es_bus.mem_we        = mem_we;
 assign ds_to_es_bus.dest          = dest;
 assign ds_to_es_bus.imm           = ds_imm;
@@ -891,14 +796,16 @@ assign ds_to_es_bus.src2_value    = ds_src2_value;
 assign ds_to_es_bus.pc            = ds_pc;
 
 //阻塞控制信号
+assign ds_flush_req   = wb_redirect_req | addr_trans_refetch_req | ws_idle_op | idle_lock | es_br_flush;
 assign ds_allowin     = !ds_valid || ds_ready_go && es_allowin;
-assign ds_to_es_valid = ds_valid && ds_ready_go && ~es_br_flush && ~addr_trans_refetch_req;
+// 冲刷信号组合门控ID->EX valid；ds_valid寄存器到时钟沿才清零，但本拍不会漏发年轻指令。
+assign ds_to_es_valid = ds_valid && ds_ready_go && ~ds_flush_req;
 always @(posedge clk) begin
 	    if (reset) begin
 	        ds_valid <= 1'b0;
 	        fs_to_ds_bus_r <= '{default: '0};
 	    end
-    else if (wb_redirect_req | addr_trans_refetch_req | ws_idle_op | idle_lock | es_br_flush) begin
+    else if (ds_flush_req) begin
         ds_valid <= 1'b0;
     end
     else if (ds_allowin) begin
@@ -1059,9 +966,9 @@ assign alu_op[11] = inst_lu12i_w;
 
 assign need_ui5   =  inst_slli_w | inst_srli_w | inst_srai_w;
 assign need_si12  =  inst_addi_w | inst_ld_w | inst_st_w
-                     | inst_ld_b | inst_ld_h | inst_ld_bu | inst_ld_hu | inst_st_b | inst_st_h
-                     | inst_ldl_w | inst_ldr_w | inst_stl_w | inst_str_w
-                     | inst_slti | inst_sltui | inst_cacop;
+                  | inst_ld_b | inst_ld_h | inst_ld_bu | inst_ld_hu | inst_st_b | inst_st_h
+                  | inst_ldl_w | inst_ldr_w | inst_stl_w | inst_str_w
+                  | inst_slti | inst_sltui | inst_cacop; // CACOP按手册用rj + SignExtend(si12)生成操作VA
 assign need_si14  =  inst_ll_w | inst_sc_w;
 assign need_ui12  =  inst_andi | inst_ori | inst_xori;
 assign need_si16  =  inst_jirl | inst_beq | inst_bne
@@ -1073,91 +980,49 @@ assign ds_src2_is_4  =  inst_jirl | inst_bl;
 assign ds_src1_is_0    = inst_csrwr | inst_rdcntvl_w | inst_rdcntvh_w | inst_rdcntid | inst_cpucfg;
 assign ds_src2_is_0    = inst_csrrd;
 assign es_src1_is_csr  = inst_csrrd;
-assign es_src1_is_andn = inst_csrxchg; //csr_value & ~rj_value
+assign ds_csr_xchg = inst_csrxchg;
 
-assign ds_imm = ds_src2_is_4 ? 32'h4                      :
-                need_si20 ? {i20[19:0], 12'b0}         :
-                need_si14 ? {{16{ds_inst[23]}}, ds_inst[23:10], 2'b0} :
-                need_ui12 ? {20'b0, i12[11:0]}         :
-  /*need_ui5 || need_si12*/ {{20{i12[11]}}, i12[11:0]} ;
+// 立即数生成：
+//   ui5用于移位立即数，实际字段是inst[14:10]；ALU只看src2[4:0]，这里仍显式零扩展，避免依赖“低5位碰巧正确”。
+//   si12也覆盖sltui：指令名里的u表示无符号比较，不表示立即数零扩展。
+assign ds_imm = ds_src2_is_4 ? 32'h4                              :
+                need_si20     ? {i20[19:0], 12'b0}                 :
+                need_si14     ? {{16{ds_inst[23]}}, ds_inst[23:10], 2'b0} :
+                need_ui12     ? {20'b0, i12[11:0]}                 :
+                need_ui5      ? {27'b0, i12[4:0]}                  :
+              /*need_si12*/     {{20{i12[11]}}, i12[11:0]} ;
 
 assign br_offs = need_si26 ? {{ 4{i26[25]}}, i26[25:0], 2'b0} :
                              {{14{i16[15]}}, i16[15:0], 2'b0} ;
 
 assign jirl_offs = {{14{i16[15]}}, i16[15:0], 2'b0};
 
-assign src_reg_is_rd = inst_beq | inst_bne | inst_st_w | inst_sc_w
-                     | inst_blt | inst_bge | inst_bltu | inst_bgeu | inst_st_b | inst_st_h
-                     | inst_csrwr | inst_csrxchg
-                     | inst_ldl_w | inst_ldr_w | inst_stl_w | inst_str_w;
+assign src_reg_is_rd = decoded_rd_source_inst;
 
 assign ds_src1_is_pc    = inst_jirl | inst_bl | inst_pcaddu12i;
 
-assign ds_src2_is_imm   = inst_slli_w   |
-                       inst_srli_w   |
-                       inst_srai_w   |
-                       inst_addi_w   |
-                       inst_ld_w     |
-                       inst_st_w     |
-                       inst_st_b     |
-                       inst_st_h     |
-                       inst_ld_b     |
-                       inst_ld_h     |
-                       inst_ld_bu    |
-                       inst_ld_hu    |
-                       inst_lu12i_w  |
-                       inst_jirl     |
-                       inst_bl       |
-                       inst_slti     |
-                       inst_sltui    |
-                       inst_andi     |
-                       inst_ori      |
-                       inst_xori     |
-                       inst_pcaddu12i|
-                       inst_ll_w     |
-                       inst_sc_w     |
-                       inst_ldl_w    |
-                       inst_ldr_w    |
-                       inst_stl_w    |
-                       inst_str_w    ;
+// ALU第二操作数来自立即数的指令，直接复用上面的立即数类型分类，避免和ds_imm选择重复维护。
+// 分支比较类虽然有si16偏移，但不走ALU第二操作数；JIRL/BL这里只用PC+4，所以单独由ds_src2_is_4覆盖。
+assign ds_src2_is_imm = need_ui5 | need_si12 | need_si14 | need_ui12 | need_si20 | ds_src2_is_4;
 
-assign res_from_mem  = inst_ld_w | inst_ld_b | inst_ld_h | inst_ld_bu | inst_ld_hu | inst_ll_w
-                     | inst_ldl_w | inst_ldr_w;
+assign res_from_mem  = decoded_load_inst;
 assign cacop_pa      = inst_cacop && (cacop_code[4:3] == 2'b10);
 assign dst_is_r1     = inst_bl;
 assign dst_is_rj     = inst_rdcntid;
-assign gr_we         = ~inst_st_w & ~inst_st_b & ~inst_st_h & ~inst_stl_w & ~inst_str_w
-                     & ~inst_beq & ~inst_bne  & ~inst_b
-                     & ~inst_blt  & ~inst_bge & ~inst_bltu & ~inst_bgeu
-                     & ~inst_syscall & ~inst_break & ~error_inst & ~inst_priv_err & ~has_int & ~error_faddr & ~vaddr_ex
-                     & ~inst_tlbsrch & ~inst_tlbrd & ~inst_tlbwr & ~inst_tlbfill & ~inst_invtlb &~inst_cacop
-                     & ~inst_dbar & ~inst_ibar & ~inst_idle & ~inst_preld;
-assign mem_we        = inst_st_w | inst_st_b | inst_st_h | inst_sc_w
-                     | inst_stl_w | inst_str_w;
+assign ds_rf_we      = ~decoded_store_no_result_inst
+                     & ~(inst_b | decoded_branch_cmp_inst)
+                     & ~(inst_syscall | inst_break | error_inst | inst_priv_err | has_int | ds_fetch_addr_ex)
+                     & ~(decoded_tlb_inst | inst_cacop | decoded_barrier_inst | inst_idle | inst_preld);
+assign mem_we        = decoded_store_inst;
 assign dest          = dst_is_r1 ? 5'd1
-                     : gr_we     ? (dst_is_rj ? rj
+                     : ds_rf_we  ? (dst_is_rj ? rj
                                               : rd)
                                  : 5'b0;
-assign ds_csr_we    = (inst_csrwr | inst_csrxchg) && pre_no_ex; //**************************************TLBWR
-assign wb_is_src    = inst_csrrd | inst_csrwr | inst_csrxchg;
+assign ds_csr_we    = decoded_csr_write_inst && ds_no_flush_or_ex;
+assign ds_result_from_csr = decoded_csr_inst;
 assign ds_mem_is_b = inst_ld_b | inst_ld_bu | inst_st_b;
 assign ds_mem_is_h = inst_ld_h | inst_ld_hu | inst_st_h;
 assign ds_mem_is_u = inst_ld_bu | inst_ld_hu;
-wire [31:0] mem_offset;
-assign mem_offset   = need_si14 ? {{16{ds_inst[23]}}, ds_inst[23:10], 2'b0}
-                                : {{20{i12[11]}}, i12[11:0]};
-assign ds_mem_vaddr = rj_value + mem_offset;
-// Ordinary load/store/CACOP address translation is done in EX with the real
-// ALU result.  ID only forwards the virtual address as a legacy bus placeholder;
-// keeping translation out of ID prevents stale TLB exception bits from pairing
-// with a different EX-stage BADV after stalls or CSR/TLB updates.
-assign ds_mem_type   = 1'b1;
-assign ds_mem_c_addr = ds_mem_vaddr;
-assign tlb_adem_error = 1'b0;
-assign ds_ex_plv   = 1'b0;
-assign ds_ex_d     = 1'b0;
-assign ds_ex_v     = 1'b0;
-assign ds_tlb_miss = 1'b0;
 
 assign rf_raddr1 = rj;
 assign rf_raddr2 = src_reg_is_rd ? rd :rk;
