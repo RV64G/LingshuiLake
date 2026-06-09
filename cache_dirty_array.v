@@ -5,7 +5,7 @@
 // 
 // Create Date: 2026/02/01 13:59:23
 // Design Name: 
-// Module Name: regfile_D
+// Module Name: cache_dirty_array
 // Project Name: 
 // Target Devices: 
 // Tool Versions: 
@@ -20,7 +20,8 @@
 //////////////////////////////////////////////////////////////////////////////////
 
 
-module D_regfile(
+// Cache dirty bit array, not the CPU general-purpose register file.
+module cache_dirty_array(
 input  wire         clk,
 input  wire         reset,
 input  wire [ 7:0]  addr,

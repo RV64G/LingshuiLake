@@ -109,7 +109,7 @@ wire [`TLB_IDX_W -1:0] ms_tlbfill_index;
 wire        ms_idle;
 
 // Deferred TLB write data pass-through
-wire        ms_tlb_we;
+wire        ms_is_tlbwr;
 wire        ms_we_tlbidx;
 wire        ms_we_tlbehi;
 wire        ms_we_tlbelo0;
@@ -117,7 +117,6 @@ wire        ms_we_tlbelo1;
 wire        ms_we_asid_f;
 wire        ms_tlb_ne;
 wire [`TLB_IDX_W -1:0] ms_tlb_index;
-wire        ms_tlb_e;
 wire [18:0] ms_tlb_vppn;
 wire [ 5:0] ms_tlb_ps;
 wire [ 9:0] ms_tlb_asid;
@@ -133,7 +132,7 @@ wire [ 1:0] ms_tlb_mat1;
 wire        ms_tlb_d1;
 wire        ms_tlb_v1;
 
-assign ms_has_tlb_op = ms_valid & (ms_tlb_we | ms_invtlb | ms_we_tlbidx | ms_we_tlbehi | ms_we_tlbelo0 | ms_we_tlbelo1 | ms_we_asid_f);
+assign ms_has_tlb_op = ms_valid & (ms_is_tlbwr | ms_is_tlbfill | ms_invtlb | ms_we_tlbidx | ms_we_tlbehi | ms_we_tlbelo0 | ms_we_tlbelo1 | ms_we_asid_f);
 
 // CSR write pass-through
 wire        ms_csr_we_r;
@@ -173,7 +172,7 @@ assign {ms_invtlb      ,
 	        ms_data_addr_pa,  //354:323
         ms_idle         ,  //322
         // Deferred TLB write data (100 bits) [321:222]
-        ms_tlb_we      ,  //321
+        ms_is_tlbwr    ,  //321
         ms_we_tlbidx   ,  //320
         ms_we_tlbehi   ,  //319
         ms_we_tlbelo0  ,  //318
@@ -181,7 +180,6 @@ assign {ms_invtlb      ,
         ms_we_asid_f   ,  //316
         ms_tlb_ne      ,  //315
         ms_tlb_index   ,  //314:311
-        ms_tlb_e       ,  //310
         ms_tlb_vppn    ,  //309:291
         ms_tlb_ps      ,  //290:285
         ms_tlb_asid    ,  //284:275
@@ -253,7 +251,7 @@ assign ms_to_ws_bus = ms_bus_reg_valid ? ms_to_ws_bus_r
                        ms_res_from_mem ,  //281
                        ms_idle         ,  //280
                        // Deferred TLB write data (100 bits) [279:180]
-                       ms_tlb_we      ,  //279
+                       ms_is_tlbwr    ,  //279
                        ms_we_tlbidx   ,  //278
                        ms_we_tlbehi   ,  //277
                        ms_we_tlbelo0  ,  //276
@@ -261,7 +259,6 @@ assign ms_to_ws_bus = ms_bus_reg_valid ? ms_to_ws_bus_r
                        ms_we_asid_f   ,  //274
                        ms_tlb_ne      ,  //273
                        ms_tlb_index   ,  //272:269
-                       ms_tlb_e       ,  //268
                        ms_tlb_vppn    ,  //267:249
                        ms_tlb_ps      ,  //248:243
                        ms_tlb_asid    ,  //242:233

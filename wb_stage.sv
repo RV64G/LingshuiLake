@@ -6,7 +6,7 @@
 // A. Deferred TLB write commit
 //    All TLB write fields arrive through pipeline bus. Commit ONLY when
 //    ws_valid && !ws_ex_f && !ws_ertn_flush_f (precise exception safety).
-//    Outputs: ws_tlb_we, ws_we_tlbidx/ehi/elo0/elo1/asid with full entry.
+//    Outputs: ws_is_tlbwr, ws_we_tlbidx/ehi/elo0/elo1/asid with full entry.
 //
 // B. Precise CSR commit
 //    ws_csr_we, ws_csr_wnum, ws_csr_wdata — only asserted on clean commit.
@@ -80,7 +80,7 @@ module wb_stage(
     // IDLE instruction output
     output wire       ws_idle_op     ,
     // Deferred TLB write outputs (committed at WB stage)
-    output wire         ws_tlb_we    ,
+    output wire         ws_is_tlbwr  ,
     output wire         ws_we_tlbidx ,
     output wire         ws_we_tlbehi ,
     output wire         ws_we_tlbelo0,
@@ -123,7 +123,7 @@ wire [ 4:0] ws_invtlb_op_f;
 wire [ 9:0] ws_invtlb_asid_f;
 wire [18:0] ws_invtlb_vppn_f;
 // Deferred TLB write fields from pipeline
-wire        ws_tlb_we_f;
+wire        ws_is_tlbwr_f;
 wire        ws_we_tlbidx_f;
 wire        ws_we_tlbehi_f;
 wire        ws_we_tlbelo0_f;
@@ -131,7 +131,6 @@ wire        ws_we_tlbelo1_f;
 wire        ws_we_asid_f;
 wire        ws_tlb_ne_f;
 wire [`TLB_IDX_W -1:0] ws_tlb_index_f;
-wire        ws_tlb_e_f;
 wire [18:0] ws_tlb_vppn_f;
 wire [ 5:0] ws_tlb_ps_f;
 wire [ 9:0] ws_tlb_asid_f;
@@ -159,7 +158,7 @@ assign {ws_invtlb_f    ,
         ws_res_from_mem_f,//281
         ws_idle_f       ,  //280
         // Deferred TLB write data (100 bits) [279:180]
-        ws_tlb_we_f    ,  //279
+        ws_is_tlbwr_f  ,  //279
         ws_we_tlbidx_f ,  //278
         ws_we_tlbehi_f ,  //277
         ws_we_tlbelo0_f,  //276
@@ -167,7 +166,6 @@ assign {ws_invtlb_f    ,
         ws_we_asid_f   ,  //274
         ws_tlb_ne_f    ,  //273
         ws_tlb_index_f ,  //272:269
-        ws_tlb_e_f     ,  //268
         ws_tlb_vppn_f  ,  //267:249
         ws_tlb_ps_f    ,  //248:243
         ws_tlb_asid_f  ,  //242:233
@@ -229,7 +227,7 @@ assign ws_idle_op = ws_idle_f && ws_valid && !ws_ex_f && !ws_ertn_flush_f;
 // may have been fetched or translated against the pre-commit state, so discard
 // it and restart at the next instruction after the management op commits.
 assign ws_refetch_flush = ws_valid && !ws_ex_f && !ws_ertn_flush_f
-                       && (ws_tlb_we_f || ws_invtlb_f
+                       && (ws_is_tlbwr_f || ws_is_tlbfill_f || ws_invtlb_f
                         || ws_we_tlbidx_f || ws_we_tlbehi_f
                         || ws_we_tlbelo0_f || ws_we_tlbelo1_f
                         || ws_we_asid_f);
@@ -252,7 +250,7 @@ assign idle_lock = idle_lock_r;
 
 // Deferred TLB write: commit at WB stage, gated by valid & no exception/ERTN
 wire ws_tlb_commit = ws_valid && !ws_ex_f && !ws_ertn_flush_f;
-assign ws_tlb_we     = ws_tlb_we_f    & ws_tlb_commit;
+assign ws_is_tlbwr   = ws_is_tlbwr_f  & ws_tlb_commit;
 assign ws_we_tlbidx  = ws_we_tlbidx_f & ws_tlb_commit;
 assign ws_we_tlbehi  = ws_we_tlbehi_f & ws_tlb_commit;
 assign ws_we_tlbelo0 = ws_we_tlbelo0_f & ws_tlb_commit;

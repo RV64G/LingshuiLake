@@ -893,8 +893,8 @@ TAGV_RAM cache_TAGV1(
     .wea    (crt_tagv1_we   )
 );
 
-//d
-D_regfile cache_D0(
+// cache dirty bit array
+cache_dirty_array cache_D0(
     .clk    (clk            ),
     .reset  (reset          ),
     .addr   (crt_index      ),
@@ -902,7 +902,7 @@ D_regfile cache_D0(
     .dout   (crt_d0_out     ),
     .we     (crt_d0_we      )
 );
-D_regfile cache_D1(
+cache_dirty_array cache_D1(
     .clk    (clk            ),
     .reset  (reset          ),
     .addr   (crt_index      ),

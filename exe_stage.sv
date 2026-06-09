@@ -19,7 +19,7 @@
 //    - CPUCFG: CPU configuration read
 //
 // D. ADEM error detection moved from ID to EX
-//    Breaks combinational path: rj_value → ds_mem_vaddr → TLB → error
+//    Breaks combinational path: rj_value → data virtual address → TLB → error
 //    → no_rj → rj_value. Now uses registered data_sram_addr in EX.
 //
 // E. Timing: MAX_FANOUT attribute on es_is_ex
@@ -132,7 +132,7 @@ wire [31:0] es_rkd_value  ;
 wire [31:0] es_pc         ;
 wire [31:0] es_result     ;
 
-wire wb_is_csr;
+wire es_result_from_csr;
 wire es_res_from_mem;
 wire is_md; //�Ƿ�Ϊ�˳�ָ��
 
@@ -146,9 +146,9 @@ wire es_inst_sc_w;
 wire sc_w_fail;
 
 wire        es_is_unaligned;
-wire        es_is_left;
+wire        es_unalign_is_left;
 
-wire        es_src1_is_andn;
+wire        es_csr_xchg;
 
 wire        es_ex;
 wire        es_ex_f;
@@ -170,8 +170,7 @@ wire        error_laddr;
 wire        adem_error;
 wire        error_addr;
 
- wire        es_tlb_we    ;
- wire        es_e         ;
+wire        es_is_tlbwr;
  wire [18:0] es_vppn      ;
  wire [ 9:0] es_asid      ;
  wire        es_g         ;
@@ -207,22 +206,16 @@ wire        ex_plv;
 wire        ex_d;
 wire        ex_v;
 wire        tlb_miss;
-wire        ex_plv_f;
-wire        ex_d_f;
-wire        ex_v_f;
-wire        tlb_miss_f;
 wire        es_vaddr_ex;
 wire        vaddr_ex_f;
 wire        vaddr_ex;
 wire [31:0] data_sram_addr_v;
 wire [31:0] es_badv_va;
 wire [31:0] data_sram_addr_pa; // TLB physical address (before unaligned masking)
-wire [31:0] data_sram_addr_pa_id; // legacy ID-stage translated address, no longer used for EX data access
 wire [31:0] data_sram_addr_pa_trans;
 wire        data_mem_needs_trans;
 wire        cacop_pa;
 wire        ex_mem_type_f;
-wire        es_mem_type_id;
 wire        ex_plv_lookup;
 wire        ex_d_lookup;
 wire        ex_v_lookup;
@@ -242,7 +235,7 @@ assign addr_trans_refetch_req_f = es_csr_we_r & ((es_csr_wnum == 16'h00 )//crmd
                                   | (es_csr_wnum == 16'h18 )//asid
                                   | (es_csr_wnum == 16'h180)//dmw0
                                   | (es_csr_wnum == 16'h181));
-assign addr_trans_refetch_pc = es_pc + 3'h4;
+assign addr_trans_refetch_pc = es_pc + 32'h4;
 
 
 // exceptions happened in exe_stage
@@ -318,21 +311,14 @@ assign {es_invtlb       ,
         es_is_cnt_inst ,  //411:411
         es_inst_ibar   ,  //410:410
         es_is_unaligned,  //409:409
-        es_is_left     ,  //408:408
+        es_unalign_is_left, //408:408
         es_inst_sc_w   ,  //407:407
         es_inst_ll_w   ,  //406:406
         cacop_valid_f  ,  //405:405
         cacop_code     ,  //404:400
-        es_mem_type_id ,  //399:399
         vaddr_ex_f     ,  //398:398
-        tlb_miss_f     ,  //397:397
-        ex_plv_f       ,  //396:396
-        ex_d_f         ,  //395:395
-        ex_v_f         ,  //394:394
-        data_sram_addr_pa_id,  //393:362
         es_we_asid     ,  //361:361
-        es_tlb_we      ,  //360:360
-        es_e           ,  //359:359
+        es_is_tlbwr    ,  //360:360
         es_vppn        ,  //358:340
         es_asid        ,  //339:330
         es_g           ,  //329:329
@@ -359,9 +345,9 @@ assign {es_invtlb       ,
         es_ecode_f     ,  //219:213
         es_ex_f        ,  //212:212
         es_ertn_flush  ,  //211:211
-        es_src1_is_andn,  //210:210
+        es_csr_xchg    ,  //210:210
         es_csr_data    ,  //209:178
-        wb_is_csr      ,  //177:177
+        es_result_from_csr,  //177:177
         es_csr_wnum    ,  //176:161 ***************
         es_csr_we_r    ,  //160:160
         es_mem_is_b    ,  //159:159
@@ -384,7 +370,7 @@ assign {es_invtlb       ,
 //tlb_inst — TLB write enables and data now deferred to WB stage via pipeline bus
 // These signals are packed into es_to_ms_bus instead of driving output ports
 // Flag for ID stage stall detection: any TLB operation at EXE
-assign es_has_tlb_op = es_valid & (es_tlb_we | es_invtlb | es_we_tlbidx | es_we_tlbehi | es_we_tlbelo0 | es_we_tlbelo1 | es_we_asid);
+assign es_has_tlb_op = es_valid & (es_is_tlbwr | es_is_tlbfill | es_invtlb | es_we_tlbidx | es_we_tlbehi | es_we_tlbelo0 | es_we_tlbelo1 | es_we_asid);
 
     //to tlb — REMOVED: TLB writes deferred to WB stage via pipeline bus
 
@@ -399,8 +385,8 @@ wire [31:0] es_alu1_result;
 wire [31:0] es_alu2_result;
 
 // Unaligned load flags for MEM stage merge
-wire es_is_ldl = es_is_unaligned &  es_is_left & es_res_from_mem;
-wire es_is_ldr = es_is_unaligned & ~es_is_left & es_res_from_mem;
+wire es_is_ldl = es_is_unaligned &  es_unalign_is_left & es_res_from_mem;
+wire es_is_ldr = es_is_unaligned & ~es_unalign_is_left & es_res_from_mem;
 
 assign mem_data = es_valid & es_res_from_mem;
 assign es_store_diff_en = (es_mem_we_f && ~sc_w_fail) ?
@@ -420,16 +406,15 @@ assign es_to_ms_bus = {es_invtlb     ,
 	                       data_sram_addr_pa,//354:323
                        es_idle        ,  //322
                        // Deferred TLB write data (100 bits) [321:222]
-                       es_tlb_we      ,  //321
+	                       es_is_tlbwr    ,  //321
                        es_we_tlbidx   ,  //320
                        es_we_tlbehi   ,  //319
                        es_we_tlbelo0  ,  //318
                        es_we_tlbelo1  ,  //317
                        es_we_asid     ,  //316
                        es_ne          ,  //315
-                       es_index       ,  //314:311
-                       es_e           ,  //310
-                       es_vppn        ,  //309:291
+	                       es_index       ,  //314:311
+	                       es_vppn        ,  //309:291
                        es_ps          ,  //290:285
                        es_asid        ,  //284:275
                        es_g           ,  //274
@@ -504,11 +489,12 @@ always @(posedge clk) begin
     end
 end
 
-assign es_alu_src1 = es_src1_is_andn ? (es_csr_data & ~es_rj_value)
+assign es_alu_src1 = es_csr_xchg ? (es_csr_data & ~es_rj_value)
                    : es_src1_is_pc   ? es_pc[31:0]
                                      : es_rj_value;
 
-assign es_alu_src2 = es_src1_is_andn ? (es_rkd_value & es_rj_value) //ͨ�������޸�rd
+// CSRXCHG写CSR的语义是：(old_csr & ~mask) | (new_value & mask)，这里复用OR类ALU完成合成。
+assign es_alu_src2 = es_csr_xchg ? (es_rkd_value & es_rj_value)
                    : es_src2_is_imm ? es_imm :
                                       es_rkd_value;
 
@@ -539,8 +525,8 @@ wire [3:0] data_sram_b_we;
 wire [3:0] data_sram_byte_we;
 
 // Unaligned store write strobe and data
-wire es_is_stl = es_is_unaligned &  es_is_left & es_mem_we_f;
-wire es_is_str = es_is_unaligned & ~es_is_left & es_mem_we_f;
+wire es_is_stl = es_is_unaligned &  es_unalign_is_left & es_mem_we_f;
+wire es_is_str = es_is_unaligned & ~es_unalign_is_left & es_mem_we_f;
 
 wire [3:0] data_sram_stl_we = (byte_addr == 2'b00) ? 4'b0001
                              : (byte_addr == 2'b01) ? 4'b0011
@@ -578,7 +564,7 @@ assign data_sram_byte_we = es_is_stl   ? data_sram_stl_we
 assign es_csr_wdata    = es_alu1_result;
 
 assign es_result       = es_inst_sc_w ? {31'b0, LLbit}
-                       : wb_is_csr ? es_csr_data 
+                       : es_result_from_csr ? es_csr_data 
                        : is_md     ? es_alu2_result
                                    : es_alu1_result;
 

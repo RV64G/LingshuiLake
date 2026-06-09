@@ -55,6 +55,143 @@ typedef struct packed {
     reg        v;      // 有效位；无效会形成PIF取指页无效异常
 } tlb_search_resp_t;
 
+// 译码出的指令字段：只是从inst切出来，供ID后续冒险、寄存器堆、立即数生成使用。
+typedef struct packed {
+    reg [ 4:0] rd;
+    reg [ 4:0] rj;
+    reg [ 4:0] rk;
+    reg [11:0] i12;
+    reg [19:0] i20;
+    reg [15:0] i16;
+    reg [25:0] i26;
+    reg [15:0] csr_num;
+    reg [ 4:0] cacop_code;
+    reg [ 4:0] invtlb_op;
+} decode_fields_t;
+
+// 单条指令one-hot译码结果。它仍然是很多线，但被约束在“当前指令是哪一种”这个语义包里。
+typedef struct packed {
+    reg add_w;
+    reg sub_w;
+    reg slt;
+    reg sltu;
+    reg slti;
+    reg sltui;
+    reg nor_op;
+    reg and_op;
+    reg andi;
+    reg or_op;
+    reg ori;
+    reg xor_op;
+    reg xori;
+    reg sll_w;
+    reg slli_w;
+    reg srl_w;
+    reg srli_w;
+    reg sra_w;
+    reg srai_w;
+    reg addi_w;
+    reg lu12i_w;
+    reg pcaddu12i;
+    reg mul_w;
+    reg mulh_w;
+    reg mulh_wu;
+    reg div_w;
+    reg mod_w;
+    reg div_wu;
+    reg mod_wu;
+    reg jirl;
+    reg b;
+    reg bl;
+    reg beq;
+    reg bne;
+    reg blt;
+    reg bge;
+    reg bltu;
+    reg bgeu;
+    reg ld_w;
+    reg st_w;
+    reg ld_b;
+    reg ld_h;
+    reg ld_bu;
+    reg ld_hu;
+    reg st_b;
+    reg st_h;
+    reg ldl_w;
+    reg ldr_w;
+    reg stl_w;
+    reg str_w;
+    reg csrrd;
+    reg csrwr;
+    reg csrxchg;
+    reg ertn;
+    reg syscall;
+    reg break_op;
+    reg tlbsrch;
+    reg tlbrd;
+    reg tlbwr;
+    reg tlbfill;
+    reg invtlb;
+    reg rdcntvl_w;
+    reg rdcntvh_w;
+    reg rdcntid;
+    reg ll_w;
+    reg sc_w;
+    reg dbar;
+    reg ibar;
+    reg idle;
+    reg preld;
+    reg cpucfg;
+    reg cacop;
+} decode_inst_t;
+
+// 由译码直接产生的控制信息：这些仍只依赖inst，不依赖流水线状态。
+typedef struct packed {
+    reg        is_cnt_inst;
+    reg        is_csr_rstat;
+    reg [ 6:0] md_alu_op;
+    reg [11:0] alu_op;//TODO：把这玩意打包了
+    reg        need_ui5;
+    reg        need_si12;
+    reg        need_si14;
+    reg        need_ui12;
+    reg        need_si16;
+    reg        need_si20;
+    reg        need_si26;
+    reg        src2_is_4;
+    reg        src1_is_0;
+    reg        src2_is_0;
+    reg        csr_xchg;
+    reg        src1_is_pc;
+    reg        src2_is_imm;
+} decode_ctrl_t;
+
+// ID纯译码分类结果：只依赖指令位，不依赖流水线valid、前递、CSR/TLB当前状态。
+// decode_unit负责生成它，ID只在此基础上叠加冒险、异常和流水线控制。
+typedef struct packed {
+    reg alu_reg;          // rj/rk寄存器型整数/乘除指令
+    reg alu_imm_rj;       // rj + 立即数/特殊读结果类ALU指令
+    reg alu_no_rj;        // 不读rj的ALU类指令，如lu12i.w/pcaddu12i
+    reg alu;              // 所有ALU/乘除类
+    reg branch_cmp;       // 需要比较源寄存器的条件分支
+    reg branch;           // 所有分支/跳转
+    reg load;             // load类，包含ll.w和ldl/ldr
+    reg store_no_result;  // 不写GPR的store类，不包含sc.w
+    reg store;            // store类，包含sc.w
+    reg mem;              // 所有数据访存类
+    reg csr;              // CSRRD/CSRWR/CSRXCHG
+    reg csr_write;        // CSRWR/CSRXCHG
+    reg counter;          // RDCNT*
+    reg tlb;              // TLB管理指令
+    reg exception;        // ERTN/SYSCALL/BREAK
+    reg cache;            // CACOP
+    reg barrier;          // DBAR/IBAR
+    reg misc;             // barrier/IDLE/PRELD
+    reg privileged;       // 只能在PLV0执行的指令集合
+    reg rd_source;        // rd字段作为源操作数使用
+    reg valid_inst;       // 当前编码属于已实现合法指令集合
+} decode_info_t;
+
 // ID -> EX流水线总线。字段顺序保持旧{...}打包顺序。
 typedef struct packed {
     reg        invtlb;       // INVTLB指令有效：提交时按op/asid/vppn使TLB项失效
@@ -67,22 +204,15 @@ typedef struct packed {
     reg        is_csr_rstat;
     reg        is_cnt_inst;
     reg        inst_ibar;
-    reg        is_unaligned;
-    reg        is_left;
+    reg        is_unaligned;        // ldl/ldr/stl/str这类非对齐扩展访存指令
+    reg        unalign_is_left;     // 非对齐扩展访存方向：ldl/stl=1，ldr/str=0
     reg        inst_sc_w;
     reg        inst_ll_w;
     reg        inst_cacop;
     reg [ 4:0] cacop_code;
-    reg        mem_type;
     reg        vaddr_ex;
-    reg        tlb_miss;
-    reg        ex_plv;
-    reg        ex_d;
-    reg        ex_v;
-    reg [31:0] mem_c_addr;
-    reg        we_asid;
-    reg        tlb_we;
-    reg        tlb_e;
+    reg        we_asid;   // TLB相关CSR.ASID写使能
+    reg        is_tlbwr;  // TLBWR指令标记；TLBFILL已有单独is_tlbfill字段，真正写TLB在WB提交
     reg [18:0] tlb_vppn;
     reg [ 9:0] tlb_asid;
     reg        tlb_g;
@@ -99,19 +229,19 @@ typedef struct packed {
     reg [`TLB_IDX_W-1:0] tlb_index;
     reg [ 5:0] tlb_ps;
     reg        tlb_ne;
-    reg        we_tlbidx;
-    reg        we_tlbehi;
-    reg        we_tlbelo0;
-    reg        we_tlbelo1;
+    reg        we_tlbidx;  // TLB相关CSR.TLBIDX写使能
+    reg        we_tlbehi;  // TLB相关CSR.TLBEHI写使能
+    reg        we_tlbelo0; // TLB相关CSR.TLBELO0写使能
+    reg        we_tlbelo1; // TLB相关CSR.TLBELO1写使能
     reg [31:0] badv;
     reg        error_addr;
-    reg [ 8:0] esubcode;
-    reg [ 6:0] ecode;
-    reg        ex;
+    reg [ 8:0] esubcode;  // 异常子编号载荷；只有ex随有效指令提交时才有意义
+    reg [ 6:0] ecode;     // 异常编号载荷；正常指令也会携带默认值，不代表一定异常
+    reg        ex;        // 本条有效指令是否触发异常；和流水级valid一起作为异常valid
     reg        ertn_flush;
-    reg        src1_is_andn;
+    reg        csr_xchg;
     reg [31:0] csr_value;
-    reg        wb_is_src;
+    reg        result_from_csr;
     reg [15:0] csr_num;
     reg        csr_we;
     reg        mem_is_b;
@@ -142,7 +272,7 @@ typedef struct packed {
     reg [31:0] st_vaddr;
     reg [31:0] data_addr_pa;
     reg        idle;
-    reg        tlb_we;
+    reg        is_tlbwr;
     reg        we_tlbidx;
     reg        we_tlbehi;
     reg        we_tlbelo0;
@@ -150,7 +280,6 @@ typedef struct packed {
     reg        we_asid;
     reg        tlb_ne;
     reg [`TLB_IDX_W-1:0] tlb_index;
-    reg        tlb_e;
     reg [18:0] tlb_vppn;
     reg [ 5:0] tlb_ps;
     reg [ 9:0] tlb_asid;
@@ -182,9 +311,9 @@ typedef struct packed {
     reg        sram_req;
     reg [31:0] badv;
     reg        error_addr;
-    reg [ 8:0] esubcode;
-    reg [ 6:0] ecode;
-    reg        ex;
+    reg [ 8:0] esubcode;  // 异常子编号载荷；只有ex随有效指令提交时才有意义
+    reg [ 6:0] ecode;     // 异常编号载荷；EX可覆盖ID带来的ecode
+    reg        ex;        // 本条有效指令是否触发异常；和流水级valid一起作为异常valid
     reg        ertn_flush;
     reg [ 1:0] byte_addr;
     reg        mem_is_b;
@@ -209,7 +338,7 @@ typedef struct packed {
     reg [31:0] data_addr_pa;
     reg        res_from_mem;
     reg        idle;
-    reg        tlb_we;
+    reg        is_tlbwr;
     reg        we_tlbidx;
     reg        we_tlbehi;
     reg        we_tlbelo0;
@@ -217,7 +346,6 @@ typedef struct packed {
     reg        we_asid;
     reg        tlb_ne;
     reg [`TLB_IDX_W-1:0] tlb_index;
-    reg        tlb_e;
     reg [18:0] tlb_vppn;
     reg [ 5:0] tlb_ps;
     reg [ 9:0] tlb_asid;
@@ -244,9 +372,9 @@ typedef struct packed {
     reg        vaddr_ex;
     reg [31:0] badv;
     reg        error_addr;
-    reg [ 8:0] esubcode;
-    reg [ 6:0] ecode;
-    reg        ex;
+    reg [ 8:0] esubcode;  // 异常子编号载荷；只有ex随有效指令提交时才有意义
+    reg [ 6:0] ecode;     // 异常编号载荷
+    reg        ex;        // 本条有效指令是否触发异常；WB用ws_valid && ex提交异常
     reg        ertn_flush;
     reg        gr_we;
     reg [ 4:0] dest;

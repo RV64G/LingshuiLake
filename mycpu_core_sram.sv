@@ -85,6 +85,10 @@ wire ds_to_es_bus_t ds_to_es_bus;
 wire es_to_ms_bus_t es_to_ms_bus;
 wire ms_to_ws_bus_t ms_to_ws_bus;
 wire ws_to_rf_bus_t ws_to_rf_bus;
+wire [ 4:0] rf_raddr1;
+wire [31:0] rf_rdata1;
+wire [ 4:0] rf_raddr2;
+wire [31:0] rf_rdata2;
 //???
 wire [ 4:0] es_to_ds_dest;
 wire [ 4:0] ms_to_ds_dest;
@@ -222,15 +226,12 @@ wire [1 :0] s2_plv;
 wire [1 :0] s2_mat;
 wire        s2_d;
 wire        s2_v;
-//invtlb
-wire        invtlb_valid;
-wire [4 :0] invtlb_op;
 wire        wb_invtlb_valid;
 wire [4 :0] wb_invtlb_op;
 wire [9 :0] wb_invtlb_asid;
 wire [18:0] wb_invtlb_vppn;
 // write port
-wire        we;
+wire        ws_is_tlbwr;
 wire [$clog2(TLBNUM)-1:0] w_index;
 wire        w_e;
 wire [18:0] w_vppn;
@@ -253,7 +254,7 @@ wire        tlb_commit_tlbwr;
 wire        tlb_commit_tlbfill;
 // read port
 wire [$clog2(TLBNUM)-1:0] r_index;
-wire        r_e;
+wire        tlbrd_entry_valid;
 wire [18:0] r_vppn;
 wire [5 :0] r_ps;
 wire [9 :0] r_asid;
@@ -276,11 +277,11 @@ wire [31:0] csr_tlbelo0;
 wire [31:0] csr_tlbelo1;
 wire [31:0] csr_tlbidx;
 wire [31:0] csr_estate;
-wire        we_tlbidx;
-wire        we_tlbehi;
-wire        we_tlbelo0;
-wire        we_tlbelo1;
-wire        we_asid;
+wire        wb_we_tlbidx;
+wire        wb_we_tlbehi;
+wire        wb_we_tlbelo0;
+wire        wb_we_tlbelo1;
+wire        wb_we_asid;
 wire [31:0] wd_tlbidx;
 wire [31:0] wd_tlbehi;
 wire [31:0] wd_tlbelo0;
@@ -368,7 +369,7 @@ assign fetch_tlb_resp.d     = s0_d;
 assign fetch_tlb_resp.v     = s0_v;
 
 assign tlb_commit_tlbfill = ws_is_tlbfill;
-assign tlb_commit_tlbwr   = we & ~ws_is_tlbfill;
+assign tlb_commit_tlbwr   = ws_is_tlbwr;
 
 random_index #(.WIDTH(`TLB_IDX_W),
                .LFSR_WIDTH(8)
@@ -442,8 +443,11 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
     //to es
     .ds_to_es_valid (ds_to_es_valid ),
     .ds_to_es_bus   (ds_to_es_bus   ),
-    //to rf: for write back
-    .ws_to_rf_bus    (ws_to_rf_bus   ),
+    // GPR读口；写口在core顶层由WB统一接入regfile
+    .rf_raddr1       (rf_raddr1      ),
+    .rf_rdata1       (rf_rdata1      ),
+    .rf_raddr2       (rf_raddr2      ),
+    .rf_rdata2       (rf_rdata2      ),
     .es_to_ds_dest   (es_to_ds_dest  ),
     .ms_to_ds_dest   (ms_to_ds_dest  ),
     .ws_to_ds_dest   (ws_to_ds_dest  ),
@@ -478,11 +482,11 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
     .csr_tlbelo1     (csr_tlbelo1    ),
     .csr_tlbidx      (csr_tlbidx     ),
     .csr_estate      (csr_estate     ),
-    .we_tlbidx       (we_tlbidx      ),
-    .we_tlbehi       (we_tlbehi      ),
-    .we_tlbelo0      (we_tlbelo0     ),
-    .we_tlbelo1      (we_tlbelo1     ),
-    .we_asid         (we_asid        ),
+    .wb_we_tlbidx    (wb_we_tlbidx   ),
+    .wb_we_tlbehi    (wb_we_tlbehi   ),
+    .wb_we_tlbelo0   (wb_we_tlbelo0  ),
+    .wb_we_tlbelo1   (wb_we_tlbelo1  ),
+    .wb_we_asid      (wb_we_asid     ),
     //about tlb
     // srch 1
     .s1_vppn     (s1_vppn    ),
@@ -496,12 +500,9 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
     .s1_mat      (s1_mat     ),
     .s1_d        (s1_d       ),
     .s1_v        (s1_v       ),
-    // inv
-    .invtlb_valid(invtlb_valid),
-    .invtlb_op   (invtlb_op   ),
     // rd
     .r_index     (r_index    ),
-    .r_e         (r_e        ),
+    .tlbrd_entry_valid(tlbrd_entry_valid),
     .r_vppn      (r_vppn     ),
     .r_ps        (r_ps       ),
     .r_asid      (r_asid     ),
@@ -517,7 +518,7 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
     .r_d1        (r_d1       ),
     .r_v1        (r_v1       ),
     //wr
-    .tlb_we      (tlb_commit_we | wb_invtlb_valid),
+    .wb_tlb_side_effect(tlb_commit_we | wb_invtlb_valid),
     .w_index     (w_index    ),
     // TLB operation flags from pipeline stages
     .es_has_tlb_op  (es_has_tlb_op  ),
@@ -541,8 +542,7 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
     .addr_trans_refetch_req      (addr_trans_refetch_req      ),
     .es_br_flush    (es_br_flush    ),
     .ds_es_br_op    (ds_es_br_op    ),
-    .ds_es_br_offs  (ds_es_br_offs  ),
-    .difftest_gpr_bus(difftest_gpr_bus)
+    .ds_es_br_offs  (ds_es_br_offs  )
 );
 // EXE stage
 exe_stage #(.TLBNUM(TLBNUM)) exe_stage(
@@ -694,22 +694,35 @@ wb_stage wb_stage(
     .ws_invtlb_vppn   (wb_invtlb_vppn   ),
     .ws_refetch_flush (ws_refetch_flush  ),
     // Deferred TLB write outputs from WB stage
-    .ws_tlb_we        (we              ),
-    .ws_we_tlbidx     (we_tlbidx       ),
-    .ws_we_tlbehi     (we_tlbehi       ),
-    .ws_we_tlbelo0    (we_tlbelo0      ),
-    .ws_we_tlbelo1    (we_tlbelo1      ),
-    .ws_we_asid       (we_asid         ),
+    .ws_is_tlbwr      (ws_is_tlbwr     ),
+    .ws_we_tlbidx     (wb_we_tlbidx    ),
+    .ws_we_tlbehi     (wb_we_tlbehi    ),
+    .ws_we_tlbelo0    (wb_we_tlbelo0   ),
+    .ws_we_tlbelo1    (wb_we_tlbelo1   ),
+    .ws_we_asid       (wb_we_asid      ),
     .ws_wd_tlbidx     (wd_tlbidx       ),
     .ws_wd_tlbehi     (wd_tlbehi       ),
     .ws_wd_tlbelo0    (wd_tlbelo0      ),
     .ws_wd_tlbelo1    (wd_tlbelo1      ),
     .ws_wd_asid       (wd_asid         ),
-    .difftest_timer_64({cntvh, cntvl}   ),
-    .difftest_commit_bus(difftest_commit_bus)
+	    .difftest_timer_64({cntvh, cntvl}   ),
+	    .difftest_commit_bus(difftest_commit_bus)
+	);
+// GPR regfile
+regfile u_regfile(
+    .clk    (clk      ),
+    .raddr1 (rf_raddr1),
+    .rdata1 (rf_rdata1),
+    .raddr2 (rf_raddr2),
+    .rdata2 (rf_rdata2),
+    .we     (ws_to_rf_bus.rf_we   ),
+    .waddr  (ws_to_rf_bus.rf_waddr),
+    .wdata  (ws_to_rf_bus.rf_wdata),
+    .difftest_gpr_bus(difftest_gpr_bus)
 );
-//CSR regfile
-CSR_regfile u_csr(
+
+	//CSR regfile
+	CSR_regfile u_csr(
     //wr
     .clk    (clk             ),
     .reset  (reset           ),
@@ -737,11 +750,11 @@ CSR_regfile u_csr(
     .csr_tlbelo1     (csr_tlbelo1    ),
     .csr_tlbidx      (csr_tlbidx     ),
     .csr_estate      (csr_estate     ),
-    .we_tlbidx       (we_tlbidx      ),
-    .we_tlbehi       (we_tlbehi      ),
-    .we_tlbelo0      (we_tlbelo0     ),
-    .we_tlbelo1      (we_tlbelo1     ),
-    .we_asid         (we_asid        ),
+    .we_tlbidx       (wb_we_tlbidx   ),
+    .we_tlbehi       (wb_we_tlbehi   ),
+    .we_tlbelo0      (wb_we_tlbelo0  ),
+    .we_tlbelo1      (wb_we_tlbelo1  ),
+    .we_asid         (wb_we_asid     ),
     .wd_tlbidx       (wd_tlbidx      ),
     .wd_tlbehi       (wd_tlbehi      ),
     .wd_tlbelo0      (wd_tlbelo0     ),
@@ -838,7 +851,7 @@ tlb #(.TLBNUM(TLBNUM)) tlb (
     .w_v1        (w_v1       ),
     // rd
     .r_index     (r_index    ),
-    .r_e         (r_e        ),
+    .r_e         (tlbrd_entry_valid),
     .r_vppn      (r_vppn     ),
     .r_ps        (r_ps       ),
     .r_asid      (r_asid     ),
