@@ -1,5 +1,5 @@
 `timescale 1ns / 1ps
-`include "mycpu_defs.vh"
+`include "mycpu.h"
 
 // myCPU 顶层：直接对接 chiplab 框架要求的 core_top 接口
 module core_top(
@@ -62,7 +62,7 @@ module core_top(
     output [ 4:0] debug0_wb_rf_wnum,
     output [31:0] debug0_wb_rf_wdata,
 
-    // loongson 框架保留的 ILA 探针端口；内部按当前调试目标重新打包
+    // loongson 工程兼容端口；频率优先版本不再驱动ILA探针
     output [159:0] dbg_ila_pc_bus,
     output [159:0] dbg_ila_addr_bus,
     output [ 95:0] dbg_ila_core_ctrl,
@@ -151,48 +151,6 @@ wire        data_sram_addr_ok;
 wire        data_sram_data_ok;
 wire        axi_bridge_busy;
 
-wire [ 3:0] dcache_dbg_main_state;
-wire        dcache_dbg_write_state;
-wire        dcache_dbg_read_out;
-wire [ 3:0] dcache_dbg_cacop_mode_r;
-wire        dcache_dbg_addr_ok;
-wire        dcache_dbg_data_ok;
-wire        dcache_dbg_cacop_valid_in;
-wire        dcache_dbg_cache_hit;
-wire        dcache_dbg_way0_hit;
-wire        dcache_dbg_way1_hit;
-wire        dcache_dbg_way0_dirty;
-wire        dcache_dbg_way1_dirty;
-wire        dcache_dbg_inv_needs_wr;
-wire        dcache_dbg_wr_req_raw;
-wire [31:0] dcache_dbg_wr_addr;
-wire        dcache_dbg_cacop_tlb_inv_dirty;
-wire        dcache_dbg_cacop_dir_inv_dirty;
-wire        dcache_dbg_pending_way0_dirty;
-wire        dcache_dbg_pending_way1_dirty;
-wire        dbg_cpu_data_wr;
-wire        dbg_cpu_data_req;
-wire [31:0] dbg_cpu_data_addr;
-wire [31:0] dbg_cpu_data_wdata;
-wire [ 3:0] dbg_cpu_data_wstrb;
-wire        dbg_cpu_data_addr_ok;
-wire        dbg_data_mem_type;
-wire        dbg_has_int;
-wire [13:0] dbg_cacop_bus;
-
-wire        debug_r1_valid;
-wire        debug_r2_valid;
-wire        debug_wr_valid;
-wire        debug_arvalid_r;
-wire        debug_wvalid_r;
-wire [ 3:0] debug_r1_id;
-wire [ 7:0] debug_r1_addr_hi;
-wire        debug_wr_buf_valid;
-wire        debug_awvalid_r;
-wire        debug_cache_data_wr;
-wire        debug_cache_data_req;
-wire        debug_wr_req;
-
 // =============================================================================
 // CPU 核心和 cache 包装层
 // =============================================================================
@@ -240,34 +198,34 @@ core_cache_wrap core_with_caches(
     .difftest_commit_bus    (difftest_commit_bus),
     .difftest_csr_bus       (difftest_csr_bus   ),
     .difftest_gpr_bus       (difftest_gpr_bus   ),
-    .dcache_dbg_main_state  (dcache_dbg_main_state    ),
-    .dcache_dbg_write_state (dcache_dbg_write_state   ),
-    .dcache_dbg_read_out    (dcache_dbg_read_out      ),
-    .dcache_dbg_cacop_mode_r(dcache_dbg_cacop_mode_r  ),
-    .dcache_dbg_addr_ok     (dcache_dbg_addr_ok       ),
-    .dcache_dbg_data_ok     (dcache_dbg_data_ok       ),
-    .dcache_dbg_cacop_valid_in(dcache_dbg_cacop_valid_in),
-    .dcache_dbg_cache_hit   (dcache_dbg_cache_hit     ),
-    .dcache_dbg_way0_hit    (dcache_dbg_way0_hit      ),
-    .dcache_dbg_way1_hit    (dcache_dbg_way1_hit      ),
-    .dcache_dbg_way0_dirty  (dcache_dbg_way0_dirty    ),
-    .dcache_dbg_way1_dirty  (dcache_dbg_way1_dirty    ),
-    .dcache_dbg_inv_needs_wr(dcache_dbg_inv_needs_wr  ),
-    .dcache_dbg_wr_req_raw  (dcache_dbg_wr_req_raw    ),
-    .dcache_dbg_wr_addr     (dcache_dbg_wr_addr       ),
-    .dcache_dbg_cacop_tlb_inv_dirty(dcache_dbg_cacop_tlb_inv_dirty),
-    .dcache_dbg_cacop_dir_inv_dirty(dcache_dbg_cacop_dir_inv_dirty),
-    .dcache_dbg_pending_way0_dirty (dcache_dbg_pending_way0_dirty ),
-    .dcache_dbg_pending_way1_dirty (dcache_dbg_pending_way1_dirty ),
-    .dbg_cpu_data_wr        (dbg_cpu_data_wr          ),
-    .dbg_cpu_data_req       (dbg_cpu_data_req         ),
-    .dbg_cpu_data_addr      (dbg_cpu_data_addr        ),
-    .dbg_cpu_data_wdata     (dbg_cpu_data_wdata       ),
-    .dbg_cpu_data_wstrb     (dbg_cpu_data_wstrb       ),
-    .dbg_cpu_data_addr_ok   (dbg_cpu_data_addr_ok     ),
-    .dbg_data_mem_type      (dbg_data_mem_type        ),
-    .dbg_has_int            (dbg_has_int              ),
-    .dbg_cacop_bus          (dbg_cacop_bus            ),
+    .dcache_dbg_main_state  (),
+    .dcache_dbg_write_state (),
+    .dcache_dbg_read_out    (),
+    .dcache_dbg_cacop_mode_r(),
+    .dcache_dbg_addr_ok     (),
+    .dcache_dbg_data_ok     (),
+    .dcache_dbg_cacop_valid_in(),
+    .dcache_dbg_cache_hit   (),
+    .dcache_dbg_way0_hit    (),
+    .dcache_dbg_way1_hit    (),
+    .dcache_dbg_way0_dirty  (),
+    .dcache_dbg_way1_dirty  (),
+    .dcache_dbg_inv_needs_wr(),
+    .dcache_dbg_wr_req_raw  (),
+    .dcache_dbg_wr_addr     (),
+    .dcache_dbg_cacop_tlb_inv_dirty(),
+    .dcache_dbg_cacop_dir_inv_dirty(),
+    .dcache_dbg_pending_way0_dirty (),
+    .dcache_dbg_pending_way1_dirty (),
+    .dbg_cpu_data_wr        (),
+    .dbg_cpu_data_req       (),
+    .dbg_cpu_data_addr      (),
+    .dbg_cpu_data_wdata     (),
+    .dbg_cpu_data_wstrb     (),
+    .dbg_cpu_data_addr_ok   (),
+    .dbg_data_mem_type      (),
+    .dbg_has_int            (),
+    .dbg_cacop_bus          (),
     .hw_int                 (intrpt           )
 );
 
@@ -349,297 +307,28 @@ sram_axi_bridge_2x1 sram_axi_bridge(
     .bvalid                 (bvalid  ),
     .bready                 (bready  ),
 
-    .debug_r1_valid         (debug_r1_valid     ),
-    .debug_r2_valid         (debug_r2_valid     ),
-    .debug_wr_valid         (debug_wr_valid     ),
-    .debug_arvalid_r        (debug_arvalid_r    ),
-    .debug_wvalid_r         (debug_wvalid_r     ),
-    .debug_r1_id            (debug_r1_id        ),
-    .debug_r1_addr_hi       (debug_r1_addr_hi   ),
-    .debug_wr_buf_valid     (debug_wr_buf_valid ),
-    .debug_awvalid_r        (debug_awvalid_r    ),
-    .debug_cache_data_wr    (debug_cache_data_wr),
-    .debug_cache_data_req   (debug_cache_data_req),
-    .debug_wr_req           (debug_wr_req       )
+    .debug_r1_valid         (),
+    .debug_r2_valid         (),
+    .debug_wr_valid         (),
+    .debug_arvalid_r        (),
+    .debug_wvalid_r         (),
+    .debug_r1_id            (),
+    .debug_r1_addr_hi       (),
+    .debug_wr_buf_valid     (),
+    .debug_awvalid_r        (),
+    .debug_cache_data_wr    (),
+    .debug_cache_data_req   (),
+    .debug_wr_req           ()
 );
 
-// loongson 工程将这些端口接到 ILA。这里直接常开，方便上板先抓 CACOP/DMA 现场。
-assign dbg_ila_pc_bus = {
-    debug_wb_pc,
-    cache_inst_rd_addr,
-    cache_data_rd_addr,
-    araddr,
-    awaddr
-};
-
-assign dbg_ila_addr_bus = {
-    cache_inst_wr_addr,
-    cache_data_wr_addr,
-    cache_data_wr_data[31:0],
-    wdata,
-    cache_data_ret_data
-};
-
-assign dbg_ila_core_ctrl = {
-    52'b0,
-    debug_wb_rf_we,
-    debug_wb_rf_wnum,
-    dbg_has_int,
-    debug_wb_rf_wdata,
-    debug_wb_pc[1:0]
-};
-
-assign dbg_ila_wrap_ctrl = {
-    70'b0,
-    dbg_cpu_data_req,
-    dbg_cpu_data_wr,
-    dbg_data_mem_type,
-    data_sram_addr_ok,
-    data_sram_data_ok,
-    axi_bridge_busy,
-    dcache_dbg_main_state,
-    dcache_dbg_write_state,
-    dcache_dbg_read_out,
-    dcache_dbg_cacop_mode_r,
-    dcache_dbg_addr_ok,
-    dcache_dbg_data_ok,
-    dcache_dbg_cacop_valid_in,
-    dcache_dbg_cache_hit,
-    cache_data_req,
-    cache_data_wr,
-    cache_data_rd_rdy,
-    cache_data_wr_rdy,
-    cache_data_ret_valid,
-    cache_data_ret_last
-};
-
-assign dbg_ila_cache_ctrl = {
-    70'b0,
-    dcache_dbg_main_state,
-    dcache_dbg_write_state,
-    dcache_dbg_read_out,
-    dcache_dbg_cacop_mode_r,
-    dcache_dbg_addr_ok,
-    dcache_dbg_data_ok,
-    dcache_dbg_cacop_valid_in,
-    dcache_dbg_cache_hit,
-    cache_inst_req,
-    cache_inst_wr,
-    cache_inst_rd_rdy,
-    cache_inst_wr_rdy,
-    cache_inst_ret_valid,
-    cache_inst_ret_last,
-    cache_data_req,
-    cache_data_wr,
-    cache_data_rd_rdy,
-    cache_data_wr_rdy,
-    cache_data_ret_valid,
-    cache_data_ret_last
-};
-
-assign dbg_ila_axi_ctrl = {
-    20'b0,
-    debug_r1_valid,
-    debug_r2_valid,
-    debug_wr_valid,
-    debug_arvalid_r,
-    debug_wvalid_r,
-    debug_r1_id,
-    debug_r1_addr_hi,
-    debug_wr_buf_valid,
-    debug_awvalid_r,
-    debug_cache_data_wr,
-    debug_cache_data_req,
-    debug_wr_req,
-    arvalid,
-    arready,
-    rvalid,
-    rready,
-    rlast,
-    awvalid,
-    awready,
-    wvalid,
-    wready,
-    wlast,
-    bvalid,
-    bready,
-    arid,
-    rid,
-    awid,
-    bid,
-    arlen,
-    awlen,
-    arsize,
-    awsize,
-    wstrb
-};
-
-localparam [31:0] NAND_STATUS_ADDR = 32'h1fe7_8000;
-localparam [31:0] DMA_ORDER_ADDR   = 32'h1fd0_1160;
-
-wire axi_data_ar_hs = arvalid && arready && (arid == 4'h1);
-wire axi_data_r_hs  = rvalid  && rready  && (rid  == 4'h1);
-wire axi_data_aw_hs = awvalid && awready && (awid == 4'h1);
-wire axi_data_w_hs  = wvalid  && wready;
-wire axi_data_b_hs  = bvalid  && bready  && (bid  == 4'h1);
-
-reg  [31:0] dbg_last_data_araddr;
-reg  [31:0] dbg_active_data_awaddr;
-reg  [31:0] dbg_last_nand_status_data;
-reg  [31:0] dbg_last_dma_order_wdata;
-reg  [13:0] dbg_last_cacop_bus;
-reg  [ 7:0] dbg_nand_busy_cnt;
-reg  [ 7:0] dbg_dma_order_write_cnt;
-reg [383:0] dbg_cpu_nand_bus_r;
-wire [383:0] dbg_cpu_nand_bus_next;
-
-wire cpu_nand_status_ar_hs = axi_data_ar_hs && (araddr == NAND_STATUS_ADDR);
-wire cpu_nand_status_r_hs  = axi_data_r_hs  && (dbg_last_data_araddr == NAND_STATUS_ADDR);
-wire cpu_nand_status_busy  = cpu_nand_status_r_hs && !rdata[10];
-wire cpu_nand_busy_streak  = dbg_nand_busy_cnt[7] || (dbg_nand_busy_cnt >= 8'd16);
-wire cpu_nand_ar_any       = axi_data_ar_hs && (araddr[31:16] == 16'h1fe7);
-wire cpu_nand_r_any        = axi_data_r_hs  && (dbg_last_data_araddr[31:16] == 16'h1fe7);
-
-wire cpu_dma_order_aw_hs        = axi_data_aw_hs && (awaddr == DMA_ORDER_ADDR);
-wire cpu_dma_order_w_addr_hit   = (dbg_active_data_awaddr == DMA_ORDER_ADDR) ||
-                                  cpu_dma_order_aw_hs;
-wire cpu_dma_order_w_hs         = axi_data_w_hs  && cpu_dma_order_w_addr_hit;
-wire cpu_dma_order_b_hs         = axi_data_b_hs  && (dbg_active_data_awaddr == DMA_ORDER_ADDR);
-wire cpu_dma_order_zero_wdata   = cpu_dma_order_w_hs && (wdata == 32'b0);
-wire cpu_nand_status_done_bit   = cpu_nand_status_r_hs ? rdata[10] : dbg_last_nand_status_data[10];
-wire cpu_nand_status_dma_req    = cpu_nand_status_r_hs ? rdata[31] : dbg_last_nand_status_data[31];
-wire cpu_cacop_event            = dbg_cacop_bus[13] || dbg_cacop_bus[4] ||
-                                  dcache_dbg_cacop_valid_in ||
-                                  (dcache_dbg_cacop_mode_r != 4'b0);
-wire cpu_nand_debug_trigger     = cpu_nand_ar_any || cpu_nand_r_any ||
-                                  cpu_dma_order_aw_hs ||
-                                  cpu_dma_order_w_hs || cpu_dma_order_b_hs ||
-                                  cpu_nand_status_busy || cpu_nand_busy_streak ||
-                                  cpu_dma_order_zero_wdata || cpu_cacop_event;
-
-always @(posedge aclk) begin
-    if (!aresetn) begin
-        dbg_last_data_araddr      <= 32'b0;
-        dbg_active_data_awaddr    <= 32'b0;
-        dbg_last_nand_status_data <= 32'b0;
-        dbg_last_dma_order_wdata  <= 32'b0;
-        dbg_last_cacop_bus        <= 14'b0;
-        dbg_nand_busy_cnt         <= 8'b0;
-        dbg_dma_order_write_cnt   <= 8'b0;
-        dbg_cpu_nand_bus_r        <= 384'b0;
-    end else begin
-        if (axi_data_ar_hs) begin
-            dbg_last_data_araddr <= araddr;
-        end
-
-        if (axi_data_aw_hs) begin
-            dbg_active_data_awaddr <= awaddr;
-        end
-
-        if (cpu_nand_status_r_hs) begin
-            dbg_last_nand_status_data <= rdata;
-            if (!rdata[10] && dbg_nand_busy_cnt != 8'hff) begin
-                dbg_nand_busy_cnt <= dbg_nand_busy_cnt + 8'b1;
-            end else if (rdata[10]) begin
-                dbg_nand_busy_cnt <= 8'b0;
-            end
-        end
-
-        if (cpu_dma_order_w_hs) begin
-            dbg_last_dma_order_wdata <= wdata;
-            if (dbg_dma_order_write_cnt != 8'hff) begin
-                dbg_dma_order_write_cnt <= dbg_dma_order_write_cnt + 8'b1;
-            end
-        end
-
-        if (dbg_cacop_bus[13] || dbg_cacop_bus[4] || dcache_dbg_cacop_valid_in) begin
-            dbg_last_cacop_bus <= dbg_cacop_bus;
-        end
-
-        dbg_cpu_nand_bus_r <= dbg_cpu_nand_bus_next;
-    end
-end
-
-// CPU 侧 NAND/DMA 调试总线。ILA 只接寄存后的版本，避免调试负载直接挂在 CPU 主路径上。
-assign dbg_cpu_nand_bus_next[383:350] = {
-    1'b1,
-    cpu_nand_status_busy,
-    cpu_nand_busy_streak,
-    cpu_nand_status_r_hs,
-    cpu_nand_status_ar_hs,
-    cpu_nand_status_done_bit,
-    cpu_nand_status_dma_req,
-    cpu_dma_order_zero_wdata,
-    cpu_nand_debug_trigger,
-    cpu_dma_order_b_hs,
-    cpu_dma_order_w_hs,
-    cpu_dma_order_aw_hs,
-    cpu_cacop_event,
-    dbg_cacop_bus[10],
-    dbg_cacop_bus[12],
-    dbg_cacop_bus[11],
-    cache_data_req & cache_data_wr,
-    cache_data_wr_rdy,
-    debug_wr_req,
-    debug_awvalid_r,
-    debug_wr_valid,
-    debug_wr_buf_valid,
-    dcache_dbg_cacop_valid_in,
-    |dcache_dbg_cacop_mode_r,
-    dcache_dbg_data_ok,
-    dcache_dbg_addr_ok,
-    cache_data_ret_valid,
-    cache_data_ret_last,
-    axi_data_aw_hs,
-    axi_data_w_hs,
-    axi_data_b_hs,
-    axi_data_ar_hs,
-    axi_data_r_hs,
-    wlast
-};
-assign dbg_cpu_nand_bus_next[349:342] = {
-    3'b0,
-    dcache_dbg_main_state,
-    dcache_dbg_write_state
-};
-assign dbg_cpu_nand_bus_next[341:320] = {
-    dcache_dbg_read_out,             // [341]
-    dcache_dbg_cache_hit,            // [340]
-    dcache_dbg_way0_hit,             // [339]
-    dcache_dbg_way1_hit,             // [338]
-    dcache_dbg_way0_dirty,           // [337]
-    dcache_dbg_way1_dirty,           // [336]
-    dcache_dbg_inv_needs_wr,         // [335]
-    dcache_dbg_wr_req_raw,           // [334]
-    dcache_dbg_cacop_tlb_inv_dirty,  // [333]
-    dcache_dbg_cacop_dir_inv_dirty,  // [332]
-    dcache_dbg_pending_way0_dirty,   // [331]
-    dcache_dbg_pending_way1_dirty,   // [330]
-    dbg_cpu_data_addr_ok,            // [329]
-    dbg_data_mem_type,               // [328]
-    dcache_dbg_wr_addr[11:4]         // [327:320]
-};
-assign dbg_cpu_nand_bus_next[319:288] = cpu_nand_status_r_hs
-                                      ? rdata
-                                      : dbg_last_nand_status_data;
-assign dbg_cpu_nand_bus_next[287:256] = dbg_last_data_araddr;
-assign dbg_cpu_nand_bus_next[255:224] = cpu_dma_order_w_hs
-                                      ? wdata
-                                      : dbg_last_dma_order_wdata;
-assign dbg_cpu_nand_bus_next[223:192] = dbg_cpu_data_addr;
-assign dbg_cpu_nand_bus_next[191:160] = axi_data_aw_hs
-                                      ? awaddr
-                                      : dbg_active_data_awaddr;
-assign dbg_cpu_nand_bus_next[159:128] = debug_wb_pc;
-assign dbg_cpu_nand_bus_next[127:  0] = {
-    dbg_cpu_data_addr,
-    dbg_last_dma_order_wdata,
-    dbg_last_cacop_bus,
-    18'b0,
-    debug_wb_pc
-};
-
-assign dbg_ila_store_bus = dbg_cpu_nand_bus_r;
+// 频率优先版本：保留工程端口形状，但不再把内部主路径信号扇出到ILA探针。
+assign dbg_ila_pc_bus     = 160'b0;
+assign dbg_ila_addr_bus   = 160'b0;
+assign dbg_ila_core_ctrl  =  96'b0;
+assign dbg_ila_wrap_ctrl  =  96'b0;
+assign dbg_ila_cache_ctrl =  96'b0;
+assign dbg_ila_axi_ctrl   =  96'b0;
+assign dbg_ila_store_bus  = 384'b0;
 
 `ifdef DIFFTEST_EN
 // =============================================================================
@@ -653,7 +342,7 @@ assign dbg_ila_store_bus = dbg_cpu_nand_bus_r;
 wire        wb_ws_valid;
 wire        wb_ws_ex;
 wire        wb_ertn_flush;
-wire [ 6:0] wb_ecode;
+wire [ 5:0] wb_ecode;
 wire [31:0] wb_pc;
 wire [ 3:0] wb_rf_we;
 wire [ 4:0] wb_rf_wnum;
@@ -733,7 +422,7 @@ reg [31:0]  cmt_pc;
 reg         cmt_rf_wen;
 reg [ 4:0]  cmt_rf_wnum;
 reg [31:0]  cmt_rf_wdata;
-reg [ 6:0]  cmt_ecode;
+reg [ 5:0]  cmt_ecode;
 reg [31:0]  cmt_estat;       // ESTAT 快照，用于 intrNo
 reg         cmt_cnt_inst;    // RDCNTVL/RDCNTVH/RDCNTID
 reg [63:0]  cmt_timer_64;    // 64 位稳定计数器
@@ -757,7 +446,7 @@ always @(posedge aclk) begin
         cmt_rf_wen   <= 1'b0;
         cmt_rf_wnum  <= 5'd0;
         cmt_rf_wdata <= 32'd0;
-        cmt_ecode    <= 7'd0;
+        cmt_ecode    <= 6'd0;
         cmt_estat    <= 32'd0;
         cmt_cnt_inst <= 1'b0;
         cmt_timer_64 <= 64'd0;
@@ -830,7 +519,7 @@ DifftestExcpEvent u_difftest_excp(
     .excp_valid     (cmt_excp_valid),
     .eret           (cmt_ertn),
     .intrNo         ({21'd0, cmt_estat[12:2]}),
-    .cause          ({25'd0, cmt_ecode}),
+    .cause          ({26'd0, cmt_ecode}),
     .exceptionPC    ({32'd0, cmt_pc}),
     .exceptionInst  (32'd0)
 );

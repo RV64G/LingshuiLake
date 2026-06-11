@@ -1,12 +1,14 @@
 `ifndef MYCPU_BUS_TYPES_SVH
 `define MYCPU_BUS_TYPES_SVH
 
+`include "mycpu.h"
+
 // IF -> ID流水线总线。
 // packed struct的字段顺序就是打包后的高位到低位顺序，保持和旧手写bus一致：
 //   {vaddr_ex, ecode, badv, error_faddr, inst, pc}
 typedef struct packed {
     reg        vaddr_ex;     // 取指TLB类异常有效
-    reg [ 6:0] ecode;        // 取指异常ecode
+    reg [ 5:0] ecode;        // 取指异常ecode，LoongArch ESTAT.Ecode字段为6位
     reg [31:0] badv;         // 取指异常虚地址
     reg        error_faddr;  // 取指ADEF有效
     reg [31:0] inst;         // 取回的指令
@@ -117,10 +119,6 @@ typedef struct packed {
     reg ld_hu;
     reg st_b;
     reg st_h;
-    reg ldl_w;
-    reg ldr_w;
-    reg stl_w;
-    reg str_w;
     reg csrrd;
     reg csrwr;
     reg csrxchg;
@@ -145,12 +143,41 @@ typedef struct packed {
     reg cacop;
 } decode_inst_t;
 
+// 普通整数ALU one-hot控制。字段名替代旧alu_op[bit]，避免靠位号记操作含义。
+// 注意：packed struct自身仍会综合成12根线；接旧Verilog ALU时在EX级显式打包成[11:0]。
+typedef struct packed {
+    reg add;
+    reg sub;
+    reg slt;
+    reg sltu;
+    reg and_op;
+    reg nor_op;
+    reg or_op;
+    reg xor_op;
+    reg sll;
+    reg srl;
+    reg sra;
+    reg lui;
+} alu_op_t;
+
+// EX级分支one-hot控制。字段名替代旧br_op[bit]，避免靠位序记分支类型。
+typedef struct packed {
+    reg uncond_pc; // b/bl：无条件PC相对跳转，目标=pc+offs
+    reg beq;
+    reg bne;
+    reg blt;
+    reg bge;
+    reg bltu;
+    reg bgeu;
+    reg jirl;      // jirl：无条件寄存器基址跳转，目标=rj+offs
+} branch_op_t;
+
 // 由译码直接产生的控制信息：这些仍只依赖inst，不依赖流水线状态。
 typedef struct packed {
     reg        is_cnt_inst;
     reg        is_csr_rstat;
     reg [ 6:0] md_alu_op;
-    reg [11:0] alu_op;//TODO：把这玩意打包了
+    alu_op_t   alu_op;
     reg        need_ui5;
     reg        need_si12;
     reg        need_si14;
@@ -175,7 +202,7 @@ typedef struct packed {
     reg alu;              // 所有ALU/乘除类
     reg branch_cmp;       // 需要比较源寄存器的条件分支
     reg branch;           // 所有分支/跳转
-    reg load;             // load类，包含ll.w和ldl/ldr
+    reg load;             // load类，包含ll.w
     reg store_no_result;  // 不写GPR的store类，不包含sc.w
     reg store;            // store类，包含sc.w
     reg mem;              // 所有数据访存类
@@ -204,8 +231,6 @@ typedef struct packed {
     reg        is_csr_rstat;
     reg        is_cnt_inst;
     reg        inst_ibar;
-    reg        is_unaligned;        // ldl/ldr/stl/str这类非对齐扩展访存指令
-    reg        unalign_is_left;     // 非对齐扩展访存方向：ldl/stl=1，ldr/str=0
     reg        inst_sc_w;
     reg        inst_ll_w;
     reg        inst_cacop;
@@ -236,7 +261,7 @@ typedef struct packed {
     reg [31:0] badv;
     reg        error_addr;
     reg [ 8:0] esubcode;  // 异常子编号载荷；只有ex随有效指令提交时才有意义
-    reg [ 6:0] ecode;     // 异常编号载荷；正常指令也会携带默认值，不代表一定异常
+    reg [ 5:0] ecode;     // 异常编号载荷；正常指令也会携带默认值，不代表一定异常
     reg        ex;        // 本条有效指令是否触发异常；和流水级valid一起作为异常valid
     reg        ertn_flush;
     reg        csr_xchg;
@@ -248,7 +273,7 @@ typedef struct packed {
     reg        mem_is_h;
     reg        mem_is_u;
     reg [ 6:0] md_alu_op;
-    reg [11:0] alu_op;
+    alu_op_t   alu_op;
     reg        res_from_mem;
     reg        src1_is_pc;
     reg        src2_is_imm;
@@ -259,7 +284,9 @@ typedef struct packed {
     reg [31:0] src1_value;
     reg [31:0] src2_value;
     reg [31:0] pc;
-} ds_to_es_bus_t;
+    branch_op_t br_op;   // EX级分支判断使用的分支类型
+    reg [31:0] br_offs;  // EX级计算分支目标使用的偏移；jirl为i16左移2，其余分支按自身格式生成
+	} ds_to_es_bus_t;
 
 // EX -> MEM流水线总线。字段顺序保持旧{...}打包顺序。
 typedef struct packed {
@@ -301,9 +328,6 @@ typedef struct packed {
     reg [31:0] csr_wdata;
     reg [15:0] csr_wnum;
     reg        csr_we;
-    reg        is_ldl;
-    reg        is_ldr;
-    reg [31:0] old_rd_value;
     reg        inst_ll_w;
     reg        inst_sc_w;
     reg        cacop_valid;
@@ -312,7 +336,7 @@ typedef struct packed {
     reg [31:0] badv;
     reg        error_addr;
     reg [ 8:0] esubcode;  // 异常子编号载荷；只有ex随有效指令提交时才有意义
-    reg [ 6:0] ecode;     // 异常编号载荷；EX可覆盖ID带来的ecode
+    reg [ 5:0] ecode;     // 异常编号载荷；EX可覆盖ID带来的ecode
     reg        ex;        // 本条有效指令是否触发异常；和流水级valid一起作为异常valid
     reg        ertn_flush;
     reg [ 1:0] byte_addr;
@@ -373,7 +397,7 @@ typedef struct packed {
     reg [31:0] badv;
     reg        error_addr;
     reg [ 8:0] esubcode;  // 异常子编号载荷；只有ex随有效指令提交时才有意义
-    reg [ 6:0] ecode;     // 异常编号载荷
+    reg [ 5:0] ecode;     // 异常编号载荷
     reg        ex;        // 本条有效指令是否触发异常；WB用ws_valid && ex提交异常
     reg        ertn_flush;
     reg        gr_we;

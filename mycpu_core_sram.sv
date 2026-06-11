@@ -1,31 +1,4 @@
-`include "mycpu.h"
 `include "mycpu_bus_types.svh"
-// ============================================================================
-// mycpu_core_sram.sv — Modified from exp23-old for the following wiring:
-//
-// A. Deferred branch signals
-//    ds_es_br_op[7:0], ds_es_br_offs[31:0] from ID to EX;
-//    es_br_flush, es_br_target[31:0] from EX to core front-end arbitration and ID.
-//
-// B. IDLE instruction routing
-//    ws_idle_op, idle_lock from WB to core front-end arbitration and ID/EX/MEM;
-//    idle_entry used by core as IDLE+4 resume PC; has_int from CSR to ID/EX/WB and fetch_hold wakeup.
-//
-// C. LLbit register implementation
-//    Set by ll.w commit, cleared by ERTN (unless KLO), WCLLB, or sc.w.
-//    LLbit_fwd forwarded to EX (sees committed ll.w next cycle).
-//
-// D. IBAR flush routing
-//    ibar_flush from EX to core_Cache_wrap (icache full invalidation).
-//
-// E. TLB operation flags
-//    es_has_tlb_op, ms_has_tlb_op for ID-stage stall detection.
-//
-// F. Precise CSR commit
-//    ws_csr_we, ws_csr_wnum, ws_csr_wdata from WB to CSR_regfile.
-//
-// G. MAX_FANOUT attribute on es_is_ex for timing closure.
-// ============================================================================
 
 module mycpu_core #
 (
@@ -34,14 +7,14 @@ module mycpu_core #
     input  wire       clk               ,
     input  wire       resetn            ,
     
-    // inst sram interface
+    // 指令SRAM/cache接口
     output wire        inst_sram_req    ,
     output wire [31:0] inst_sram_addr   ,
     input  wire        inst_sram_addr_ok,
     input  wire        inst_sram_data_ok,
     input  wire [31:0] inst_sram_rdata  ,
     
-    // data sram interface
+    // 数据SRAM/cache接口
     output wire        data_sram_req    ,
     output wire        data_sram_wr     ,
     output wire [ 1:0] data_sram_size   ,
@@ -52,14 +25,13 @@ module mycpu_core #
     input  wire        data_sram_data_ok,
     input  wire [31:0] data_sram_rdata  ,
     output wire        data_mem_type    ,
-    // CACOP
+    // Cache维护/屏障相关输出
     output wire        cacop_valid      ,
     output wire [ 4:0] cacop_code       ,
-    // IBAR icache flush
     output wire        ibar_flush       ,
-    // Hardware interrupt inputs
+    // 硬件中断输入
     input  wire [ 7:0] hw_int           ,
-    // trace debug interface
+    // trace/debug/difftest接口
     output wire [31:0] debug_wb_pc      ,
     output wire [ 3:0] debug_wb_rf_we   ,
     output wire [ 4:0] debug_wb_rf_wnum ,
@@ -89,7 +61,7 @@ wire [ 4:0] rf_raddr1;
 wire [31:0] rf_rdata1;
 wire [ 4:0] rf_raddr2;
 wire [31:0] rf_rdata2;
-//???
+// ID级前递和数据冒险判断用的目的寄存器/结果值。
 wire [ 4:0] es_to_ds_dest;
 wire [ 4:0] ms_to_ds_dest;
 wire [ 4:0] ws_to_ds_dest;
@@ -99,13 +71,13 @@ wire [31:0] ws_to_ds_value;
 wire        mem_data;
 wire        ms_ld_valid;
 
-//csr??��
+// CSR读口和EX级CSR写载荷。
 wire [15:0] csr_rnum;
 wire [31:0] csr_rdata;
 wire        csr_we;
 wire [15:0] csr_wnum;
 wire [31:0] csr_wdata;
-// CSR write from WB stage (precise commit)
+// WB级CSR精确提交写口。
 wire        ws_csr_we;
 wire [15:0] ws_csr_wnum;
 wire [31:0] ws_csr_wdata;
@@ -120,10 +92,10 @@ wire [31:0] idle_entry;
 assign idle_entry = ws_pc + 32'h4;
 wire        ws_is_tlbfill;
 wire [`TLB_IDX_W -1:0] ws_tlbfill_index;
-// TLB operation flags for stall detection
+// EX/MEM中尚未提交的TLB管理操作标记，ID用来串行化后续TLB管理指令。
 wire        es_has_tlb_op;
 wire        ms_has_tlb_op;
-// CSR write stall from MEM stage
+// MEM级CSR写载荷，ID用来做CSR RAW冒险判断。
 wire        ms_csr_we;
 wire [15:0] ms_csr_wnum;
 // WB提交级重定向请求：异常、ERTN、TLB/CSR管理指令refetch都会冲刷流水线并改PC。
@@ -145,7 +117,7 @@ wire        ms_is_ex;
 wire        ertn_flush;
 wire        has_int;
 assign dbg_has_int = has_int;
-wire [ 6:0] ecode;
+wire [ 5:0] ecode;
 wire [ 8:0] esubcode;
 wire [31:0] ws_pc;
 wire [31:0] csr_redirect_target;
@@ -308,9 +280,7 @@ wire [ 2:0] dmw1_pseg;
 // 地址翻译状态改变后，EX要求前端从下一条重新取指
 wire        addr_trans_refetch_req;
 wire [31:0] addr_trans_refetch_pc;
-// EX-stage deferred branch
-wire [ 7:0] ds_es_br_op;
-wire [31:0] ds_es_br_offs;
+// EX级分支重定向结果
 wire        es_br_flush;
 wire [31:0] es_br_target;
 
@@ -409,16 +379,16 @@ tlb_commit #(.INDEX_W(`TLB_IDX_W)) u_tlb_commit(
     .w_v1          (w_v1               )
 );
 
-// IF stage
+// IF级
 if_stage if_stage(
     .clk            (clk            ),
     .reset          (reset          ),
-    //allowin
+    // 流水线握手
     .ds_allowin     (ds_allowin     ),
-    //outputs
+    // 输出到ID
     .fs_to_ds_valid (fs_to_ds_valid ),
     .fs_to_ds_bus   (fs_to_ds_bus   ),
-    // inst sram interface
+    // 指令SRAM/cache接口
     .inst_sram_req  (inst_sram_req  ),
     .inst_sram_addr (inst_sram_addr ),
     .inst_sram_rdata(inst_sram_rdata),
@@ -463,7 +433,6 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
     .has_int         (has_int        ),
     .wb_redirect_req(wb_redirect_req),
     .ws_idle_op      (ws_idle_op     ),
-    .idle_lock       (idle_lock      ),
     .es_is_ex        (es_is_ex       ),
     .ms_is_ex        (ms_is_ex       ),
     //about csr
@@ -475,32 +444,22 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
     .ms_csr_wnum     (ms_csr_wnum    ),
     .ws_csr_we       (ws_csr_we      ),
     .ws_csr_wnum     (ws_csr_wnum    ),
-        //tlb_inst
+    // TLB管理指令在ID发起TLBSRCH/TLBRD，并把副作用载荷送到WB精确提交。
     .csr_asid        (csr_asid       ),
     .csr_tlbehi      (csr_tlbehi     ),
-    .csr_tlbelo0     (csr_tlbelo0    ),
-    .csr_tlbelo1     (csr_tlbelo1    ),
     .csr_tlbidx      (csr_tlbidx     ),
-    .csr_estate      (csr_estate     ),
     .wb_we_tlbidx    (wb_we_tlbidx   ),
     .wb_we_tlbehi    (wb_we_tlbehi   ),
     .wb_we_tlbelo0   (wb_we_tlbelo0  ),
     .wb_we_tlbelo1   (wb_we_tlbelo1  ),
     .wb_we_asid      (wb_we_asid     ),
-    //about tlb
-    // srch 1
+    // TLB search port 1：只服务TLBSRCH，ID只需要命中位和索引。
     .s1_vppn     (s1_vppn    ),
     .s1_va_bit12 (s1_va_bit12),
     .s1_asid     (s1_asid    ),
     .s1_found    (s1_found   ),
     .s1_index    (s1_index   ),
-    .s1_ppn      (s1_ppn     ),
-    .s1_ps       (s1_ps      ),
-    .s1_plv      (s1_plv     ),
-    .s1_mat      (s1_mat     ),
-    .s1_d        (s1_d       ),
-    .s1_v        (s1_v       ),
-    // rd
+    // TLB read port：TLBRD按CSR.TLBIDX读整项，ID整理后沿流水线带到WB写CSR。
     .r_index     (r_index    ),
     .tlbrd_entry_valid(tlbrd_entry_valid),
     .r_vppn      (r_vppn     ),
@@ -517,47 +476,30 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
     .r_mat1      (r_mat1     ),
     .r_d1        (r_d1       ),
     .r_v1        (r_v1       ),
-    //wr
+    // WB提交侧副作用反馈，用于ID串行化后续TLB管理指令。
     .wb_tlb_side_effect(tlb_commit_we | wb_invtlb_valid),
-    .w_index     (w_index    ),
-    // TLB operation flags from pipeline stages
     .es_has_tlb_op  (es_has_tlb_op  ),
     .ms_has_tlb_op  (ms_has_tlb_op  ),
-    //Vaddr
-    .crmd_da        (crmd_da        ),
-    .crmd_pg        (crmd_pg        ),
+    // ID只用PLV判断特权指令权限；完整地址翻译状态在IF/EX使用。
     .crmd_plv       (crmd_plv       ),
-    .crmd_datm      (crmd_datm      ),
-    .dmw0_plv0      (dmw0_plv0      ),
-    .dmw0_plv3      (dmw0_plv3      ),
-    .dmw0_mat       (dmw0_mat       ),
-    .dmw1_plv0      (dmw1_plv0      ),
-    .dmw1_plv3      (dmw1_plv3      ),
-    .dmw1_mat       (dmw1_mat       ),
-    .dmw0_vseg      (dmw0_vseg      ),
-    .dmw0_pseg      (dmw0_pseg      ),
-    .dmw1_vseg      (dmw1_vseg      ),
-    .dmw1_pseg      (dmw1_pseg      ),
     // 地址翻译refetch
     .addr_trans_refetch_req      (addr_trans_refetch_req      ),
-    .es_br_flush    (es_br_flush    ),
-    .ds_es_br_op    (ds_es_br_op    ),
-    .ds_es_br_offs  (ds_es_br_offs  )
+    .es_br_flush    (es_br_flush    )
 );
-// EXE stage
+// EX级
 exe_stage #(.TLBNUM(TLBNUM)) exe_stage(
     .clk            (clk            ),
     .reset          (reset          ),
-    //allowin
+    // 流水线握手
     .ms_allowin     (ms_allowin     ),
     .es_allowin     (es_allowin     ),
-    //from ds
+    // 来自ID
     .ds_to_es_valid (ds_to_es_valid ),
     .ds_to_es_bus   (ds_to_es_bus   ),
-    //to ms
+    // 送往MEM
     .es_to_ms_valid (es_to_ms_valid ),
     .es_to_ms_bus   (es_to_ms_bus   ),
-    // data sram interface
+    // 数据SRAM/cache接口
     .data_sram_req  (data_sram_req  ),
     .data_sram_wr   (data_sram_wr   ),
     .data_sram_size (data_sram_size ),
@@ -577,7 +519,6 @@ exe_stage #(.TLBNUM(TLBNUM)) exe_stage(
     .wb_redirect_req(wb_redirect_req),
     .ms_is_ex       (ms_is_ex       ),
     .ws_idle_op      (ws_idle_op     ),
-    .idle_lock       (idle_lock      ),
     .has_int         (has_int        ),
     .es_has_tlb_op  (es_has_tlb_op  ),
     .csr_asid       (csr_asid       ),
@@ -605,33 +546,31 @@ exe_stage #(.TLBNUM(TLBNUM)) exe_stage(
     .s2_mat         (s2_mat         ),
     .s2_d           (s2_d           ),
     .s2_v           (s2_v           ),
-    //CACOP
+    // CACOP/IBAR
     .cacop_valid (cacop_valid),
     .cacop_code  (cacop_code ),
     .ibar_flush  (ibar_flush ),
     // 地址翻译refetch
     .addr_trans_refetch_req(addr_trans_refetch_req),
     .addr_trans_refetch_pc (addr_trans_refetch_pc ),
-    .ds_es_br_op    (ds_es_br_op    ),
-    .ds_es_br_offs  (ds_es_br_offs  ),
     .es_br_flush    (es_br_flush    ),
     .es_br_target   (es_br_target   ),
     .LLbit          (LLbit_fwd      )
 );
-// MEM stage
+// MEM级
 mem_stage mem_stage(
     .clk            (clk            ),
     .reset          (reset          ),
-    //allowin
+    // 流水线握手
     .ws_allowin     (ws_allowin     ),
     .ms_allowin     (ms_allowin     ),
-    //from es
+    // 来自EX
     .es_to_ms_valid (es_to_ms_valid ),
     .es_to_ms_bus   (es_to_ms_bus   ),
-    //to ws
+    // 送往WB
     .ms_to_ws_valid (ms_to_ws_valid ),
     .ms_to_ws_bus   (ms_to_ws_bus   ),
-    //from data-sram
+    // 数据SRAM/cache返回
     .data_sram_rdata(data_sram_rdata),
     .data_sram_data_ok(data_sram_data_ok),
     
@@ -641,34 +580,33 @@ mem_stage mem_stage(
     .wb_redirect_req(wb_redirect_req),
     .ms_is_ex       (ms_is_ex       ),
     .ws_idle_op      (ws_idle_op     ),
-    .idle_lock       (idle_lock      ),
     .ms_csr_we      (ms_csr_we      ),
     .ms_csr_wnum    (ms_csr_wnum    ),
     .ms_has_tlb_op  (ms_has_tlb_op  )
 );
-// WB stage
+// WB级
 wb_stage wb_stage(
     .clk            (clk            ),
     .reset          (reset          ),
-    //allowin
+    // 流水线握手
     .ws_allowin     (ws_allowin     ),
-    //from ms
+    // 来自MEM
     .ms_to_ws_valid (ms_to_ws_valid ),
     .ms_to_ws_bus   (ms_to_ws_bus   ),
-    //to rf: for write back
+    // 写回寄存器堆
     .ws_to_rf_bus   (ws_to_rf_bus   ),
-    //trace debug interface
+    // trace debug接口
     .debug_wb_pc      (debug_wb_pc      ),
     .debug_wb_rf_we   (debug_wb_rf_we   ),
     .debug_wb_rf_wnum (debug_wb_rf_wnum ),
     .debug_wb_rf_wdata(debug_wb_rf_wdata),
     .ws_to_ds_dest    (ws_to_ds_dest    ),
     .ws_to_ds_value   (ws_to_ds_value   ),
-    //ex
+    // 冲刷/IDLE控制
     .wb_redirect_req  (wb_redirect_req  ),
     .has_int          (has_int          ),
     .idle_lock        (idle_lock        ),
-    //to csr(ex)
+    // 提交到CSR的异常/ERTN信息
     .ws_ertn_flush    (ertn_flush       ),
     .ws_ex            (ws_ex            ),
     .ws_pc            (ws_pc            ),
@@ -693,7 +631,7 @@ wb_stage wb_stage(
     .ws_invtlb_asid   (wb_invtlb_asid   ),
     .ws_invtlb_vppn   (wb_invtlb_vppn   ),
     .ws_refetch_flush (ws_refetch_flush  ),
-    // Deferred TLB write outputs from WB stage
+    // WB提交后的TLB管理副作用输出
     .ws_is_tlbwr      (ws_is_tlbwr     ),
     .ws_we_tlbidx     (wb_we_tlbidx    ),
     .ws_we_tlbehi     (wb_we_tlbehi    ),

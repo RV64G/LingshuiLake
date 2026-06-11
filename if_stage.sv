@@ -1,4 +1,3 @@
-`include "mycpu.h"
 `include "mycpu_bus_types.svh"
 
 module if_stage(
@@ -51,13 +50,11 @@ wire        trans_priv_fault;    // 取指地址翻译：TLB命中但PLV权限�
 wire        trans_page_invalid;  // 取指地址翻译：TLB命中但V位无效
 wire        trans_tlb_miss;      // 取指地址翻译：TLB未命中
 wire        fetch_trans_ex;     // 当前nextpc组合算出的取指地址翻译异常
-wire [ 6:0] fetch_trans_ecode;  // 当前nextpc组合算出的取指异常ecode，稍后锁进fs_ecode
+wire [ 5:0] fetch_trans_ecode;  // 当前nextpc组合算出的取指异常ecode，稍后锁进fs_ecode
 
-wire        fetch_addr_adef;     // 取指地址错误ADEF：非对齐或用户态访问高地址
-wire        fetch_priv_adef;     // ADEF子原因：PLV非0时取高地址
-// wire        fetch_paddr_hole_adef;
+wire        fetch_addr_adef;     // 取指地址错误ADEF：LA32R r1p04下只检查PC非4字节对齐
 reg         fs_vaddr_ex;
-reg  [ 6:0] fs_ecode;
+reg  [ 5:0] fs_ecode;
 reg         fs_error_faddr;
 reg  [31:0] fs_badv;
 
@@ -147,7 +144,14 @@ end
 // 4. IF->ID暂存
 // ============================================================================
 // IF->ID总线暂存：IF取到指令但ID暂时不能接收时使用
-fs_to_ds_bus_t fs_to_ds_bus_pack;
+wire fs_to_ds_bus_t fs_to_ds_bus_pack = '{
+    vaddr_ex    : fs_vaddr_ex,
+    ecode       : fs_ecode,
+    badv        : fs_badv,
+    error_faddr : fs_error_faddr,
+    inst        : fs_inst,
+    pc          : fs_pc
+};
 fs_to_ds_bus_t fs_to_ds_bus_r;
 reg            fs_to_ds_bus_r_valid;//记录bus里是否有未被取走的数据，应该和bus_r同生共死
 
@@ -165,13 +169,6 @@ reg            fs_to_ds_bus_r_valid;//记录bus里是否有未被取走的数据
         fs_to_ds_bus_r_valid <= 1'b0;
     end
 end
-
-assign fs_to_ds_bus_pack.vaddr_ex    = fs_vaddr_ex;
-assign fs_to_ds_bus_pack.ecode       = fs_ecode;
-assign fs_to_ds_bus_pack.badv        = fs_badv;
-assign fs_to_ds_bus_pack.error_faddr = fs_error_faddr;
-assign fs_to_ds_bus_pack.inst        = fs_inst;
-assign fs_to_ds_bus_pack.pc          = fs_pc;
 
 assign fs_to_ds_bus = fs_to_ds_bus_r_valid ? fs_to_ds_bus_r
                                             : fs_to_ds_bus_pack;
@@ -205,19 +202,9 @@ assign pre_ready_go = ~cancel_wait_data && inst_fetch_accept;//
 assign nextpc = fetch_redirect_active ? fetch_redirect_pc
               : fetch_fault_pending ? fetch_fault_pc_r
                               : fs_pc + 32'h4;
-// 取指ADEF是架构层面的虚地址异常，只应由虚PC本身决定。
-// 不要把板级物理地址空洞混进这里：NEMU/difftest不会把板级地址空洞建模成CPU取指异常，
-// 而且过早报ADEF可能会盖住真正应该上报的TLBR/PIF/PPI。
-// 下面旧检查先留作提醒；如果以后要防物理地址空洞，应在地址翻译之后拦截SRAM请求，
-// 不应把它或进fetch_addr_adef。
-// assign fetch_paddr_hole_adef = ~fetch_redirect_active && (next_paddr[31:8] == 24'h00f000);
-// ADEF处理“虚PC本身不合法”，优先于TLB类异常：
-//   1. nextpc[1:0] != 0：取指PC非4字节对齐。
-//   2. fetch_priv_adef：当前不是PLV0，却尝试从高半虚地址取指。
-//      这用于保护内核/高地址空间，用户态代码不能直接跳进高半地址执行。
-// fetch_redirect_active期间不报fetch_priv_adef，避免重定向切PC时用中间态误报异常。
-assign fetch_priv_adef = ~fetch_redirect_active && (fetch_trans_csr.crmd_plv != 2'b00) && nextpc[31];
-assign fetch_addr_adef = ~(nextpc[1:0] == 2'b00) | fetch_priv_adef;
+// LA32R r1p04已取消“非PLV0访问高半地址触发地址错误”的指令集限制。
+// 因此ADEF只处理取指PC非4字节对齐；高地址能否访问交给TLB/DMW/直接地址翻译规则决定。
+assign fetch_addr_adef = |nextpc[1:0];
 
 // TLB类取指异常只在没有ADEF时才上报，保证异常优先级为：
 //   ADEF > TLBR/PIF/PPI。
@@ -227,14 +214,67 @@ assign fetch_addr_adef = ~(nextpc[1:0] == 2'b00) | fetch_priv_adef;
 // TODO: 迁移到SystemVerilog struct时，把fetch_addr_adef/fetch_trans_ex/fetch_trans_ecode
 //       合成统一的取指异常包，例如{valid, ecode, badv}，减少IF->ID手写bus字段。
 assign fetch_trans_ex = (trans_tlb_miss | trans_page_invalid | trans_priv_fault) && ~fetch_addr_adef;
-assign fetch_trans_ecode = trans_tlb_miss     ? 7'h3f
-                         : trans_page_invalid ? 7'h03
-                         : trans_priv_fault   ? 7'h07
-                                              : 7'h00;
+assign fetch_trans_ecode = trans_tlb_miss     ? 6'h3f
+                         : trans_page_invalid ? 6'h03
+                         : trans_priv_fault   ? 6'h07
+                                              : 6'h00;
 
 // ============================================================================
-// 6. 虚实地址翻译
+// 6. IF流水寄存器
 // ============================================================================
+always @(posedge clk) begin
+    if (reset) begin
+        fs_vaddr_ex     <= 1'b0;
+        fs_ecode        <= 6'b0;
+        fs_error_faddr  <= 1'b0;
+        fs_badv         <= 32'b0;
+    end
+    else if (to_fs_valid & fs_allowin) begin
+        fs_vaddr_ex     <= fetch_trans_ex;
+        fs_ecode        <= fetch_trans_ecode;
+        fs_error_faddr  <= fetch_addr_adef;
+        // BADV只在fs_error_faddr/fs_vaddr_ex置位时才有意义。
+        // 这里无条件保存nextpc，可以避免“异常 ? nextpc : 0”的长组合逻辑被映射到该寄存器复位端。
+        fs_badv         <= nextpc;
+    end
+end
+
+always @(posedge clk) begin
+    if (reset) begin
+        fs_valid <= 1'b0;
+    end
+    else if(fetch_ctrl.cancel_req) begin
+        // 前端路径被redirect/cancel判定作废，IF级已经持有的指令不能再流向ID。
+        fs_valid <= 1'b0;
+    end
+    else if (fs_allowin) begin
+        fs_valid <= to_fs_valid;
+    end
+
+    if (reset) begin
+        fs_pc <= 32'h1bfffffc;  // 复位后顺序+4得到启动PC 0x1c000000
+    end
+    else if (to_fs_valid & fs_allowin) begin
+        fs_pc <= nextpc;
+    end
+end
+
+// ============================================================================
+// 7. 指令SRAM/cache请求输出
+// ============================================================================
+// fetch_ctrl.cancel_req本拍挡住新请求，避免刚收到redirect时还按旧nextpc发出取指。
+// fetch_ctrl.hold_req用于IDLE等主动暂停；异常/IDLE期间还要避免CSR CRMD等状态未更新时误用旧翻译模式。
+assign inst_sram_req   = fs_allowin && ~fetch_ctrl.cancel_req && ~fetch_ctrl.hold_req
+                       && ~inst_req_pending;
+assign inst_sram_addr  = next_paddr;
+
+assign fs_inst         = inst_sram_rdata;
+
+// ============================================================================
+// 8. 取指地址翻译/TLB裁剪边界
+// ============================================================================
+// 这一段集中处理IF级nextpc的VA->PA翻译、TLB查询端口0和DMW。
+// 后续若按测试集裁掉MMU/TLB，优先从这里和上方fetch_trans_*异常生成逻辑一起包宏。
 vaddr_trans inst_vaddr(
     .crmd_da      (fetch_trans_csr.crmd_da  ),
     .crmd_pg      (fetch_trans_csr.crmd_pg  ),
@@ -270,58 +310,7 @@ vaddr_trans inst_vaddr(
     .ex_plv       (trans_priv_fault   ),
     .ex_v         (trans_page_invalid ),
     .ex_d         (          ),
-    .miss         (trans_tlb_miss  )
+    .miss         (trans_tlb_miss     )
 );
-
-// ============================================================================
-// 7. IF流水寄存器
-// ============================================================================
-always @(posedge clk) begin
-    if (reset) begin
-        fs_vaddr_ex     <= 1'b0;
-        fs_ecode        <= 7'b0;
-        fs_error_faddr  <= 1'b0;
-        fs_badv         <= 32'b0;
-    end
-    else if (to_fs_valid & fs_allowin) begin
-        fs_vaddr_ex     <= fetch_trans_ex;
-        fs_ecode        <= fetch_trans_ecode;
-        fs_error_faddr  <= fetch_addr_adef;
-        // BADV只在fs_error_faddr/fs_vaddr_ex置位时才有意义。
-        // 这里无条件保存nextpc，可以避免“异常 ? nextpc : 0”的长组合逻辑被映射到该寄存器复位端。
-        fs_badv         <= nextpc;
-    end
-end
-
-always @(posedge clk) begin
-    if (reset) begin
-        fs_valid <= 1'b0;
-    end
-    else if(fetch_ctrl.cancel_req) begin
-        // 前端路径被redirect/cancel判定作废，IF级已经持有的指令不能再流向ID。
-        fs_valid <= 1'b0;
-    end
-    else if (fs_allowin) begin
-        fs_valid <= to_fs_valid;
-    end
-
-    if (reset) begin
-        fs_pc <= 32'h1bfffffc;  // 复位后顺序+4得到启动PC 0x1c000000
-    end
-    else if (to_fs_valid & fs_allowin) begin
-        fs_pc <= nextpc;
-    end
-end
-
-// ============================================================================
-// 8. 指令SRAM/cache请求输出
-// ============================================================================
-// fetch_ctrl.cancel_req本拍挡住新请求，避免刚收到redirect时还按旧nextpc发出取指。
-// fetch_ctrl.hold_req用于IDLE等主动暂停；异常/IDLE期间还要避免CSR CRMD等状态未更新时误用旧翻译模式。
-assign inst_sram_req   = fs_allowin && ~fetch_ctrl.cancel_req && ~fetch_ctrl.hold_req
-                       && ~inst_req_pending;
-assign inst_sram_addr  = next_paddr;
-
-assign fs_inst         = inst_sram_rdata;
 
 endmodule

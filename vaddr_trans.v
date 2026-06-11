@@ -88,6 +88,6 @@ assign mem_type = is_drct ? crmd_datm[0]
                 : is_dmw0 ? dmw0_mat[0]
                 : is_dmw1 ? dmw1_mat[0]
                 : is_tlb  ? s_mat[0]
-                          : 32'b0;
+                          : 1'b0;
 
 endmodule

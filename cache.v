@@ -407,6 +407,10 @@ always @(*) begin
                 main_next_state = IDLE;
             end
         end
+        default: begin
+            // 非法状态自恢复；正常状态枚举不会走到这里。
+            main_next_state = IDLE;
+        end
     endcase
 end
     // operations
@@ -625,7 +629,17 @@ always @(posedge clk) begin
                             // also fix dcache double-commit after csrxchg CRMD.
                             data_ok_f <= 1'b0;
                     end
+                    default: begin
+                            // refill_bank_we只允许0000/0001/0010/0100/1000；
+                            // 非法编码丢弃当前refill进度，避免卡在REFILL。
+                            refill_bank_we <= 4'b0000;
+                            refill_wdata   <= 32'h0000;
+                            data_ok_f      <= 1'b0;
+                    end
                 endcase
+            end
+            default: begin
+                // main_state非法时，组合FSM会把下一状态拉回IDLE。
             end
         endcase
         // State transition at end of block — ensures case() above reads OLD main_state

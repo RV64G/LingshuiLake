@@ -133,7 +133,7 @@ TLB 的具体组织如下：
 
 地址转换异常按优先级输出：TLB miss、页无效、权限不足、脏位不允许写，并将 BADV/TLBEHI 等 CSR 更新推迟到 WB 的异常提交点。
 
-`tlb_commit.v`、`tlb_write_ctrl.v`、`random_index.v` 支撑 `TLBWR/TLBFILL/TLBRD/TLBSRCH/INVTLB` 的提交、随机索引和 CSR 回写。
+`tlb_commit.v`、`random_index.v` 支撑 `TLBWR/TLBFILL/TLBRD/TLBSRCH/INVTLB` 的提交、随机索引和 CSR 回写。
 
 ### 3.6 Cache 与访存系统
 
@@ -255,13 +255,13 @@ CPU 提供 Chiplab 写回 trace：
 | 执行级 | `exe_stage.v` | ALU、访存地址生成、分支判定、地址转换、异常初判 |
 | 访存级 | `mem_stage.v` | load 数据整理、访存等待、异常/提交信息传递 |
 | 写回级 | `wb_stage.v` | GPR 写回、CSR/TLB 精确提交、IDLE/LLbit/Difftest |
-| 整数 ALU | `alu.v` | 基础算术逻辑和移位 |
+| 整数 ALU | `alu.sv` | 基础算术逻辑和移位 |
 | 乘除法单元 | `md_alu.v`、`div_ip_wrap.v` | 乘法流水、除法 IP 包装 |
 | 通用寄存器堆 | `regfile.v` | 32 个 GPR 读写 |
 | CSR 寄存器堆 | `CSR_regfile.v`、`csr_addr_decoder.v` | 系统 CSR、异常入口、中断、定时器 |
 | 地址转换 | `vaddr_trans.v` | 直连、DMW、TLB 转换和权限异常 |
 | TLB | `tlb.v`、`tlb_entry.v` | 32 项 TLB，多查找端口、读写、失效 |
-| TLB 控制 | `tlb_commit.v`、`tlb_write_ctrl.v`、`random_index.v` | TLB 指令提交和随机索引 |
+| TLB 控制 | `tlb_commit.v`、`random_index.v` | TLB 指令提交和随机索引 |
 | Cache 包装 | `core_Cache_wrap.v` | CPU SRAM 接口到 I/D Cache、cached/uncached 路由 |
 | Cache | `cache.v`、`TAGV_RAM.v`、`DATA_BANK_RAM.v` | ICache/DCache、替换、写回、CACOP/IBAR |
 | AXI 桥 | `sram_axi_bridge_2x1.v` | I/D 两路 Cache 请求到 AXI |

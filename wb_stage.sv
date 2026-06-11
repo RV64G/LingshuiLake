@@ -1,72 +1,47 @@
-`include "mycpu.h"
 `include "mycpu_bus_types.svh"
-// ============================================================================
-// wb_stage.sv — Modified from exp23-old for the following fixes:
-//
-// A. Deferred TLB write commit
-//    All TLB write fields arrive through pipeline bus. Commit ONLY when
-//    ws_valid && !ws_ex_f && !ws_ertn_flush_f (precise exception safety).
-//    Outputs: ws_is_tlbwr, ws_we_tlbidx/ehi/elo0/elo1/asid with full entry.
-//
-// B. Precise CSR commit
-//    ws_csr_we, ws_csr_wnum, ws_csr_wdata — only asserted on clean commit.
-//    Prevents speculative CSR writes from instructions that later except.
-//
-// C. ll.w/sc.w atomic commit
-//    ws_inst_ll_w, ws_inst_sc_w asserted only on clean commit.
-//    LLbit set by ll.w, cleared by ERTN (unless KLO), WCLLB, or sc.w.
-//
-// D. IDLE instruction support
-//    ws_idle_op output (IDLE commit), idle_lock output (pipeline halt).
-//    idle_lock_r: set by ws_idle_op, cleared by has_int (interrupt wakeup).
-//
-// E. Difftest outputs
-//    ws_is_cnt_inst, ws_is_csr_rstat, ws_is_tlbfill, ws_tlbfill_index,
-//    ws_data_addr_pa (physical address for load/store events).
-//
-// F. Pipeline bus expansion
-//    Extracts ~330 bits from ms_to_ws_bus_r for all deferred fields.
-// ============================================================================
+// WB级：唯一的精确提交点。
+// CSR写、LL/SC状态、IDLE进入、TLB写/失效都在这里用ws_valid和异常/ERTN门控后生效。
+// TLB相关字段集中放在“TLB提交裁剪边界”附近，方便后续按测试集裁掉MMU/TLB管理逻辑。
 
 module wb_stage(
     input  wire                         clk           ,
     input  wire                         reset         ,
-    //allowin
+    // 流水线握手
     output wire                         ws_allowin    ,
-    //from ms
+    // 来自MEM级
     input  wire                         ms_to_ws_valid,
     input  wire ms_to_ws_bus_t          ms_to_ws_bus  ,
-    //to rf: for write back
+    // 写回寄存器堆
     output wire ws_to_rf_bus_t          ws_to_rf_bus  ,
-    //trace debug interface
+    // trace debug接口
     output wire[31:0] debug_wb_pc      ,
     output wire[ 3:0] debug_wb_rf_we   ,
     output wire[ 4:0] debug_wb_rf_wnum ,
     output wire[31:0] debug_wb_rf_wdata,
-    //to ds(stall)
+    // 送回ID做前递/阻塞判断
     output wire[ 4:0] ws_to_ds_dest ,
     output wire[31:0] ws_to_ds_value,
-    //ex
+    // 冲刷/IDLE控制
     input  wire       wb_redirect_req         ,
     input  wire       has_int       ,
     output wire       idle_lock     ,
-    //to csr(exception)
+    // 提交到CSR的异常/ERTN信息
     output wire[31:0] ws_pc         ,
-    output wire[ 6:0] ws_ecode      ,
+    output wire[ 5:0] ws_ecode      ,
     output wire[ 8:0] ws_esubcode   ,
     output wire       ws_ex         ,
     output wire       ws_ertn_flush ,
     output wire[31:0] ws_badv       ,
     output wire       vaddr_ex      ,
     output wire       error_addr    ,
-    // ll/sc commit signals
+    // ll/sc提交信号
     output wire       ws_inst_ll_w  ,
     output wire       ws_inst_sc_w  ,
-    // CSR write (deferred from EXE to WB for precise commit)
+    // CSR精确提交写口
     output wire       ws_csr_we     ,
     output wire[15:0] ws_csr_wnum   ,
     output wire[31:0] ws_csr_wdata  ,
-    // Difftest pipeline signals
+    // difftest提交信息
     output wire       ws_is_cnt_inst ,
     output wire       ws_is_csr_rstat,
     output wire       ws_is_tlbfill  ,
@@ -77,9 +52,9 @@ module wb_stage(
     output wire [9:0] ws_invtlb_asid ,
     output wire[18:0] ws_invtlb_vppn ,
     output wire       ws_refetch_flush,
-    // IDLE instruction output
+    // IDLE提交输出
     output wire       ws_idle_op     ,
-    // Deferred TLB write outputs (committed at WB stage)
+    // TLB管理副作用提交输出
     output wire         ws_is_tlbwr  ,
     output wire         ws_we_tlbidx ,
     output wire         ws_we_tlbehi ,
@@ -99,119 +74,73 @@ reg         ws_valid;
 wire        ws_ready_go;
 
 ms_to_ws_bus_t ms_to_ws_bus_r;
-wire        ws_gr_we;
-wire [ 4:0] ws_dest;
-wire [31:0] ws_final_result;
-wire [31:0] ws_data_addr_pa;
-wire ws_res_from_mem_f;
-wire [31:0] ws_st_data;
-wire [ 7:0] ws_inst_st_en;
-wire [31:0] ws_st_vaddr;
-wire ws_ex_f;
-wire ws_ertn_flush_f;
-wire ws_inst_ll_w_f;
-wire ws_inst_sc_w_f;
-wire        ws_csr_we_f;
-wire [15:0] ws_csr_wnum_f;
-wire [31:0] ws_csr_wdata_f;
-wire        ws_is_cnt_inst_f;
-wire        ws_is_csr_rstat_f;
-wire        ws_is_tlbfill_f;
-wire [`TLB_IDX_W -1:0] ws_tlbfill_index_f;
-wire        ws_invtlb_f;
-wire [ 4:0] ws_invtlb_op_f;
-wire [ 9:0] ws_invtlb_asid_f;
-wire [18:0] ws_invtlb_vppn_f;
-// Deferred TLB write fields from pipeline
-wire        ws_is_tlbwr_f;
-wire        ws_we_tlbidx_f;
-wire        ws_we_tlbehi_f;
-wire        ws_we_tlbelo0_f;
-wire        ws_we_tlbelo1_f;
-wire        ws_we_asid_f;
-wire        ws_tlb_ne_f;
-wire [`TLB_IDX_W -1:0] ws_tlb_index_f;
-wire [18:0] ws_tlb_vppn_f;
-wire [ 5:0] ws_tlb_ps_f;
-wire [ 9:0] ws_tlb_asid_f;
-wire        ws_tlb_g_f;
-wire [19:0] ws_tlb_ppn0_f;
-wire [ 1:0] ws_tlb_plv0_f;
-wire [ 1:0] ws_tlb_mat0_f;
-wire        ws_tlb_d0_f;
-wire        ws_tlb_v0_f;
-wire [19:0] ws_tlb_ppn1_f;
-wire [ 1:0] ws_tlb_plv1_f;
-wire [ 1:0] ws_tlb_mat1_f;
-wire        ws_tlb_d1_f;
-wire        ws_tlb_v1_f;
-wire        ws_idle_f;
+wire        ws_gr_we = ms_to_ws_bus_r.gr_we;
+wire [ 4:0] ws_dest = ms_to_ws_bus_r.dest;
+wire [31:0] ws_final_result = ms_to_ws_bus_r.final_result;
+wire [31:0] ws_data_addr_pa = ms_to_ws_bus_r.data_addr_pa;
+wire ws_res_from_mem_f = ms_to_ws_bus_r.res_from_mem;
+wire [31:0] ws_st_data = ms_to_ws_bus_r.st_data;
+wire [ 7:0] ws_inst_st_en = ms_to_ws_bus_r.inst_st_en;
+wire [31:0] ws_st_vaddr = ms_to_ws_bus_r.st_vaddr;
+wire ws_ex_f = ms_to_ws_bus_r.ex;
+wire ws_ertn_flush_f = ms_to_ws_bus_r.ertn_flush;
+wire ws_inst_ll_w_f = ms_to_ws_bus_r.inst_ll_w;
+wire ws_inst_sc_w_f = ms_to_ws_bus_r.inst_sc_w;
+wire        ws_csr_we_f = ms_to_ws_bus_r.csr_we;
+wire [15:0] ws_csr_wnum_f = ms_to_ws_bus_r.csr_wnum;
+wire [31:0] ws_csr_wdata_f = ms_to_ws_bus_r.csr_wdata;
+wire        ws_is_cnt_inst_f = ms_to_ws_bus_r.is_cnt_inst;
+wire        ws_is_csr_rstat_f = ms_to_ws_bus_r.is_csr_rstat;
+wire        ws_is_tlbfill_f = ms_to_ws_bus_r.is_tlbfill;
+wire [`TLB_IDX_W -1:0] ws_tlbfill_index_f = ms_to_ws_bus_r.tlbfill_index;
+wire        ws_invtlb_f = ms_to_ws_bus_r.invtlb;
+wire [ 4:0] ws_invtlb_op_f = ms_to_ws_bus_r.invtlb_op;
+wire [ 9:0] ws_invtlb_asid_f = ms_to_ws_bus_r.invtlb_asid;
+wire [18:0] ws_invtlb_vppn_f = ms_to_ws_bus_r.invtlb_vppn;
+// TLB提交裁剪边界：来自流水线的TLB管理字段，只能在WB干净提交时真正生效。
+wire        ws_is_tlbwr_f = ms_to_ws_bus_r.is_tlbwr;
+wire        ws_we_tlbidx_f = ms_to_ws_bus_r.we_tlbidx;
+wire        ws_we_tlbehi_f = ms_to_ws_bus_r.we_tlbehi;
+wire        ws_we_tlbelo0_f = ms_to_ws_bus_r.we_tlbelo0;
+wire        ws_we_tlbelo1_f = ms_to_ws_bus_r.we_tlbelo1;
+wire        ws_we_asid_f = ms_to_ws_bus_r.we_asid;
+wire        ws_tlb_ne_f = ms_to_ws_bus_r.tlb_ne;
+wire [`TLB_IDX_W -1:0] ws_tlb_index_f = ms_to_ws_bus_r.tlb_index;
+wire [18:0] ws_tlb_vppn_f = ms_to_ws_bus_r.tlb_vppn;
+wire [ 5:0] ws_tlb_ps_f = ms_to_ws_bus_r.tlb_ps;
+wire [ 9:0] ws_tlb_asid_f = ms_to_ws_bus_r.tlb_asid;
+wire        ws_tlb_g_f = ms_to_ws_bus_r.tlb_g;
+wire [19:0] ws_tlb_ppn0_f = ms_to_ws_bus_r.tlb_ppn0;
+wire [ 1:0] ws_tlb_plv0_f = ms_to_ws_bus_r.tlb_plv0;
+wire [ 1:0] ws_tlb_mat0_f = ms_to_ws_bus_r.tlb_mat0;
+wire        ws_tlb_d0_f = ms_to_ws_bus_r.tlb_d0;
+wire        ws_tlb_v0_f = ms_to_ws_bus_r.tlb_v0;
+wire [19:0] ws_tlb_ppn1_f = ms_to_ws_bus_r.tlb_ppn1;
+wire [ 1:0] ws_tlb_plv1_f = ms_to_ws_bus_r.tlb_plv1;
+wire [ 1:0] ws_tlb_mat1_f = ms_to_ws_bus_r.tlb_mat1;
+wire        ws_tlb_d1_f = ms_to_ws_bus_r.tlb_d1;
+wire        ws_tlb_v1_f = ms_to_ws_bus_r.tlb_v1;
+wire        ws_idle_f = ms_to_ws_bus_r.idle;
 
-assign {ws_invtlb_f    ,
-	        ws_invtlb_op_f ,
-	        ws_invtlb_asid_f,
-	        ws_invtlb_vppn_f,
-	        ws_st_data     ,  //385:354
-	        ws_inst_st_en  ,  //353:346
-	        ws_st_vaddr    ,  //345:314
-	        ws_data_addr_pa ,  //313:282
-        ws_res_from_mem_f,//281
-        ws_idle_f       ,  //280
-        // Deferred TLB write data (100 bits) [279:180]
-        ws_is_tlbwr_f  ,  //279
-        ws_we_tlbidx_f ,  //278
-        ws_we_tlbehi_f ,  //277
-        ws_we_tlbelo0_f,  //276
-        ws_we_tlbelo1_f,  //275
-        ws_we_asid_f   ,  //274
-        ws_tlb_ne_f    ,  //273
-        ws_tlb_index_f ,  //272:269
-        ws_tlb_vppn_f  ,  //267:249
-        ws_tlb_ps_f    ,  //248:243
-        ws_tlb_asid_f  ,  //242:233
-        ws_tlb_g_f     ,  //232
-        ws_tlb_ppn0_f  ,  //231:212
-        ws_tlb_plv0_f  ,  //211:210
-        ws_tlb_mat0_f  ,  //209:208
-        ws_tlb_d0_f    ,  //207
-        ws_tlb_v0_f    ,  //206
-        ws_tlb_ppn1_f  ,  //205:186
-        ws_tlb_plv1_f  ,  //185:184
-        ws_tlb_mat1_f  ,  //183:182
-        ws_tlb_d1_f    ,  //181
-        ws_tlb_v1_f    ,  //180
-        // Existing fields [179:0]
-        ws_tlbfill_index_f,//179:176
-        ws_is_tlbfill_f ,  //175:175
-        ws_is_csr_rstat_f,  //174:174
-        ws_is_cnt_inst_f ,  //173:173
-        ws_csr_wdata_f  ,  //172:141
-        ws_csr_wnum_f   ,  //140:125
-        ws_csr_we_f     ,  //124:124
-        ws_inst_ll_w_f  ,  //123:123
-        ws_inst_sc_w_f  ,  //122:122
-        vaddr_ex       ,  //121:121
-        ws_badv        ,  //120:89
-        error_addr     ,  //88:88
-        ws_esubcode    ,  //87:79
-        ws_ecode       ,  //78:72
-        ws_ex_f        ,  //71:71
-        ws_ertn_flush_f,  //70:70
-        ws_gr_we       ,  //69:69
-        ws_dest        ,  //68:64
-        ws_final_result,  //63:32
-        ws_pc             //31:0
-       } = ms_to_ws_bus_r;
+assign vaddr_ex    = ms_to_ws_bus_r.vaddr_ex;
+assign ws_badv     = ms_to_ws_bus_r.badv;
+assign error_addr  = ms_to_ws_bus_r.error_addr;
+assign ws_esubcode = ms_to_ws_bus_r.esubcode;
+assign ws_ecode    = ms_to_ws_bus_r.ecode;
+assign ws_pc       = ms_to_ws_bus_r.pc;
 assign ws_ex         = ws_valid && ws_ex_f;
 assign ws_ertn_flush = ws_valid && ws_ertn_flush_f;
-// ll.w/sc.w commit when instruction retires without exception
+
+// ll.w/sc.w只在正常提交时更新LLbit相关状态。
 assign ws_inst_ll_w  = ws_valid && ws_inst_ll_w_f && !ws_ex_f && !ws_ertn_flush_f;
 assign ws_inst_sc_w  = ws_valid && ws_inst_sc_w_f && !ws_ex_f && !ws_ertn_flush_f;
-// CSR write at commit (WB stage) for precise timing
+
+// CSR写在WB提交，避免异常/冲刷后的年轻指令提前改CSR。
 assign ws_csr_we    = ws_valid && ws_csr_we_f && !ws_ex_f && !ws_ertn_flush_f;
 assign ws_csr_wnum  = ws_csr_wnum_f;
 assign ws_csr_wdata = ws_csr_wdata_f;
-// Difftest: valid only on normal commit (no exception/ERTN)
+
+// difftest提交事件只统计无异常/无ERTN的普通退休指令。
 assign ws_is_cnt_inst  = ws_valid && ws_is_cnt_inst_f  && !ws_ex_f && !ws_ertn_flush_f;
 assign ws_is_csr_rstat = ws_valid && ws_is_csr_rstat_f && !ws_ex_f && !ws_ertn_flush_f;
 assign ws_is_tlbfill   = ws_valid && ws_is_tlbfill_f   && !ws_ex_f && !ws_ertn_flush_f;
@@ -222,19 +151,16 @@ assign ws_invtlb_asid  = ws_invtlb_asid_f;
 assign ws_invtlb_vppn  = ws_invtlb_vppn_f;
 assign ws_idle_op = ws_idle_f && ws_valid && !ws_ex_f && !ws_ertn_flush_f;
 
-// Commit-stage refetch for TLB-management side effects.  TLBWR/TLBFILL/INVTLB
-// change the table at WB; TLBRD/TLBSRCH update TLB-related CSRs.  Younger work
-// may have been fetched or translated against the pre-commit state, so discard
-// it and restart at the next instruction after the management op commits.
+// TLB管理指令在WB提交后会改变TLB表项或TLB相关CSR。
+// 年轻指令可能已经按旧状态取指/翻译，所以提交后要求前端从下一条重新取。
 assign ws_refetch_flush = ws_valid && !ws_ex_f && !ws_ertn_flush_f
                        && (ws_is_tlbwr_f || ws_is_tlbfill_f || ws_invtlb_f
                         || ws_we_tlbidx_f || ws_we_tlbehi_f
                         || ws_we_tlbelo0_f || ws_we_tlbelo1_f
                         || ws_we_asid_f);
 
-// IDLE lock: halt pipeline until interrupt wakes CPU.
-// idle_lock_r is set by ws_idle_op (which stays stable because we don't
-// flush ws_valid on IDLE). Cleared by has_int to wake the CPU.
+// IDLE提交后进入等待中断状态；IF看到idle_lock后暂停取指，has_int到来后唤醒。
+// 不能提前在IF凭has_int伪造异常入口，因为CSR异常状态必须等真正异常提交后才可靠。
 reg idle_lock_r;
 always @(posedge clk) begin
     if (reset)
@@ -245,10 +171,7 @@ always @(posedge clk) begin
         idle_lock_r <= 1'b0;
 end
 assign idle_lock = idle_lock_r;
-
-
-
-// Deferred TLB write: commit at WB stage, gated by valid & no exception/ERTN
+// TLB提交裁剪边界：TLBWR/TLBFILL/INVTLB和TLB相关CSR写回都必须在WB干净提交后才生效。
 wire ws_tlb_commit = ws_valid && !ws_ex_f && !ws_ertn_flush_f;
 assign ws_is_tlbwr   = ws_is_tlbwr_f  & ws_tlb_commit;
 assign ws_we_tlbidx  = ws_we_tlbidx_f & ws_tlb_commit;
@@ -256,27 +179,25 @@ assign ws_we_tlbehi  = ws_we_tlbehi_f & ws_tlb_commit;
 assign ws_we_tlbelo0 = ws_we_tlbelo0_f & ws_tlb_commit;
 assign ws_we_tlbelo1 = ws_we_tlbelo1_f & ws_tlb_commit;
 assign ws_we_asid    = ws_we_asid_f   & ws_tlb_commit;
-// Reconstruct wd_* from raw fields
+// 按CSR寄存器格式重组写回数据。
 assign ws_wd_tlbidx  = {ws_tlb_ne_f, 1'b0, ws_tlb_ps_f, 19'b0, ws_tlb_index_f};
 assign ws_wd_tlbehi  = {ws_tlb_vppn_f, 13'b0};
-assign ws_wd_tlbelo0 = {ws_tlb_ppn0_f, 1'b0, ws_tlb_g_f, ws_tlb_mat0_f, ws_tlb_plv0_f, ws_tlb_d0_f, ws_tlb_v0_f};
-assign ws_wd_tlbelo1 = {ws_tlb_ppn1_f, 1'b0, ws_tlb_g_f, ws_tlb_mat1_f, ws_tlb_plv1_f, ws_tlb_d1_f, ws_tlb_v1_f};
+assign ws_wd_tlbelo0 = {4'b0, ws_tlb_ppn0_f, 1'b0, ws_tlb_g_f, ws_tlb_mat0_f, ws_tlb_plv0_f, ws_tlb_d0_f, ws_tlb_v0_f};
+assign ws_wd_tlbelo1 = {4'b0, ws_tlb_ppn1_f, 1'b0, ws_tlb_g_f, ws_tlb_mat1_f, ws_tlb_plv1_f, ws_tlb_d1_f, ws_tlb_v1_f};
 assign ws_wd_asid    = {22'b0, ws_tlb_asid_f};
 assign ws_to_ds_dest = ws_valid ? ws_dest : 5'b0;
 
 wire        rf_we;
 wire [4 :0] rf_waddr;
 wire [31:0] rf_wdata;
-	assign ws_to_rf_bus.rf_we    = rf_we;
-	assign ws_to_rf_bus.rf_waddr = rf_waddr;
-	assign ws_to_rf_bus.rf_wdata = rf_wdata;
+assign ws_to_rf_bus.rf_we    = rf_we;
+assign ws_to_rf_bus.rf_waddr = rf_waddr;
+assign ws_to_rf_bus.rf_wdata = rf_wdata;
 
 assign ws_to_ds_value = ws_final_result;
 
-//���������ź�
+// WB级永远一拍可提交；IDLE导致的后端排空由MEM的ms_to_ws_valid门控完成。
 assign ws_ready_go = 1'b1;
-// ws_allowin: ungated. When IDLE fires, ms_to_ws_valid is gated in MEM stage
-// (!ws_idle_op), so ws_valid naturally goes to 0 without needing a WB gate.
 assign ws_allowin  = !ws_valid || ws_ready_go;
 always @(posedge clk) begin
     if (reset) begin
@@ -288,7 +209,7 @@ always @(posedge clk) begin
     else if (ws_allowin) begin
         ws_valid <= ms_to_ws_valid;
     end
-    if (reset) begin //ws_ex��ertn_flush��ʼ��Ϊ0
+    if (reset) begin
         ms_to_ws_bus_r <= '{default: '0};
     end
     else if (ms_to_ws_valid && ws_allowin) begin
@@ -300,7 +221,7 @@ assign rf_we    = ws_gr_we && ws_valid && !ws_ex_f && !ws_ertn_flush_f;
 assign rf_waddr = ws_dest;
 assign rf_wdata = ws_final_result;
 
-// debug info generate
+// debug信息
 assign debug_wb_pc       = ws_pc;
 assign debug_wb_rf_we   = {4{rf_we}};
 assign debug_wb_rf_wnum  = ws_dest;

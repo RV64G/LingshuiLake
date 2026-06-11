@@ -47,7 +47,7 @@ module CSR_regfile(
     input  wire        ertn_flush , // from ws inst_ertn
     input  wire        wb_ex      , // from ws
     input  wire [31:0] wb_pc      , // ���������ָ��pc������era
-    input  wire [ 6:0] wb_ecode   , // from ws
+    input  wire [ 5:0] wb_ecode   , // from ws
     input  wire [ 8:0] wb_esubcode, // from ws
     input  wire [31:0] wb_badv    ,
     input  wire        vaddr_ex   ,
@@ -233,14 +233,14 @@ always @(posedge clk) begin
         rf[5'h13][31:0] <= 32'h000a0000; // ASIDBITS = 10
     end
     // 1.1 TLB miss ex
-    else if(wb_ex && (wb_ecode == 7'h3f)) begin
+    else if(wb_ex && (wb_ecode == 6'h3f)) begin
         rf[5'h01][1:0] <= 2'b00;         //CRMD.PLV=0
         rf[5'h01][2]   <= 1'b0;          //CRMD.IE=0
         rf[5'h01][3]   <= 1'b1;          //CRMD.DA = 1
         rf[5'h01][4]   <= 1'b0;          //CRMD.PG = 0
         rf[5'h02][1:0] <= rf[5'h01][1:0];//PRMD.PPLV=CRMD.PLV_temp
         rf[5'h02][2]   <= rf[5'h01][2];  //PRMD.PIE=CRMD.IE_temp
-        rf[5'h04][21:16] <= wb_ecode;    //EState.Ecode=wb_ecode
+        rf[5'h04][21:16] <= wb_ecode;      // EState.Ecode是6位
         rf[5'h04][30:22] <= wb_esubcode; //EState.Esubcode=wb_esubcode
         rf[5'h05][31: 0] <= wb_pc;       //ERA=wb_pc (TLB refill never SYS/BRK)
         if (error_addr) begin
@@ -251,12 +251,12 @@ always @(posedge clk) begin
         end
     end
     // 1.2wb_ex
-    else if(wb_ex && (wb_ecode != 7'h3f)) begin 
+    else if(wb_ex && (wb_ecode != 6'h3f)) begin 
         rf[5'h01][1:0] <= 2'b00;         //CRMD.PLV=0
         rf[5'h01][2]   <= 1'b0;          //CRMD.IE=0
         rf[5'h02][1:0] <= rf[5'h01][1:0];//PRMD.PPLV=CRMD.PLV_temp
         rf[5'h02][2]   <= rf[5'h01][2];  //PRMD.PIE=CRMD.IE_temp
-        rf[5'h04][21:16] <= wb_ecode;    //EState.Ecode=wb_ecode
+        rf[5'h04][21:16] <= wb_ecode;      // EState.Ecode是6位
         rf[5'h04][30:22] <= wb_esubcode; //EState.Esubcode=wb_esubcode
         // ERA = PC for all exceptions (handler adjusts for SYS/BRK if needed)
         rf[5'h05][31: 0] <= wb_pc;
@@ -414,8 +414,8 @@ end
 //vectored exception entry
 wire [2:0]  ecfg_vs = rf[5'h03][18:16]; // ECFG.VS
 wire [3:0]  vs_shift = {1'b0, ecfg_vs} + 4'd2; // shift = VS + 2
-wire [31:0] eentry_vec_offset = (ecfg_vs != 3'b0) ? ({25'b0, wb_ecode} << vs_shift) : 32'b0;
-assign ex_entry = wb_ex      ? ((wb_ecode == 7'h3f) ? rf[5'h14]  //TLBRENTRY
+wire [31:0] eentry_vec_offset = (ecfg_vs != 3'b0) ? ({26'b0, wb_ecode} << vs_shift) : 32'b0;
+assign ex_entry = wb_ex      ? ((wb_ecode == 6'h3f) ? rf[5'h14]  //TLBRENTRY
                                                     : rf[5'h07] + eentry_vec_offset) //EENTRY+vec
                 : ertn_flush ? rf[5'h05]//current ERA
                              : 32'b0;   //default 0

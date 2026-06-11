@@ -209,11 +209,15 @@ wire r_req;
 // request source: if a slot already holds a request with that ID, reject.
 wire icache_already_pending = (r1_valid && r1_id==4'b0) || (r2_valid && r2_id==4'b0);
 wire dcache_already_pending = (r1_valid && r1_id==4'b1) || (r2_valid && r2_id==4'b1);
-assign r_req_d = ~reading && cache_data_req & ~cache_data_wr & ~dcache_already_pending;
-assign r_req_i = ~reading && cache_inst_req & ~cache_inst_wr & ~icache_already_pending;
-assign r_req   = (r_req_d || r_req_i) && ~busy;
+wire read_slots_full = r1_valid & r2_valid;
+wire data_read_candidate = cache_data_req & ~cache_data_wr & ~dcache_already_pending;
+wire inst_read_candidate = cache_inst_req & ~cache_inst_wr & ~icache_already_pending;
+wire data_read_write_conflict = wr_valid && data_read_candidate && (cache_data_rd_addr == awaddr_r);
+assign r_req_d = ~read_slots_full && data_read_candidate && ~data_read_write_conflict;
+assign r_req_i = ~read_slots_full && ~data_read_candidate && inst_read_candidate;
+assign r_req   = r_req_d || r_req_i;
 wire [ 3:0] sram_id;
-wire [ 3:0] sram_size;
+wire [ 2:0] sram_size;
 assign sram_id   = r_req_d ? 4'b1 : 4'b0;
 assign sram_size = r_req_d ? cache_data_rd_size  // Bug17: use actual size for data reads
                  : r_req_i ? 3'b010              // ICache: always word
@@ -226,8 +230,8 @@ assign cache_r_len = r_req_d ? cache_data_rd_len
                              : 8'b0;
 
 //w/r states
-assign reading = r1_valid & r2_valid;
-assign writing = wr_valid && (sram_addr == awaddr_r) && (sram_id == 4'b1);
+assign reading = read_slots_full;
+assign writing = ~read_slots_full && data_read_write_conflict;
 
 assign busy = reading | writing;
 
@@ -450,6 +454,11 @@ always @(posedge clk)begin
                         wvalid_r<= 1'b0;
                     end
                     4'b0000: ;
+                    default: begin
+                        // wr_cnt是one-hot beat计数；非法编码时回到空闲计数。
+                        wr_cnt  <= 4'b0000;
+                        wr_last <= 1'b0;
+                    end
                 endcase
             end
             else begin

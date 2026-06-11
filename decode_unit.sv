@@ -1,4 +1,3 @@
-`include "mycpu.h"
 `include "mycpu_bus_types.svh"
 
 // 纯组合译码单元：只依赖inst本身，不看流水线valid、前递、CSR/TLB当前状态。
@@ -88,10 +87,6 @@ assign inst_dec.st_h    = op_31_26_d[6'h0a] & op_25_22_d[4'h5];
 assign inst_dec.st_w    = op_31_26_d[6'h0a] & op_25_22_d[4'h6];
 assign inst_dec.ld_bu   = op_31_26_d[6'h0a] & op_25_22_d[4'h8];
 assign inst_dec.ld_hu   = op_31_26_d[6'h0a] & op_25_22_d[4'h9];
-assign inst_dec.ldl_w   = op_31_26_d[6'h0b] & op_25_22_d[4'h8];
-assign inst_dec.ldr_w   = op_31_26_d[6'h0b] & op_25_22_d[4'h9];
-assign inst_dec.stl_w   = op_31_26_d[6'h0b] & op_25_22_d[4'ha];
-assign inst_dec.str_w   = op_31_26_d[6'h0b] & op_25_22_d[4'hb];
 assign inst_dec.cacop   = op_31_26_d[6'h01] & op_25_22_d[4'h8];
 assign inst_dec.csrrd   = op_31_26_d[6'h01] & op_25_24_d[2'h0] & op_09_05_d[5'h0];
 assign inst_dec.csrwr   = op_31_26_d[6'h01] & op_25_24_d[2'h0] & op_09_05_d[5'h1];
@@ -140,27 +135,26 @@ assign ctrl.md_alu_op[4] = inst_dec.mod_w;
 assign ctrl.md_alu_op[5] = inst_dec.div_wu;
 assign ctrl.md_alu_op[6] = inst_dec.mod_wu;
 
-assign ctrl.alu_op[ 0] = inst_dec.add_w | inst_dec.addi_w | inst_dec.ld_w | inst_dec.st_w | inst_dec.cacop | inst_dec.ll_w | inst_dec.sc_w
+assign ctrl.alu_op.add = inst_dec.add_w | inst_dec.addi_w | inst_dec.ld_w | inst_dec.st_w | inst_dec.cacop | inst_dec.ll_w | inst_dec.sc_w
                        | inst_dec.ld_b | inst_dec.ld_h | inst_dec.ld_bu | inst_dec.ld_hu | inst_dec.st_b | inst_dec.st_h
                        | inst_dec.jirl | inst_dec.bl | inst_dec.pcaddu12i
                        | inst_dec.csrrd | inst_dec.csrwr | inst_dec.rdcntvl_w | inst_dec.rdcntvh_w | inst_dec.rdcntid
                        | inst_dec.cpucfg;
-assign ctrl.alu_op[ 1] = inst_dec.sub_w;
-assign ctrl.alu_op[ 2] = inst_dec.slt | inst_dec.slti;
-assign ctrl.alu_op[ 3] = inst_dec.sltu | inst_dec.sltui;
-assign ctrl.alu_op[ 4] = inst_dec.and_op | inst_dec.andi;
-assign ctrl.alu_op[ 5] = inst_dec.nor_op;
-assign ctrl.alu_op[ 6] = inst_dec.or_op | inst_dec.ori | inst_dec.csrxchg;
-assign ctrl.alu_op[ 7] = inst_dec.xor_op | inst_dec.xori;
-assign ctrl.alu_op[ 8] = inst_dec.slli_w | inst_dec.sll_w;
-assign ctrl.alu_op[ 9] = inst_dec.srli_w | inst_dec.srl_w;
-assign ctrl.alu_op[10] = inst_dec.srai_w | inst_dec.sra_w;
-assign ctrl.alu_op[11] = inst_dec.lu12i_w;
+assign ctrl.alu_op.sub    = inst_dec.sub_w;
+assign ctrl.alu_op.slt    = inst_dec.slt | inst_dec.slti;
+assign ctrl.alu_op.sltu   = inst_dec.sltu | inst_dec.sltui;
+assign ctrl.alu_op.and_op = inst_dec.and_op | inst_dec.andi;
+assign ctrl.alu_op.nor_op = inst_dec.nor_op;
+assign ctrl.alu_op.or_op  = inst_dec.or_op | inst_dec.ori | inst_dec.csrxchg;
+assign ctrl.alu_op.xor_op = inst_dec.xor_op | inst_dec.xori;
+assign ctrl.alu_op.sll    = inst_dec.slli_w | inst_dec.sll_w;
+assign ctrl.alu_op.srl    = inst_dec.srli_w | inst_dec.srl_w;
+assign ctrl.alu_op.sra    = inst_dec.srai_w | inst_dec.sra_w;
+assign ctrl.alu_op.lui    = inst_dec.lu12i_w;
 
 assign ctrl.need_ui5  = inst_dec.slli_w | inst_dec.srli_w | inst_dec.srai_w;
 assign ctrl.need_si12 = inst_dec.addi_w | inst_dec.ld_w | inst_dec.st_w
                       | inst_dec.ld_b | inst_dec.ld_h | inst_dec.ld_bu | inst_dec.ld_hu | inst_dec.st_b | inst_dec.st_h
-                      | inst_dec.ldl_w | inst_dec.ldr_w | inst_dec.stl_w | inst_dec.str_w
                       | inst_dec.slti | inst_dec.sltui | inst_dec.cacop; // CACOP按手册用rj + SignExtend(si12)生成操作VA
 assign ctrl.need_si14 = inst_dec.ll_w | inst_dec.sc_w;
 assign ctrl.need_ui12 = inst_dec.andi | inst_dec.ori | inst_dec.xori;
@@ -188,9 +182,8 @@ assign dec.alu_no_rj = inst_dec.lu12i_w | inst_dec.pcaddu12i;
 assign dec.alu = dec.alu_reg | dec.alu_imm_rj | dec.alu_no_rj;
 assign dec.branch_cmp = inst_dec.beq | inst_dec.bne | inst_dec.blt | inst_dec.bge | inst_dec.bltu | inst_dec.bgeu;
 assign dec.branch = inst_dec.jirl | inst_dec.b | inst_dec.bl | dec.branch_cmp;
-assign dec.load = inst_dec.ld_w | inst_dec.ld_b | inst_dec.ld_h | inst_dec.ld_bu | inst_dec.ld_hu
-                | inst_dec.ll_w | inst_dec.ldl_w | inst_dec.ldr_w;
-assign dec.store_no_result = inst_dec.st_w | inst_dec.st_b | inst_dec.st_h | inst_dec.stl_w | inst_dec.str_w;
+assign dec.load = inst_dec.ld_w | inst_dec.ld_b | inst_dec.ld_h | inst_dec.ld_bu | inst_dec.ld_hu | inst_dec.ll_w;
+assign dec.store_no_result = inst_dec.st_w | inst_dec.st_b | inst_dec.st_h;
 assign dec.store = dec.store_no_result | inst_dec.sc_w;
 assign dec.mem = dec.load | dec.store;
 assign dec.csr = inst_dec.csrrd | inst_dec.csrwr | inst_dec.csrxchg;
@@ -202,7 +195,7 @@ assign dec.cache = inst_dec.cacop;
 assign dec.barrier = inst_dec.dbar | inst_dec.ibar;
 assign dec.misc = dec.barrier | inst_dec.idle | inst_dec.preld;
 assign dec.privileged = dec.csr | inst_dec.ertn | inst_dec.idle | dec.tlb | inst_dec.rdcntid;
-assign dec.rd_source = dec.branch_cmp | dec.store | dec.csr_write | inst_dec.ldl_w | inst_dec.ldr_w;
+assign dec.rd_source = dec.branch_cmp | dec.store | dec.csr_write;
 assign dec.valid_inst = dec.alu | dec.branch | dec.mem
                       | dec.csr | dec.exception | dec.counter | dec.tlb | dec.cache | dec.misc;
 

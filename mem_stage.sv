@@ -1,29 +1,6 @@
-`include "mycpu.h"
 `include "mycpu_bus_types.svh"
-// ============================================================================
-// mem_stage.sv — Modified from exp23-old for the following fixes:
-//
-// A. CSR pass-through for hazard detection
-//    ms_csr_we, ms_csr_wnum outputs to ID stage for multi-stage CSR stall.
-//
-// B. TLB operation flag
-//    ms_has_tlb_op output: ms_valid & (any pending TLB write) — used by
-//    ID stage to stall when current instruction is TLB-related.
-//
-// C. IDLE support
-//    ws_idle_op, idle_lock inputs gate ms_to_ws_valid handshake.
-//
-// D. Deferred TLB write data
-//    Full TLB write fields pass through ES→MS→WB bus for precise commit
-//    at WB stage (no speculative TLB writes).
-//
-// E. New instruction types
-//    ms_inst_ll_w, ms_inst_sc_w, ms_is_ldl/ldr (sub-word load),
-//    ms_is_tlbfill, ms_is_cnt_inst, ms_is_csr_rstat.
-//
-// F. Difftest: physical address pass-through
-//    ms_data_addr_pa for load/store event logging.
-// ============================================================================
+// MEM级：等待load/cache返回，完成load数据扩展，并把CSR/TLB副作用载荷继续送到WB精确提交。
+// TLB字段只在本级透传和冒险标记中使用，集中放在“TLB管理字段裁剪边界”附近，方便后续宏裁剪。
 
 module mem_stage(
     input  wire                        clk           ,
@@ -47,9 +24,8 @@ module mem_stage(
     //ex
     input  wire                        wb_redirect_req          ,
     input  wire                        ws_idle_op     ,
-    input  wire                        idle_lock      ,
     output wire                        ms_is_ex       ,
-    //csr write pass-through for stall detection
+    // 透传CSR写信息给ID做冒险判断
     output wire                        ms_csr_we      ,
     output wire[15:0]                  ms_csr_wnum    ,
     // TLB operation flag for stall detection at ID stage
@@ -60,87 +36,86 @@ reg         ms_valid;
 wire        ms_ready_go;
 
 es_to_ms_bus_t es_to_ms_bus_r;
-wire [31:0] ms_data_addr_pa;
-wire        ms_res_from_mem;
-wire        ms_gr_we;
-wire [ 4:0] ms_dest;
-wire [31:0] ms_alu_result;
-wire [31:0] ms_pc;
+wire [31:0] ms_data_addr_pa = es_to_ms_bus_r.data_addr_pa;
+wire        ms_res_from_mem = es_to_ms_bus_r.res_from_mem;
+wire        ms_gr_we = es_to_ms_bus_r.gr_we;
+wire [ 4:0] ms_dest = es_to_ms_bus_r.dest;
+wire [31:0] ms_alu_result = es_to_ms_bus_r.result;
+wire [31:0] ms_pc = es_to_ms_bus_r.pc;
 
-wire [1:0] ms_byte_addr;
-wire       ms_load_is_b;
-wire       ms_load_is_h;
-wire       ms_load_is_u;
+wire [1:0] ms_byte_addr = es_to_ms_bus_r.byte_addr;
+wire       ms_load_is_b = es_to_ms_bus_r.mem_is_b;
+wire       ms_load_is_h = es_to_ms_bus_r.mem_is_h;
+wire       ms_load_is_u = es_to_ms_bus_r.mem_is_u;
 
 wire        ms_ertn_flush;
 wire        ms_ex;
-wire        ms_ertn_flush_t;
-wire        ms_ex_t;
-wire [6:0]  ms_ecode;
-wire [8:0]  ms_esubcode;
-wire [31:0] ms_badv;
-wire        error_addr;
-wire        vaddr_ex;
+wire        ms_ertn_flush_t = es_to_ms_bus_r.ertn_flush;
+wire        ms_ex_t = es_to_ms_bus_r.ex;
+wire [5:0]  ms_ecode = es_to_ms_bus_r.ecode;
+wire [8:0]  ms_esubcode = es_to_ms_bus_r.esubcode;
+wire [31:0] ms_badv = es_to_ms_bus_r.badv;
+wire        error_addr = es_to_ms_bus_r.error_addr;
+wire        vaddr_ex = es_to_ms_bus_r.vaddr_ex;
 
-wire        ms_is_cnt_inst;
-wire        ms_is_csr_rstat;
+wire        ms_is_cnt_inst = es_to_ms_bus_r.is_cnt_inst;
+wire        ms_is_csr_rstat = es_to_ms_bus_r.is_csr_rstat;
 
-// ��SRAM�ô��ݴ�
-wire        ms_sram_req;
+// MEM级在等待data_ok且WB暂时不接收时，用这个寄存器暂存将要送往WB的总线。
+wire        ms_sram_req = es_to_ms_bus_r.sram_req;
 ms_to_ws_bus_t ms_to_ws_bus_r;
+ms_to_ws_bus_t ms_to_ws_bus_pack;
 reg[                31:0] ms_to_ds_value_r;
 reg                       ms_bus_reg_valid;
 
-wire cacop_valid;
+wire cacop_valid = es_to_ms_bus_r.cacop_valid;
 
-wire ms_inst_ll_w;
-wire ms_inst_sc_w;
-wire ms_is_ldl;
-wire ms_is_ldr;
-wire [31:0] ms_old_rd_value;
+wire ms_inst_ll_w = es_to_ms_bus_r.inst_ll_w;
+wire ms_inst_sc_w = es_to_ms_bus_r.inst_sc_w;
 
-// TLBFILL pass-through
-wire        ms_invtlb;
-wire [ 4:0] ms_invtlb_op;
-wire [ 9:0] ms_invtlb_asid;
-wire [18:0] ms_invtlb_vppn;
-wire        ms_is_tlbfill;
-wire [`TLB_IDX_W -1:0] ms_tlbfill_index;
-wire        ms_idle;
+// MEM级TLB管理字段裁剪边界：这些字段只透传到WB提交，MEM本身不修改TLB。
+wire        ms_invtlb = es_to_ms_bus_r.invtlb;
+wire [ 4:0] ms_invtlb_op = es_to_ms_bus_r.invtlb_op;
+wire [ 9:0] ms_invtlb_asid = es_to_ms_bus_r.invtlb_asid;
+wire [18:0] ms_invtlb_vppn = es_to_ms_bus_r.invtlb_vppn;
+wire        ms_is_tlbfill = es_to_ms_bus_r.is_tlbfill;
+wire [`TLB_IDX_W -1:0] ms_tlbfill_index = es_to_ms_bus_r.tlbfill_index;
+wire        ms_idle = es_to_ms_bus_r.idle;
 
-// Deferred TLB write data pass-through
-wire        ms_is_tlbwr;
-wire        ms_we_tlbidx;
-wire        ms_we_tlbehi;
-wire        ms_we_tlbelo0;
-wire        ms_we_tlbelo1;
-wire        ms_we_asid_f;
-wire        ms_tlb_ne;
-wire [`TLB_IDX_W -1:0] ms_tlb_index;
-wire [18:0] ms_tlb_vppn;
-wire [ 5:0] ms_tlb_ps;
-wire [ 9:0] ms_tlb_asid;
-wire        ms_tlb_g;
-wire [19:0] ms_tlb_ppn0;
-wire [ 1:0] ms_tlb_plv0;
-wire [ 1:0] ms_tlb_mat0;
-wire        ms_tlb_d0;
-wire        ms_tlb_v0;
-wire [19:0] ms_tlb_ppn1;
-wire [ 1:0] ms_tlb_plv1;
-wire [ 1:0] ms_tlb_mat1;
-wire        ms_tlb_d1;
-wire        ms_tlb_v1;
+wire        ms_is_tlbwr = es_to_ms_bus_r.is_tlbwr;
+wire        ms_we_tlbidx = es_to_ms_bus_r.we_tlbidx;
+wire        ms_we_tlbehi = es_to_ms_bus_r.we_tlbehi;
+wire        ms_we_tlbelo0 = es_to_ms_bus_r.we_tlbelo0;
+wire        ms_we_tlbelo1 = es_to_ms_bus_r.we_tlbelo1;
+wire        ms_we_asid_f = es_to_ms_bus_r.we_asid;
+wire        ms_tlb_ne = es_to_ms_bus_r.tlb_ne;
+wire [`TLB_IDX_W -1:0] ms_tlb_index = es_to_ms_bus_r.tlb_index;
+wire [18:0] ms_tlb_vppn = es_to_ms_bus_r.tlb_vppn;
+wire [ 5:0] ms_tlb_ps = es_to_ms_bus_r.tlb_ps;
+wire [ 9:0] ms_tlb_asid = es_to_ms_bus_r.tlb_asid;
+wire        ms_tlb_g = es_to_ms_bus_r.tlb_g;
+wire [19:0] ms_tlb_ppn0 = es_to_ms_bus_r.tlb_ppn0;
+wire [ 1:0] ms_tlb_plv0 = es_to_ms_bus_r.tlb_plv0;
+wire [ 1:0] ms_tlb_mat0 = es_to_ms_bus_r.tlb_mat0;
+wire        ms_tlb_d0 = es_to_ms_bus_r.tlb_d0;
+wire        ms_tlb_v0 = es_to_ms_bus_r.tlb_v0;
+wire [19:0] ms_tlb_ppn1 = es_to_ms_bus_r.tlb_ppn1;
+wire [ 1:0] ms_tlb_plv1 = es_to_ms_bus_r.tlb_plv1;
+wire [ 1:0] ms_tlb_mat1 = es_to_ms_bus_r.tlb_mat1;
+wire        ms_tlb_d1 = es_to_ms_bus_r.tlb_d1;
+wire        ms_tlb_v1 = es_to_ms_bus_r.tlb_v1;
 
 assign ms_has_tlb_op = ms_valid & (ms_is_tlbwr | ms_is_tlbfill | ms_invtlb | ms_we_tlbidx | ms_we_tlbehi | ms_we_tlbelo0 | ms_we_tlbelo1 | ms_we_asid_f);
 
-// CSR write pass-through
-wire        ms_csr_we_r;
-wire [15:0] ms_csr_wnum_r;
-wire [31:0] ms_csr_wdata;
-wire [31:0] ms_st_data;
-wire [ 7:0] ms_inst_st_en;
-wire [31:0] ms_st_vaddr;
+// MEM级TLB管理字段裁剪边界结束。
+
+// CSR写信息透传给ID做RAW冒险判断；真正写CSR仍在WB提交。
+wire        ms_csr_we_r = es_to_ms_bus_r.csr_we;
+wire [15:0] ms_csr_wnum_r = es_to_ms_bus_r.csr_wnum;
+wire [31:0] ms_csr_wdata = es_to_ms_bus_r.csr_wdata;
+wire [31:0] ms_st_data = es_to_ms_bus_r.store_diff_data;
+wire [ 7:0] ms_inst_st_en = es_to_ms_bus_r.store_diff_en;
+wire [31:0] ms_st_vaddr = es_to_ms_bus_r.st_vaddr;
 
 always @(posedge clk)begin
     if(reset) begin
@@ -148,7 +123,7 @@ always @(posedge clk)begin
         ms_to_ds_value_r <= 32'b0;
         ms_bus_reg_valid <= 1'b0;
     end
-    else if((ms_sram_req | cacop_valid) && ms_ready_go & ~ws_allowin) begin
+    else if((ms_sram_req | cacop_valid) && ms_ready_go & ~ws_allowin) begin//只有sram和cacop的结果值得存
         ms_to_ws_bus_r   <= ms_to_ws_bus;
         ms_to_ds_value_r <= ms_to_ds_value;
         ms_bus_reg_valid <= 1'b1;
@@ -158,81 +133,18 @@ always @(posedge clk)begin
     end
 end
 
-assign ms_is_ex    = ms_ex | ms_ertn_flush && ms_valid;
+// MEM级存在会冲刷更年轻指令的事件：异常或ERTN。必须用ms_valid门控，
+// 否则MEM被冲空后，旧流水线bus里残留的ex位可能继续影响ID/EX副作用判断。
+assign ms_is_ex    = ms_valid && (ms_ex | ms_ertn_flush);
 assign ms_csr_we  = ms_csr_we_r & ms_valid;
 assign ms_csr_wnum = ms_csr_wnum_r;
 
-assign {ms_invtlb      ,
-	        ms_invtlb_op   ,
-	        ms_invtlb_asid ,
-	        ms_invtlb_vppn ,
-	        ms_st_data      ,  //426:395
-	        ms_inst_st_en   ,  //394:387
-	        ms_st_vaddr     ,  //386:355
-	        ms_data_addr_pa,  //354:323
-        ms_idle         ,  //322
-        // Deferred TLB write data (100 bits) [321:222]
-        ms_is_tlbwr    ,  //321
-        ms_we_tlbidx   ,  //320
-        ms_we_tlbehi   ,  //319
-        ms_we_tlbelo0  ,  //318
-        ms_we_tlbelo1  ,  //317
-        ms_we_asid_f   ,  //316
-        ms_tlb_ne      ,  //315
-        ms_tlb_index   ,  //314:311
-        ms_tlb_vppn    ,  //309:291
-        ms_tlb_ps      ,  //290:285
-        ms_tlb_asid    ,  //284:275
-        ms_tlb_g       ,  //274
-        ms_tlb_ppn0    ,  //273:254
-        ms_tlb_plv0    ,  //253:252
-        ms_tlb_mat0    ,  //251:250
-        ms_tlb_d0      ,  //249
-        ms_tlb_v0      ,  //248
-        ms_tlb_ppn1    ,  //247:228
-        ms_tlb_plv1    ,  //227:226
-        ms_tlb_mat1    ,  //225:224
-        ms_tlb_d1      ,  //223
-        ms_tlb_v1      ,  //222
-        // Existing fields [221:0]
-        ms_tlbfill_index,//221:218
-        ms_is_tlbfill  ,  //217:217
-        ms_is_csr_rstat,  //216:216
-        ms_is_cnt_inst ,  //215:215
-        ms_csr_wdata   ,  //214:183
-        ms_csr_wnum_r  ,  //182:167
-        ms_csr_we_r    ,  //166:166
-        ms_is_ldl      ,  //165:165
-        ms_is_ldr      ,  //164:164
-        ms_old_rd_value,  //163:132
-        ms_inst_ll_w   ,  //131:131
-        ms_inst_sc_w   ,  //130:130
-        cacop_valid    ,  //129:129
-        vaddr_ex       ,  //128:128
-        ms_sram_req    ,  //127:127
-        ms_badv        ,  //126:95
-        error_addr     ,  //94:94
-        ms_esubcode    ,  //93:85
-        ms_ecode       ,  //84:78
-        ms_ex_t        ,  //77:77
-        ms_ertn_flush_t,  //76:76
-        ms_byte_addr   ,  //75:74
-        ms_load_is_b   ,  //73:73
-        ms_load_is_h   ,  //72:72
-        ms_load_is_u   ,  //71:71
-        ms_res_from_mem,  //70:70
-        ms_gr_we       ,  //69:69
-        ms_dest        ,  //68:64
-        ms_alu_result  ,  //63:32
-        ms_pc             //31:0
-       } = es_to_ms_bus_r;
+// 如果MEM级是load，需要等data_ok后结果才可前递；非load结果已经在EX算好。
+assign ms_ld_valid = ~(ms_res_from_mem) | data_sram_data_ok;//本意是数据是否可以前递
 
-//����ð��ʱ��ms����������mem����Ҫdata_ok�źŷ�����
-assign ms_ld_valid = ~(ms_res_from_mem) | data_sram_data_ok;
-
-//��ǰ�쳣�Ѿ�����������£��Ⱥ��Ե�ǰ��?
-assign ms_ex         = ~(wb_redirect_req | ws_idle_op | idle_lock) & ms_ex_t;
-assign ms_ertn_flush = ~(wb_redirect_req | ws_idle_op | idle_lock) & ms_ertn_flush_t;
+// 更老的异常/IDLE提交会冲掉当前MEM级异常载荷，避免重复向WB提交。
+assign ms_ex         = ~(wb_redirect_req | ws_idle_op) & ms_ex_t;
+assign ms_ertn_flush = ~(wb_redirect_req | ws_idle_op) & ms_ertn_flush_t;//指的是ertn指令
 
 assign ms_to_ds_dest = ms_valid ? ms_dest : 5'b0;
 
@@ -240,80 +152,79 @@ wire [31:0] mem_result;
 wire [31:0] ms_final_result;
 
 assign ms_to_ws_bus = ms_bus_reg_valid ? ms_to_ws_bus_r
-	                    : {ms_invtlb      ,
-	                       ms_invtlb_op   ,
-	                       ms_invtlb_asid ,
-	                       ms_invtlb_vppn ,
-	                       ms_st_data      ,  //385:354
-	                       ms_inst_st_en   ,  //353:346
-	                       ms_st_vaddr     ,  //345:314
-	                       ms_data_addr_pa ,  //313:282
-                       ms_res_from_mem ,  //281
-                       ms_idle         ,  //280
-                       // Deferred TLB write data (100 bits) [279:180]
-                       ms_is_tlbwr    ,  //279
-                       ms_we_tlbidx   ,  //278
-                       ms_we_tlbehi   ,  //277
-                       ms_we_tlbelo0  ,  //276
-                       ms_we_tlbelo1  ,  //275
-                       ms_we_asid_f   ,  //274
-                       ms_tlb_ne      ,  //273
-                       ms_tlb_index   ,  //272:269
-                       ms_tlb_vppn    ,  //267:249
-                       ms_tlb_ps      ,  //248:243
-                       ms_tlb_asid    ,  //242:233
-                       ms_tlb_g       ,  //232
-                       ms_tlb_ppn0    ,  //231:212
-                       ms_tlb_plv0    ,  //211:210
-                       ms_tlb_mat0    ,  //209:208
-                       ms_tlb_d0      ,  //207
-                       ms_tlb_v0      ,  //206
-                       ms_tlb_ppn1    ,  //205:186
-                       ms_tlb_plv1    ,  //185:184
-                       ms_tlb_mat1    ,  //183:182
-                       ms_tlb_d1      ,  //181
-                       ms_tlb_v1      ,  //180
-                       // Existing fields [179:0]
-                       ms_tlbfill_index,//179:176
-                       ms_is_tlbfill   ,  //175:175
-                       ms_is_csr_rstat ,  //174:174
-                       ms_is_cnt_inst  ,  //173:173
-                       ms_csr_wdata    ,  //172:141
-                       ms_csr_wnum_r   ,  //140:125
-                       ms_csr_we_r     ,  //124:124
-                       ms_inst_ll_w    ,  //123:123
-                       ms_inst_sc_w    ,  //122:122
-                       vaddr_ex       ,  //121:121
-                       ms_badv        ,  //120:89
-                       error_addr     ,  //88:88
-                       ms_esubcode    ,  //87:79
-                       ms_ecode       ,  //78:72
-                       ms_ex          ,  //71:71
-                       ms_ertn_flush  ,  //70:70
-                       ms_gr_we       ,  //69:69
-                       ms_dest        ,  //68:64
-                       ms_final_result,  //63:32
-                       ms_pc             //31:0
-                      };
+                                        : ms_to_ws_bus_pack;
+
+// MEM -> WB流水线总线。逐字段赋值后，新增/裁剪字段时不再需要人工维护位宽注释。
+assign ms_to_ws_bus_pack.st_data       = ms_st_data;
+assign ms_to_ws_bus_pack.inst_st_en    = ms_inst_st_en;
+assign ms_to_ws_bus_pack.st_vaddr      = ms_st_vaddr;
+assign ms_to_ws_bus_pack.data_addr_pa  = ms_data_addr_pa;
+assign ms_to_ws_bus_pack.res_from_mem  = ms_res_from_mem;
+assign ms_to_ws_bus_pack.idle          = ms_idle;
+assign ms_to_ws_bus_pack.is_csr_rstat  = ms_is_csr_rstat;
+assign ms_to_ws_bus_pack.is_cnt_inst   = ms_is_cnt_inst;
+assign ms_to_ws_bus_pack.csr_wdata     = ms_csr_wdata;
+assign ms_to_ws_bus_pack.csr_wnum      = ms_csr_wnum_r;
+assign ms_to_ws_bus_pack.csr_we        = ms_csr_we_r;
+assign ms_to_ws_bus_pack.inst_ll_w     = ms_inst_ll_w;
+assign ms_to_ws_bus_pack.inst_sc_w     = ms_inst_sc_w;
+assign ms_to_ws_bus_pack.vaddr_ex      = vaddr_ex;
+assign ms_to_ws_bus_pack.badv          = ms_badv;
+assign ms_to_ws_bus_pack.error_addr    = error_addr;
+assign ms_to_ws_bus_pack.esubcode      = ms_esubcode;
+assign ms_to_ws_bus_pack.ecode         = ms_ecode;
+assign ms_to_ws_bus_pack.ex            = ms_ex;
+assign ms_to_ws_bus_pack.ertn_flush    = ms_ertn_flush;
+assign ms_to_ws_bus_pack.gr_we         = ms_gr_we;
+assign ms_to_ws_bus_pack.dest          = ms_dest;
+assign ms_to_ws_bus_pack.final_result  = ms_final_result;
+assign ms_to_ws_bus_pack.pc            = ms_pc;
+
+// MEM -> WB TLB管理字段裁剪边界：继续透传到WB，由WB按提交条件真正生效。
+assign ms_to_ws_bus_pack.invtlb        = ms_invtlb;
+assign ms_to_ws_bus_pack.invtlb_op     = ms_invtlb_op;
+assign ms_to_ws_bus_pack.invtlb_asid   = ms_invtlb_asid;
+assign ms_to_ws_bus_pack.invtlb_vppn   = ms_invtlb_vppn;
+assign ms_to_ws_bus_pack.is_tlbwr      = ms_is_tlbwr;
+assign ms_to_ws_bus_pack.we_tlbidx     = ms_we_tlbidx;
+assign ms_to_ws_bus_pack.we_tlbehi     = ms_we_tlbehi;
+assign ms_to_ws_bus_pack.we_tlbelo0    = ms_we_tlbelo0;
+assign ms_to_ws_bus_pack.we_tlbelo1    = ms_we_tlbelo1;
+assign ms_to_ws_bus_pack.we_asid       = ms_we_asid_f;
+assign ms_to_ws_bus_pack.tlb_ne        = ms_tlb_ne;
+assign ms_to_ws_bus_pack.tlb_index     = ms_tlb_index;
+assign ms_to_ws_bus_pack.tlb_vppn      = ms_tlb_vppn;
+assign ms_to_ws_bus_pack.tlb_ps        = ms_tlb_ps;
+assign ms_to_ws_bus_pack.tlb_asid      = ms_tlb_asid;
+assign ms_to_ws_bus_pack.tlb_g         = ms_tlb_g;
+assign ms_to_ws_bus_pack.tlb_ppn0      = ms_tlb_ppn0;
+assign ms_to_ws_bus_pack.tlb_plv0      = ms_tlb_plv0;
+assign ms_to_ws_bus_pack.tlb_mat0      = ms_tlb_mat0;
+assign ms_to_ws_bus_pack.tlb_d0        = ms_tlb_d0;
+assign ms_to_ws_bus_pack.tlb_v0        = ms_tlb_v0;
+assign ms_to_ws_bus_pack.tlb_ppn1      = ms_tlb_ppn1;
+assign ms_to_ws_bus_pack.tlb_plv1      = ms_tlb_plv1;
+assign ms_to_ws_bus_pack.tlb_mat1      = ms_tlb_mat1;
+assign ms_to_ws_bus_pack.tlb_d1        = ms_tlb_d1;
+assign ms_to_ws_bus_pack.tlb_v1        = ms_tlb_v1;
+assign ms_to_ws_bus_pack.tlbfill_index = ms_tlbfill_index;
+assign ms_to_ws_bus_pack.is_tlbfill    = ms_is_tlbfill;
 
 assign ms_to_ds_value = ms_bus_reg_valid ? ms_to_ds_value_r
                                          : ms_final_result;
 
-//���������ź�
+// MEM级握手：load/CACOP等待data_ok；普通ALU/CSR类一拍可走。
 assign ms_ready_go    = (ms_sram_req | cacop_valid) ? (data_sram_data_ok | ms_bus_reg_valid)
                                     : 1'b1;
 assign ms_allowin     = !ms_valid || ms_ready_go && ws_allowin;
 assign ms_to_ws_valid = ms_valid && ms_ready_go && !ws_idle_op;
-
-//wire   ms_is_ex_0; //es_is_ex��λ�ź�
-//assign ms_is_ex_0 = ms_is_ex && ms_allowin;
 
 always @(posedge clk) begin
     if (reset) begin
         ms_valid <= 1'b0;
         es_to_ms_bus_r <= '{default: '0};
     end
-    else if (wb_redirect_req | ws_idle_op | idle_lock) begin
+    else if (wb_redirect_req | ws_idle_op) begin
         ms_valid <= 1'b0;
     end
     else if (ms_allowin) begin
@@ -344,21 +255,7 @@ assign data_b = (ms_byte_addr == 2'b00) ? (ms_load_is_u ? {24'b0, data_sram_rdat
              :/*(ms_byte_addr == 2'b11)*/ (ms_load_is_u ? {24'b0, data_sram_rdata[31:24]}
                                         : {{24{data_sram_rdata[31]}}, data_sram_rdata[31:24]});
 
-// ldl.w merge: load aligned word, merge into HIGH bits of rd based on byte offset
-wire [31:0] data_ldl = (ms_byte_addr == 2'b00) ? {data_sram_rdata[7:0],   ms_old_rd_value[23:0]}
-                     : (ms_byte_addr == 2'b01) ? {data_sram_rdata[15:0],  ms_old_rd_value[15:0]}
-                     : (ms_byte_addr == 2'b10) ? {data_sram_rdata[23:0],  ms_old_rd_value[7:0]}
-                     :                           data_sram_rdata;
-
-// ldr.w merge: load aligned word, merge into LOW bits of rd based on byte offset
-wire [31:0] data_ldr = (ms_byte_addr == 2'b00) ? data_sram_rdata
-                     : (ms_byte_addr == 2'b01) ? {ms_old_rd_value[31:24], data_sram_rdata[31:8]}
-                     : (ms_byte_addr == 2'b10) ? {ms_old_rd_value[31:16], data_sram_rdata[31:16]}
-                     :                           {ms_old_rd_value[31:8],  data_sram_rdata[31:24]};
-
-assign mem_result = ms_is_ldl     ? data_ldl
-                  : ms_is_ldr     ? data_ldr
-                  : ms_load_is_h  ? data_h
+assign mem_result = ms_load_is_h  ? data_h
                   : ms_load_is_b  ? data_b
                   : data_sram_rdata;
 
