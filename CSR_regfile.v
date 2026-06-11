@@ -460,3 +460,25 @@ assign csr_tlbidx  = rf[5'h0f];
 assign csr_estate  = rf[5'h04];
 
 endmodule
+
+module timer(
+    input  wire          reset,
+    input  wire          clk,
+    output wire [31:0]   cntvh,
+    output wire [31:0]   cntvl
+);
+
+reg [63:0] cnt_value;
+
+always @(posedge clk) begin
+    if (reset) begin
+        cnt_value <= 64'b0;
+    end else begin
+        cnt_value <= cnt_value + 64'b1;
+    end
+end
+
+assign cntvl = cnt_value[31: 0];
+assign cntvh = cnt_value[63:32];
+
+endmodule

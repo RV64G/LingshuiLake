@@ -986,3 +986,28 @@ DATA_BANK_RAM cache_DATA1_B3(
 );
 
 endmodule
+
+// Cache 脏位阵列，只记录每个 cache 行是否被写脏；不是通用寄存器堆。
+module cache_dirty_array(
+    input  wire       clk,
+    input  wire       reset,
+    input  wire [7:0] addr,
+    input  wire       din,
+    input  wire       we,
+    output wire       dout
+);
+
+reg [255:0] D;
+
+always @(posedge clk) begin
+    if (reset) begin
+        D <= 256'b0;
+    end
+    else if (we) begin
+        D[addr] <= din;
+    end
+end
+
+assign dout = D[addr];
+
+endmodule

@@ -248,18 +248,4 @@ assign difftest_commit_bus = {
     difftest_timer_64
 };
 
-`ifdef VERILATOR_DEBUG_PRINT
-reg [31:0] ws_prev_pc;
-reg        ws_prev_valid;
-always @(posedge clk) begin
-    ws_prev_pc <= ws_pc;
-    ws_prev_valid <= ws_valid;
-    if (ws_valid && ws_prev_valid && ws_pc == ws_prev_pc) begin
-        $display("[WB-DUP] pc=%h ex=%b ertn=%b ms2wsv=%b msa=%b wsa=%b",
-                 ws_pc, ws_ex_f, ws_ertn_flush_f,
-                 ms_to_ws_valid, ms_to_ws_valid, ws_allowin);
-    end
-end
-`endif
-
 endmodule
