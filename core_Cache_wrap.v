@@ -1,21 +1,5 @@
 `include "mycpu.h"
 
-// Key fixes applied (vs exp23-old):
-//   A. IBAR flush propagation: ibar_flush wired from CPU core to icache.
-//   B. IS_ICACHE parameter: icache instantiated with .IS_ICACHE(1), dcache with 0.
-//   C. Data size/address latching: cpu_data_size_r and cpu_data_addr_lo_r latch
-//      size and byte address when request is accepted, so sub-word read alignment
-//      uses stable values (fixes timing when EXE advances before data_ok).
-//   D. align_read_data() function for cleaner sub-word read handling.
-//   E. Cacop routing: icache_cacop / dcache_cacop helper wires for cleaner dispatch.
-//   F. cache_data_wr_data widened to [127:0] for full cache line writes.
-//   G. data_mem_type operator precedence fix: added parentheses around OR before AND.
-//   H. Bug 16: Gate cpu_data_req_c and cpu_data_addr_ok on data_mem_type_f to prevent
-//      stale data_mem_type routing uncached requests into DCache -> REFILL deadlock.
-//   I. Latch data memory type on accepted requests and use that latched type for
-//      data_ok/rdata return muxing, so response routing cannot be corrupted by the
-//      next request's mem_type.
-
 module core_cache_wrap(
     input  wire       clk               ,
     input  wire       resetn            ,
@@ -63,35 +47,6 @@ module core_cache_wrap(
     output wire [`DIFFTEST_COMMIT_BUS_WD -1:0] difftest_commit_bus,
     output wire [`DIFFTEST_CSR_BUS_WD    -1:0] difftest_csr_bus,
     output wire [`DIFFTEST_GPR_BUS_WD    -1:0] difftest_gpr_bus,
-    // ILA 观测信号
-    output wire [ 3:0] dcache_dbg_main_state,
-    output wire        dcache_dbg_write_state,
-    output wire        dcache_dbg_read_out,
-    output wire [ 3:0] dcache_dbg_cacop_mode_r,
-    output wire        dcache_dbg_addr_ok,
-    output wire        dcache_dbg_data_ok,
-    output wire        dcache_dbg_cacop_valid_in,
-    output wire        dcache_dbg_cache_hit,
-    output wire        dcache_dbg_way0_hit,
-    output wire        dcache_dbg_way1_hit,
-    output wire        dcache_dbg_way0_dirty,
-    output wire        dcache_dbg_way1_dirty,
-    output wire        dcache_dbg_inv_needs_wr,
-    output wire        dcache_dbg_wr_req_raw,
-    output wire [31:0] dcache_dbg_wr_addr,
-    output wire        dcache_dbg_cacop_tlb_inv_dirty,
-    output wire        dcache_dbg_cacop_dir_inv_dirty,
-    output wire        dcache_dbg_pending_way0_dirty,
-    output wire        dcache_dbg_pending_way1_dirty,
-    output wire        dbg_cpu_data_wr,
-    output wire        dbg_cpu_data_req,
-    output wire [31:0] dbg_cpu_data_addr,
-    output wire [31:0] dbg_cpu_data_wdata,
-    output wire [ 3:0] dbg_cpu_data_wstrb,
-    output wire        dbg_cpu_data_addr_ok,
-    output wire        dbg_data_mem_type,
-    output wire        dbg_has_int,
-    output wire [13:0] dbg_cacop_bus,
     // 硬件中断输入
     input  wire [ 7:0] hw_int
 );
@@ -152,16 +107,16 @@ wire         cacop_is_dcache_f;
 
 assign cacop_is_icache_f = (cacop_code_f[2:0] == 3'b000);
 // Linux 的 DMA cache 维护可能发到 type/level 2。当前 CPU 没有独立二级 cache，
-// 所以把它并入 DCache 处理，避免 descriptor 仍停在 DCache 里而 DMA 从 DDR 读到 0。
-assign cacop_is_dcache_f = (cacop_code_f[2:0] == 3'b001) |
-                           (cacop_code_f[2:0] == 3'b010);
+// 所以把它并入 DCache 处理，避免 descriptor 仍停在 DCache 里而 DMA 从 DDR 读到 0。（这里应该是特判）
+assign cacop_is_dcache_f = (cacop_code_f[2:0] == 3'b001); //|
+                           //(cacop_code_f[2:0] == 3'b010);
 assign icache_cacop = cacop_valid_f & cacop_is_icache_f;
 assign dcache_cacop = cacop_valid_f & cacop_is_dcache_f;
 assign unsupported_cacop = cacop_valid_f & ~cacop_is_icache_f & ~cacop_is_dcache_f;
 assign cacop_op = cacop_code_f[4:3];
 
 wire         data_mem_type;
-wire         data_mem_type_f;
+wire         data_mem_type_f;//看代码应该是1cached 0uncached
 reg  [ 1:0]  data_mem_type_r; // 00: IDLE, 01: cached (CC), 10: uncached (SUC)
 
 always @(posedge clk) begin
@@ -182,7 +137,7 @@ always @(posedge clk) begin
 end
 // Active when not in uncached (SUC) state AND either fresh or registered as cached
 wire not_uncached_state = ~data_mem_type_r[1];
-assign data_mem_type = (data_mem_type_f | data_mem_type_r[0]) & not_uncached_state;
+assign data_mem_type = (data_mem_type_f | data_mem_type_r[0]) & not_uncached_state;//那不就是cached或者空转吗
 wire data_mem_type_resp = data_mem_type_r[0];
 
 wire         cache_inst_rd_req;

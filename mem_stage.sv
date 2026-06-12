@@ -1,3 +1,4 @@
+`include "mycpu_profile.vh"
 `include "mycpu_bus_types.svh"
 // MEM级：等待load/cache返回，完成load数据扩展，并把CSR/TLB副作用载荷继续送到WB精确提交。
 // TLB字段只在本级透传和冒险标记中使用，集中放在“TLB管理字段裁剪边界”附近，方便后续宏裁剪。
@@ -73,41 +74,7 @@ wire cacop_valid = es_to_ms_bus_r.cacop_valid;
 wire ms_inst_ll_w = es_to_ms_bus_r.inst_ll_w;
 wire ms_inst_sc_w = es_to_ms_bus_r.inst_sc_w;
 
-// MEM级TLB管理字段裁剪边界：这些字段只透传到WB提交，MEM本身不修改TLB。
-wire        ms_invtlb = es_to_ms_bus_r.invtlb;
-wire [ 4:0] ms_invtlb_op = es_to_ms_bus_r.invtlb_op;
-wire [ 9:0] ms_invtlb_asid = es_to_ms_bus_r.invtlb_asid;
-wire [18:0] ms_invtlb_vppn = es_to_ms_bus_r.invtlb_vppn;
-wire        ms_is_tlbfill = es_to_ms_bus_r.is_tlbfill;
-wire [`TLB_IDX_W -1:0] ms_tlbfill_index = es_to_ms_bus_r.tlbfill_index;
 wire        ms_idle = es_to_ms_bus_r.idle;
-
-wire        ms_is_tlbwr = es_to_ms_bus_r.is_tlbwr;
-wire        ms_we_tlbidx = es_to_ms_bus_r.we_tlbidx;
-wire        ms_we_tlbehi = es_to_ms_bus_r.we_tlbehi;
-wire        ms_we_tlbelo0 = es_to_ms_bus_r.we_tlbelo0;
-wire        ms_we_tlbelo1 = es_to_ms_bus_r.we_tlbelo1;
-wire        ms_we_asid_f = es_to_ms_bus_r.we_asid;
-wire        ms_tlb_ne = es_to_ms_bus_r.tlb_ne;
-wire [`TLB_IDX_W -1:0] ms_tlb_index = es_to_ms_bus_r.tlb_index;
-wire [18:0] ms_tlb_vppn = es_to_ms_bus_r.tlb_vppn;
-wire [ 5:0] ms_tlb_ps = es_to_ms_bus_r.tlb_ps;
-wire [ 9:0] ms_tlb_asid = es_to_ms_bus_r.tlb_asid;
-wire        ms_tlb_g = es_to_ms_bus_r.tlb_g;
-wire [19:0] ms_tlb_ppn0 = es_to_ms_bus_r.tlb_ppn0;
-wire [ 1:0] ms_tlb_plv0 = es_to_ms_bus_r.tlb_plv0;
-wire [ 1:0] ms_tlb_mat0 = es_to_ms_bus_r.tlb_mat0;
-wire        ms_tlb_d0 = es_to_ms_bus_r.tlb_d0;
-wire        ms_tlb_v0 = es_to_ms_bus_r.tlb_v0;
-wire [19:0] ms_tlb_ppn1 = es_to_ms_bus_r.tlb_ppn1;
-wire [ 1:0] ms_tlb_plv1 = es_to_ms_bus_r.tlb_plv1;
-wire [ 1:0] ms_tlb_mat1 = es_to_ms_bus_r.tlb_mat1;
-wire        ms_tlb_d1 = es_to_ms_bus_r.tlb_d1;
-wire        ms_tlb_v1 = es_to_ms_bus_r.tlb_v1;
-
-assign ms_has_tlb_op = ms_valid & (ms_is_tlbwr | ms_is_tlbfill | ms_invtlb | ms_we_tlbidx | ms_we_tlbehi | ms_we_tlbelo0 | ms_we_tlbelo1 | ms_we_asid_f);
-
-// MEM级TLB管理字段裁剪边界结束。
 
 // CSR写信息透传给ID做RAW冒险判断；真正写CSR仍在WB提交。
 wire        ms_csr_we_r = es_to_ms_bus_r.csr_we;
@@ -180,36 +147,6 @@ assign ms_to_ws_bus_pack.dest          = ms_dest;
 assign ms_to_ws_bus_pack.final_result  = ms_final_result;
 assign ms_to_ws_bus_pack.pc            = ms_pc;
 
-// MEM -> WB TLB管理字段裁剪边界：继续透传到WB，由WB按提交条件真正生效。
-assign ms_to_ws_bus_pack.invtlb        = ms_invtlb;
-assign ms_to_ws_bus_pack.invtlb_op     = ms_invtlb_op;
-assign ms_to_ws_bus_pack.invtlb_asid   = ms_invtlb_asid;
-assign ms_to_ws_bus_pack.invtlb_vppn   = ms_invtlb_vppn;
-assign ms_to_ws_bus_pack.is_tlbwr      = ms_is_tlbwr;
-assign ms_to_ws_bus_pack.we_tlbidx     = ms_we_tlbidx;
-assign ms_to_ws_bus_pack.we_tlbehi     = ms_we_tlbehi;
-assign ms_to_ws_bus_pack.we_tlbelo0    = ms_we_tlbelo0;
-assign ms_to_ws_bus_pack.we_tlbelo1    = ms_we_tlbelo1;
-assign ms_to_ws_bus_pack.we_asid       = ms_we_asid_f;
-assign ms_to_ws_bus_pack.tlb_ne        = ms_tlb_ne;
-assign ms_to_ws_bus_pack.tlb_index     = ms_tlb_index;
-assign ms_to_ws_bus_pack.tlb_vppn      = ms_tlb_vppn;
-assign ms_to_ws_bus_pack.tlb_ps        = ms_tlb_ps;
-assign ms_to_ws_bus_pack.tlb_asid      = ms_tlb_asid;
-assign ms_to_ws_bus_pack.tlb_g         = ms_tlb_g;
-assign ms_to_ws_bus_pack.tlb_ppn0      = ms_tlb_ppn0;
-assign ms_to_ws_bus_pack.tlb_plv0      = ms_tlb_plv0;
-assign ms_to_ws_bus_pack.tlb_mat0      = ms_tlb_mat0;
-assign ms_to_ws_bus_pack.tlb_d0        = ms_tlb_d0;
-assign ms_to_ws_bus_pack.tlb_v0        = ms_tlb_v0;
-assign ms_to_ws_bus_pack.tlb_ppn1      = ms_tlb_ppn1;
-assign ms_to_ws_bus_pack.tlb_plv1      = ms_tlb_plv1;
-assign ms_to_ws_bus_pack.tlb_mat1      = ms_tlb_mat1;
-assign ms_to_ws_bus_pack.tlb_d1        = ms_tlb_d1;
-assign ms_to_ws_bus_pack.tlb_v1        = ms_tlb_v1;
-assign ms_to_ws_bus_pack.tlbfill_index = ms_tlbfill_index;
-assign ms_to_ws_bus_pack.is_tlbfill    = ms_is_tlbfill;
-
 assign ms_to_ds_value = ms_bus_reg_valid ? ms_to_ds_value_r
                                          : ms_final_result;
 
@@ -261,5 +198,76 @@ assign mem_result = ms_load_is_h  ? data_h
 
 assign ms_final_result = ms_res_from_mem ? mem_result
                                          : ms_alu_result;
+
+// ============================================================================
+// MEM级TLB管理字段集中裁剪边界
+// ============================================================================
+// MEM本身不修改TLB，只把EX传来的TLB管理载荷继续送到WB精确提交点。
+// no-TLB构建时，结构体字段本身被预处理裁掉，本段只保留has_tlb_op=0。
+`ifdef MYCPU_DISABLE_TLB_MMU
+assign ms_has_tlb_op = 1'b0;
+`else
+wire        ms_invtlb         = es_to_ms_bus_r.invtlb;
+wire [ 4:0] ms_invtlb_op      = es_to_ms_bus_r.invtlb_op;
+wire [ 9:0] ms_invtlb_asid    = es_to_ms_bus_r.invtlb_asid;
+wire [18:0] ms_invtlb_vppn    = es_to_ms_bus_r.invtlb_vppn;
+wire        ms_is_tlbwr       = es_to_ms_bus_r.is_tlbwr;
+wire        ms_is_tlbfill     = es_to_ms_bus_r.is_tlbfill;
+wire [`TLB_IDX_W -1:0] ms_tlbfill_index = es_to_ms_bus_r.tlbfill_index;
+wire        ms_we_tlbidx      = es_to_ms_bus_r.we_tlbidx;
+wire        ms_we_tlbehi      = es_to_ms_bus_r.we_tlbehi;
+wire        ms_we_tlbelo0     = es_to_ms_bus_r.we_tlbelo0;
+wire        ms_we_tlbelo1     = es_to_ms_bus_r.we_tlbelo1;
+wire        ms_we_asid_f      = es_to_ms_bus_r.we_asid;
+wire        ms_tlb_ne         = es_to_ms_bus_r.tlb_ne;
+wire [`TLB_IDX_W -1:0] ms_tlb_index = es_to_ms_bus_r.tlb_index;
+wire [18:0] ms_tlb_vppn       = es_to_ms_bus_r.tlb_vppn;
+wire [ 5:0] ms_tlb_ps         = es_to_ms_bus_r.tlb_ps;
+wire [ 9:0] ms_tlb_asid       = es_to_ms_bus_r.tlb_asid;
+wire        ms_tlb_g          = es_to_ms_bus_r.tlb_g;
+wire [19:0] ms_tlb_ppn0       = es_to_ms_bus_r.tlb_ppn0;
+wire [ 1:0] ms_tlb_plv0       = es_to_ms_bus_r.tlb_plv0;
+wire [ 1:0] ms_tlb_mat0       = es_to_ms_bus_r.tlb_mat0;
+wire        ms_tlb_d0         = es_to_ms_bus_r.tlb_d0;
+wire        ms_tlb_v0         = es_to_ms_bus_r.tlb_v0;
+wire [19:0] ms_tlb_ppn1       = es_to_ms_bus_r.tlb_ppn1;
+wire [ 1:0] ms_tlb_plv1       = es_to_ms_bus_r.tlb_plv1;
+wire [ 1:0] ms_tlb_mat1       = es_to_ms_bus_r.tlb_mat1;
+wire        ms_tlb_d1         = es_to_ms_bus_r.tlb_d1;
+wire        ms_tlb_v1         = es_to_ms_bus_r.tlb_v1;
+
+assign ms_has_tlb_op = ms_valid & (ms_is_tlbwr | ms_is_tlbfill | ms_invtlb
+                                | ms_we_tlbidx | ms_we_tlbehi | ms_we_tlbelo0
+                                | ms_we_tlbelo1 | ms_we_asid_f);
+
+assign ms_to_ws_bus_pack.invtlb        = ms_invtlb;
+assign ms_to_ws_bus_pack.invtlb_op     = ms_invtlb_op;
+assign ms_to_ws_bus_pack.invtlb_asid   = ms_invtlb_asid;
+assign ms_to_ws_bus_pack.invtlb_vppn   = ms_invtlb_vppn;
+assign ms_to_ws_bus_pack.is_tlbwr      = ms_is_tlbwr;
+assign ms_to_ws_bus_pack.we_tlbidx     = ms_we_tlbidx;
+assign ms_to_ws_bus_pack.we_tlbehi     = ms_we_tlbehi;
+assign ms_to_ws_bus_pack.we_tlbelo0    = ms_we_tlbelo0;
+assign ms_to_ws_bus_pack.we_tlbelo1    = ms_we_tlbelo1;
+assign ms_to_ws_bus_pack.we_asid       = ms_we_asid_f;
+assign ms_to_ws_bus_pack.tlb_ne        = ms_tlb_ne;
+assign ms_to_ws_bus_pack.tlb_index     = ms_tlb_index;
+assign ms_to_ws_bus_pack.tlb_vppn      = ms_tlb_vppn;
+assign ms_to_ws_bus_pack.tlb_ps        = ms_tlb_ps;
+assign ms_to_ws_bus_pack.tlb_asid      = ms_tlb_asid;
+assign ms_to_ws_bus_pack.tlb_g         = ms_tlb_g;
+assign ms_to_ws_bus_pack.tlb_ppn0      = ms_tlb_ppn0;
+assign ms_to_ws_bus_pack.tlb_plv0      = ms_tlb_plv0;
+assign ms_to_ws_bus_pack.tlb_mat0      = ms_tlb_mat0;
+assign ms_to_ws_bus_pack.tlb_d0        = ms_tlb_d0;
+assign ms_to_ws_bus_pack.tlb_v0        = ms_tlb_v0;
+assign ms_to_ws_bus_pack.tlb_ppn1      = ms_tlb_ppn1;
+assign ms_to_ws_bus_pack.tlb_plv1      = ms_tlb_plv1;
+assign ms_to_ws_bus_pack.tlb_mat1      = ms_tlb_mat1;
+assign ms_to_ws_bus_pack.tlb_d1        = ms_tlb_d1;
+assign ms_to_ws_bus_pack.tlb_v1        = ms_tlb_v1;
+assign ms_to_ws_bus_pack.tlbfill_index = ms_tlbfill_index;
+assign ms_to_ws_bus_pack.is_tlbfill    = ms_is_tlbfill;
+`endif
 
 endmodule

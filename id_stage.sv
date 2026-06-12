@@ -1,3 +1,4 @@
+`include "mycpu_profile.vh"
 `include "mycpu_bus_types.svh"
 
 module id_stage #
@@ -50,6 +51,7 @@ module id_stage #
     input  wire[15:0]                   ms_csr_wnum   ,
     input  wire                         ws_csr_we     ,
     input  wire[15:0]                   ws_csr_wnum   ,
+`ifndef MYCPU_DISABLE_TLB_MMU
     // TLB管理指令会直接使用这些TLB相关CSR的当前值。
     // csr_asid来自CSR.ASID，低10位是TLBSRCH查询使用的ASID。
     input  wire[31:0]                   csr_asid      ,
@@ -63,7 +65,6 @@ module id_stage #
     // TLB search port 1：ID只给TLBSRCH发查询key，命中结果写回CSR.TLBIDX。
     // INVTLB提交时走WB独立失效端口，不再占用这个组合search端口。
     output wire[  18:0] s1_vppn         ,
-    output wire         s1_va_bit12     ,
     output wire[   9:0] s1_asid         ,
     input  wire         s1_found        ,
     input  wire[$clog2(TLBNUM) -1:0] s1_index,
@@ -89,6 +90,7 @@ module id_stage #
     // EX/MEM中尚未提交的TLB管理指令，用于ID阶段串行化TLB副作用。
     input  wire         es_has_tlb_op,
     input  wire         ms_has_tlb_op,
+`endif
     // 当前特权级：ID用来判断特权指令权限；完整地址翻译状态在IF/EX使用。
     input  wire [ 1:0]  crmd_plv,
     // 地址翻译状态改变引发的前端refetch，也需要清掉ID级年轻指令
@@ -177,43 +179,12 @@ wire [31:0] jirl_offs;
 
 wire        cacop_pa;
 
-// TLB相关阻塞和非法指令判断。
-wire        tlb_stall;
 wire        csr_read_after_write_stall;
-wire        csr_tlb_stall;
 wire        csr_stall;
-wire        error_inv_op;   // INVTLB的op编码非法；这里的inv是invalid，不是取反invert
-
-// TLB管理指令对TLB相关CSR的写回使能。we = write enable，idx = index。
-// TLBSRCH/TLBRD会在WB提交时更新这些CSR；普通CSRRD/CSRWR不走这组专用通道。
-wire        ds_we_tlbidx ; // 写CSR.TLBIDX：TLBSRCH写命中索引/NE，TLBRD写读出项的PS/NE
-wire        ds_we_tlbehi ; // 写CSR.TLBEHI：TLBRD把TLB项的VPPN读回CSR
-wire        ds_we_tlbelo0; // 写CSR.TLBELO0：TLBRD把偶页属性读回CSR
-wire        ds_we_tlbelo1; // 写CSR.TLBELO1：TLBRD把奇页属性读回CSR
-wire        ds_we_asid   ; // 写CSR.ASID：TLBRD把TLB项ASID读回CSR
-
-wire [`TLB_IDX_W -1:0] ds_r_index;
-wire        ds_r_e;
-wire [18:0] ds_r_vppn;
-wire [5 :0] ds_r_ps;
-wire [9 :0] ds_r_asid;
-wire        ds_r_g;
-wire [19:0] ds_r_ppn0;
-wire [1 :0] ds_r_plv0;
-wire [1 :0] ds_r_mat0;
-wire        ds_r_d0;
-wire        ds_r_v0;
-wire [19:0] ds_r_ppn1;
-wire [1 :0] ds_r_plv1;
-wire [1 :0] ds_r_mat1;
-wire        ds_r_d1;
-wire        ds_r_v1;
-
-wire        ds_s1_found;
-wire        ds_invtlb;
-wire [ 4:0] ds_invtlb_op;
-wire [ 9:0] ds_invtlb_asid;
-wire [18:0] ds_invtlb_vppn;
+wire        tlb_stall;      // TLB管理指令串行化阻塞；具体逻辑集中在文件后部TLB裁剪边界
+wire        csr_tlb_stall;  // 访问TLB相关CSR时等待旧TLB副作用提交；no-TLB构建固定为0
+wire        error_inv_op;   // INVTLB的op编码非法；no-TLB构建固定为0
+wire        csr_tlb_side_effect_pending; // 普通CSR访问TLB相关CSR时是否需要等旧TLB副作用
 
 decode_unit u_decode(
     .inst     (ds_inst   ),
@@ -254,23 +225,6 @@ assign ds_mem_is_u   = inst_dec.ld_bu | inst_dec.ld_hu;
 // GPR读地址先由译码字段给出；读出的值再进入下面的前递选择。
 assign rf_raddr1 = dec_fields.rj;
 assign rf_raddr2 = src_reg_is_rd ? dec_fields.rd : dec_fields.rk;
-
-wire [`TLB_IDX_W -1:0] ds_index;
-wire        ds_ne;
-wire [18:0] ds_vppn;
-wire [5 :0] ds_ps;
-wire [9 :0] ds_asid;
-wire        ds_g;
-wire [19:0] ds_ppn0;
-wire [1 :0] ds_plv0;
-wire [1 :0] ds_mat0;
-wire        ds_d0;
-wire        ds_v0;
-wire [19:0] ds_ppn1;
-wire [1 :0] ds_plv1;
-wire [1 :0] ds_mat1;
-wire        ds_d1;
-wire        ds_v1;
 
 // 数据相关判断。
 // 操作数前递和冒险阻塞分开算：
@@ -331,74 +285,6 @@ wire [31:0] rd_raw_value = rd_forward_from_es ? es_to_ds_value :
 	
 assign rkd_value = src_reg_is_rd ? rd_raw_value : rk_raw_value;
 
-// ID级TLB管理逻辑裁剪边界：
-// 这里处理TLBSRCH查询key、INVTLB参数、TLBRD读口返回值整理，以及TLB相关CSR专用写回载荷。
-// TLB search port 1只给TLBSRCH使用：
-//   TLBSRCH查CSR.TLBEHI/ASID指定的页，命中结果写回CSR.TLBIDX。
-//   INVTLB提交时走WB的独立失效端口，不需要提前驱动组合search，避免把前递操作数串进TLB查找长路径。
-assign s1_asid     = inst_dec.tlbsrch ? csr_asid[ 9:0]     : 10'b0;
-assign s1_vppn     = inst_dec.tlbsrch ? csr_tlbehi[31:13]  : 19'b0;
-assign s1_va_bit12 = 1'b0;
-
-assign ds_s1_found = inst_dec.tlbsrch & s1_found;
-assign error_inv_op = (dec_fields.invtlb_op[4] || dec_fields.invtlb_op[3] || dec_fields.invtlb_op[0] & dec_fields.invtlb_op[1] & dec_fields.invtlb_op[2]) && (inst_dec.invtlb & ds_valid);
-// INVTLB会修改TLB，属于架构副作用；ID只把op/asid/vppn沿流水线带到WB，提交时才真正失效TLB项。
-assign ds_invtlb      = inst_dec.invtlb;
-assign ds_invtlb_op   = dec_fields.invtlb_op;
-assign ds_invtlb_asid = rj_value[ 9:0];
-assign ds_invtlb_vppn = rkd_value[31:13];
-
-// TLBWR/TLBFILL：ID只携带指令类型；真正写TLB的index/E/表项内容在WB提交时由tlb_commit从CSR生成。
-// TLBFILL的随机写入索引在WB提交时才分配；ID只携带“这是TLBFILL”的事实。
-// 如果ID提前分配，被阻塞/冲刷的TLBFILL也会消耗随机索引，导致difftest/NEMU不同步。
-// TLBRD：按CSR.TLBIDX指定的index读TLB表项，准备回写到TLB相关CSR。
-assign ds_r_index = csr_tlbidx[`TLB_IDX_W -1:0];
-assign r_index   = ds_r_index;
-// TLBRD读口返回的TLB表项E位；E=0时按不存在项回写空值。
-assign ds_r_e    = tlbrd_entry_valid;
-assign ds_r_vppn = tlbrd_entry_valid ? r_vppn : 19'b0;
-assign ds_r_ps   = tlbrd_entry_valid ? r_ps   :  6'b0;
-assign ds_r_asid = tlbrd_entry_valid ? r_asid : 10'b0;
-assign ds_r_g    = tlbrd_entry_valid ? r_g    :  1'b0;
-assign ds_r_ppn0 = tlbrd_entry_valid ? r_ppn0 : 20'b0;
-assign ds_r_plv0 = tlbrd_entry_valid ? r_plv0 :  2'b0;
-assign ds_r_mat0 = tlbrd_entry_valid ? r_mat0 :  2'b0;
-assign ds_r_d0   = tlbrd_entry_valid ? r_d0   :  1'b0;
-assign ds_r_v0   = tlbrd_entry_valid ? r_v0   :  1'b0;
-assign ds_r_ppn1 = tlbrd_entry_valid ? r_ppn1 : 20'b0;
-assign ds_r_plv1 = tlbrd_entry_valid ? r_plv1 :  2'b0;
-assign ds_r_mat1 = tlbrd_entry_valid ? r_mat1 :  2'b0;
-assign ds_r_d1   = tlbrd_entry_valid ? r_d1   :  1'b0;
-assign ds_r_v1   = tlbrd_entry_valid ? r_v1   :  1'b0;
-
-// TLB相关CSR回写选择：
-//   TLBSRCH只更新TLBIDX；TLBRD会把整项内容回写到TLBIDX/TLBEHI/TLBELO0/1/ASID。
-assign ds_we_tlbidx  = inst_dec.tlbsrch | inst_dec.tlbrd;
-assign ds_we_tlbehi  = inst_dec.tlbrd;
-assign ds_we_tlbelo0 = inst_dec.tlbrd;
-assign ds_we_tlbelo1 = inst_dec.tlbrd;
-assign ds_we_asid    = inst_dec.tlbrd;
-assign ds_index = ({`TLB_IDX_W{ds_s1_found}} & s1_index)
-                | ({`TLB_IDX_W{inst_dec.tlbrd }} & ds_r_index);
-assign ds_ne    = (inst_dec.tlbsrch & ~s1_found)
-                | (inst_dec.tlbrd   & ~tlbrd_entry_valid);
-assign ds_vppn  = {19{inst_dec.tlbrd}} & ds_r_vppn;
-assign ds_ps    = ({6{inst_dec.tlbsrch}} & 6'h00)
-                | ({6{inst_dec.tlbrd  }} & ds_r_ps);
-assign ds_asid  = {10{inst_dec.tlbrd}} & ds_r_asid;
-assign ds_g     = inst_dec.tlbrd & ds_r_g;
-assign ds_ppn0  = {20{inst_dec.tlbrd}} & ds_r_ppn0;
-assign ds_plv0  = {2{inst_dec.tlbrd}} & ds_r_plv0;
-assign ds_mat0  = {2{inst_dec.tlbrd}} & ds_r_mat0;
-assign ds_d0    = inst_dec.tlbrd & ds_r_d0;
-assign ds_v0    = inst_dec.tlbrd & ds_r_v0;
-assign ds_ppn1  = {20{inst_dec.tlbrd}} & ds_r_ppn1;
-assign ds_plv1  = {2{inst_dec.tlbrd}} & ds_r_plv1;
-assign ds_mat1  = {2{inst_dec.tlbrd}} & ds_r_mat1;
-assign ds_d1    = inst_dec.tlbrd & ds_r_d1;
-assign ds_v1    = inst_dec.tlbrd & ds_r_v1;
-
-// ID级TLB管理逻辑裁剪边界结束。
 assign ds_src1_value = dec_ctrl.src1_is_0   ? 32'b0 : rj_value;
 
 // CPUCFG查询：rj_value选择要返回哪一个配置字。
@@ -448,17 +334,6 @@ assign ds_ecode = inst_dec.syscall  ? 6'h0b //SYS    0x0B
                 : ds_fetch_trans_ex ? ds_fetch_trans_ecode
                                     : 6'h00;//INT    0x00
 
-// ID级TLB/地址翻译冒险裁剪边界：
-// TLB相关CSR冒险检测：
-//   re_*    = 当前ID指令需要读取/依赖这个CSR或TLB副作用结果。
-//   stall_* = 前面流水级正在改这个CSR或TLB状态，当前ID指令必须等待。
-wire        stall_asid;    // 等待CSR.ASID更新；TLBSRCH/访存翻译会用ASID
-wire        stall_tlbehi;  // 等待CSR.TLBEHI更新；TLBSRCH需要VPPN
-wire        stall_tlbidx;  // 等待CSR.TLBIDX更新；TLBRD需要index
-wire        re_asid;       // 当前指令需要读取/依赖CSR.ASID
-wire        re_tlbehi;     // 当前指令需要读取/依赖CSR.TLBEHI
-wire        re_tlbidx;     // 当前指令需要读取/依赖CSR.TLBIDX
-
 wire        stall_csr_va;  // 等待CRMD/DMW更新；访存虚地址翻译不能使用旧地址翻译状态
 wire        re_csr_va;     // 当前指令会做数据地址翻译，需要CRMD/DMW状态稳定
 
@@ -467,40 +342,9 @@ wire        re_csr_va;     // 当前指令会做数据地址翻译，需要CRMD/
 wire        inst_valid;
 assign inst_valid = ds_valid & ds_no_flush_or_ex;
 
-// 更老的指令存在尚未精确提交的TLB状态更新：
-//   es/ms_has_tlb_op：EX/MEM中有TLB管理指令，尚未到WB提交。
-//   wb_tlb_side_effect/wb_we_tlbidx：WB本拍正在提交TLB表项/INVTLB或TLB相关CSR写回。
-// 当前ID若也是TLB管理指令，需要等旧副作用先提交，避免查/读/写到旧TLB状态。
-wire older_tlb_side_effect_pending = wb_tlb_side_effect | wb_we_tlbidx | es_has_tlb_op | ms_has_tlb_op;
-
-// 这里的stall不是等待TLB查询延迟：当前TLB search/read端口是组合返回。
-// 它只是在串行化TLB管理指令，保证后来的TLBSRCH/TLBRD/TLBWR等看到更老指令提交后的TLB/CSR状态。
-assign tlb_stall = inst_valid
-                && older_tlb_side_effect_pending
-                && (inst_dec.tlbsrch | inst_dec.invtlb | inst_dec.tlbrd | inst_dec.tlbwr | inst_dec.tlbfill);
-
-// 任意前级正在通过普通CSR写指令修改TLB相关CSR；ID读这些CSR时需要等待最新值。
-wire any_csr_we_asid    = es_csr_we & (es_csr_wnum == 16'h18)
-                        | ms_csr_we & (ms_csr_wnum == 16'h18)
-                        | ws_csr_we & (ws_csr_wnum == 16'h18);
-wire any_csr_we_tlbehi  = es_csr_we & (es_csr_wnum == 16'h11)
-                        | ms_csr_we & (ms_csr_wnum == 16'h11)
-                        | ws_csr_we & (ws_csr_wnum == 16'h11);
-wire any_csr_we_tlbidx  = es_csr_we & (es_csr_wnum == 16'h10)
-                        | ms_csr_we & (ms_csr_wnum == 16'h10)
-                        | ws_csr_we & (ws_csr_wnum == 16'h10);
-
 wire csr_same_num_write_pending = ((ds_csr_num == es_csr_wnum) & es_csr_we)
                                 | ((ds_csr_num == ms_csr_wnum) & ms_csr_we)
                                 | ((ds_csr_num == ws_csr_wnum) & ws_csr_we);
-wire ds_access_tlb_csr = (ds_csr_num == 16'h10)   // TLBIDX
-                       | (ds_csr_num == 16'h11)   // TLBEHI
-                       | (ds_csr_num == 16'h12)   // TLBELO0
-                       | (ds_csr_num == 16'h13)   // TLBELO1
-                       | (ds_csr_num == 16'h18);  // ASID
-wire csr_tlb_side_effect_pending = (inst_dec.csrrd | inst_dec.csrwr | inst_dec.csrxchg)
-                                 & older_tlb_side_effect_pending
-                                 & ds_access_tlb_csr;
 wire csr_pgd_dependency_pending = (ds_csr_num == 16'h1b)
                                 & (((es_csr_wnum == 16'h07 | es_csr_wnum == 16'h19 | es_csr_wnum == 16'h1a) & es_csr_we)
                                  | ((ms_csr_wnum == 16'h07 | ms_csr_wnum == 16'h19 | ms_csr_wnum == 16'h1a) & ms_csr_we)
@@ -511,18 +355,10 @@ wire csr_pgd_dependency_pending = (ds_csr_num == 16'h1b)
 assign csr_read_after_write_stall = inst_valid && (csr_same_num_write_pending
                                                  | csr_tlb_side_effect_pending
                                                  | csr_pgd_dependency_pending);
-assign csr_tlb_stall = stall_asid | stall_tlbehi | stall_tlbidx;
 assign csr_stall     = csr_read_after_write_stall || csr_tlb_stall || stall_csr_va;
 
-// 当前ID指令需要读取/依赖哪些TLB相关CSR；重复的小表达式交给综合器复用，优先保持直观。
-assign re_asid    = inst_valid && (inst_dec.tlbsrch | res_from_mem | mem_we | cacop_pa);
-assign re_tlbehi  = inst_valid && inst_dec.tlbsrch;
-assign re_tlbidx  = inst_valid && inst_dec.tlbrd;
 assign re_csr_va  = inst_valid && (res_from_mem | mem_we | cacop_pa);
 
-assign stall_asid    = (wb_we_asid || any_csr_we_asid || es_has_tlb_op || ms_has_tlb_op) && re_asid;
-assign stall_tlbehi  = (wb_we_tlbehi  || any_csr_we_tlbehi  || es_has_tlb_op || ms_has_tlb_op) && re_tlbehi;
-assign stall_tlbidx  = (wb_we_tlbidx  || any_csr_we_tlbidx  || es_has_tlb_op || ms_has_tlb_op) && re_tlbidx;
 assign stall_csr_va  = (es_csr_we & ((es_csr_wnum == 16'h00 )
                                    | (es_csr_wnum == 16'h180)
                                    | (es_csr_wnum == 16'h181))
@@ -532,8 +368,6 @@ assign stall_csr_va  = (es_csr_we & ((es_csr_wnum == 16'h00 )
                       | ws_csr_we & ((ws_csr_wnum == 16'h00 )
                                    | (ws_csr_wnum == 16'h180)
                                    | (ws_csr_wnum == 16'h181))) && re_csr_va;
-// ID级TLB/地址翻译冒险裁剪边界结束。
-
 // load-use阻塞：这是正确性要求，不是单纯时序优化。
 //   1. EX级是load，ID源寄存器命中EX目的寄存器时，load数据还没从MEM/cache回来，不能前递。
 //   2. ID命中MEM级目的寄存器，但MEM级load数据还没有效，也必须继续等。
@@ -616,9 +450,172 @@ assign ds_to_es_bus.br_op.bgeu      = inst_dec.bgeu;
 assign ds_to_es_bus.br_op.jirl      = inst_dec.jirl;
 assign ds_to_es_bus.br_offs       = inst_dec.jirl ? jirl_offs : br_offs;
 
-// ID->EX TLB管理字段裁剪边界：
-// 这些字段只服务TLBSRCH/TLBRD/TLBWR/TLBFILL/INVTLB以及TLB相关CSR专用写回。
-// 后续若按测试集关闭TLB/MMU，可以优先把本段和上面的TLB管理/冒险检测逻辑一起包宏。
+// ============================================================================
+// ID级TLB集中裁剪边界
+// ============================================================================
+// 本段统一收纳ID里的TLB管理指令、TLB相关CSR冒险、以及ID->EX总线的TLB字段。
+// 主流程只使用tlb_stall/csr_tlb_stall/error_inv_op/csr_tlb_side_effect_pending这几个结果线，
+// no-TLB构建时这些结果固定为0，结构体里的TLB字段也被预处理裁掉，不需要到处接0。
+`ifdef MYCPU_DISABLE_TLB_MMU
+assign tlb_stall                   = 1'b0;
+assign csr_tlb_stall               = 1'b0;
+assign error_inv_op                = 1'b0;
+assign csr_tlb_side_effect_pending = 1'b0;
+`else
+// TLB管理指令对TLB相关CSR的写回使能。we = write enable，idx = index。
+// TLBSRCH/TLBRD会在WB提交时更新这些CSR；普通CSRRD/CSRWR不走这组专用通道。
+wire        ds_we_tlbidx ; // 写CSR.TLBIDX：TLBSRCH写命中索引/NE，TLBRD写读出项的PS/NE
+wire        ds_we_tlbehi ; // 写CSR.TLBEHI：TLBRD把TLB项的VPPN读回CSR
+wire        ds_we_tlbelo0; // 写CSR.TLBELO0：TLBRD把偶页属性读回CSR
+wire        ds_we_tlbelo1; // 写CSR.TLBELO1：TLBRD把奇页属性读回CSR
+wire        ds_we_asid   ; // 写CSR.ASID：TLBRD把TLB项ASID读回CSR
+
+wire [`TLB_IDX_W -1:0] ds_r_index;
+wire [18:0] ds_r_vppn;
+wire [5 :0] ds_r_ps;
+wire [9 :0] ds_r_asid;
+wire        ds_r_g;
+wire [19:0] ds_r_ppn0;
+wire [1 :0] ds_r_plv0;
+wire [1 :0] ds_r_mat0;
+wire        ds_r_d0;
+wire        ds_r_v0;
+wire [19:0] ds_r_ppn1;
+wire [1 :0] ds_r_plv1;
+wire [1 :0] ds_r_mat1;
+wire        ds_r_d1;
+wire        ds_r_v1;
+
+wire        ds_s1_found;
+wire        ds_invtlb;
+wire [ 4:0] ds_invtlb_op;
+wire [ 9:0] ds_invtlb_asid;
+wire [18:0] ds_invtlb_vppn;
+
+wire [`TLB_IDX_W -1:0] ds_index;
+wire        ds_ne;
+wire [18:0] ds_vppn;
+wire [5 :0] ds_ps;
+wire [9 :0] ds_asid;
+wire        ds_g;
+wire [19:0] ds_ppn0;
+wire [1 :0] ds_plv0;
+wire [1 :0] ds_mat0;
+wire        ds_d0;
+wire        ds_v0;
+wire [19:0] ds_ppn1;
+wire [1 :0] ds_plv1;
+wire [1 :0] ds_mat1;
+wire        ds_d1;
+wire        ds_v1;
+
+wire        stall_asid;    // 等待CSR.ASID更新；TLBSRCH/访存翻译会用ASID
+wire        stall_tlbehi;  // 等待CSR.TLBEHI更新；TLBSRCH需要VPPN
+wire        stall_tlbidx;  // 等待CSR.TLBIDX更新；TLBRD需要index
+wire        re_asid;       // 当前指令需要读取/依赖CSR.ASID
+wire        re_tlbehi;     // 当前指令需要读取/依赖CSR.TLBEHI
+wire        re_tlbidx;     // 当前指令需要读取/依赖CSR.TLBIDX
+
+// TLB search port 1只给TLBSRCH使用：
+//   TLBSRCH查CSR.TLBEHI/ASID指定的页，命中结果写回CSR.TLBIDX。
+//   INVTLB提交时走WB独立失效端口，不提前驱动组合search，避免把前递操作数串进TLB查找长路径。
+assign s1_asid     = inst_dec.tlbsrch ? csr_asid[ 9:0]    : 10'b0;
+assign s1_vppn     = inst_dec.tlbsrch ? csr_tlbehi[31:13] : 19'b0;
+assign ds_s1_found = inst_dec.tlbsrch & s1_found;
+
+assign error_inv_op = (dec_fields.invtlb_op[4]
+                    || dec_fields.invtlb_op[3]
+                    || dec_fields.invtlb_op[0] & dec_fields.invtlb_op[1] & dec_fields.invtlb_op[2])
+                   && (inst_dec.invtlb & ds_valid);
+
+// INVTLB会修改TLB，属于架构副作用；ID只把op/asid/vppn沿流水线带到WB，提交时才真正失效TLB项。
+assign ds_invtlb      = inst_dec.invtlb;
+assign ds_invtlb_op   = dec_fields.invtlb_op;
+assign ds_invtlb_asid = rj_value[ 9:0];
+assign ds_invtlb_vppn = rkd_value[31:13];
+
+// TLBWR/TLBFILL：ID只携带指令类型；真正写TLB的index/E/表项内容在WB提交时由CSR生成。
+// TLBFILL的随机写入索引在WB提交时才分配；ID提前分配会让被冲刷的指令也消耗随机索引。
+// TLBRD：按CSR.TLBIDX指定的index读TLB表项，准备回写到TLB相关CSR。
+assign ds_r_index = csr_tlbidx[`TLB_IDX_W -1:0];
+assign r_index    = ds_r_index;
+assign ds_r_vppn  = tlbrd_entry_valid ? r_vppn : 19'b0;
+assign ds_r_ps    = tlbrd_entry_valid ? r_ps   :  6'b0;
+assign ds_r_asid  = tlbrd_entry_valid ? r_asid : 10'b0;
+assign ds_r_g     = tlbrd_entry_valid ? r_g    :  1'b0;
+assign ds_r_ppn0  = tlbrd_entry_valid ? r_ppn0 : 20'b0;
+assign ds_r_plv0  = tlbrd_entry_valid ? r_plv0 :  2'b0;
+assign ds_r_mat0  = tlbrd_entry_valid ? r_mat0 :  2'b0;
+assign ds_r_d0    = tlbrd_entry_valid ? r_d0   :  1'b0;
+assign ds_r_v0    = tlbrd_entry_valid ? r_v0   :  1'b0;
+assign ds_r_ppn1  = tlbrd_entry_valid ? r_ppn1 : 20'b0;
+assign ds_r_plv1  = tlbrd_entry_valid ? r_plv1 :  2'b0;
+assign ds_r_mat1  = tlbrd_entry_valid ? r_mat1 :  2'b0;
+assign ds_r_d1    = tlbrd_entry_valid ? r_d1   :  1'b0;
+assign ds_r_v1    = tlbrd_entry_valid ? r_v1   :  1'b0;
+
+// TLB相关CSR回写选择：
+//   TLBSRCH只更新TLBIDX；TLBRD会把整项内容回写到TLBIDX/TLBEHI/TLBELO0/1/ASID。
+assign ds_we_tlbidx  = inst_dec.tlbsrch | inst_dec.tlbrd;
+assign ds_we_tlbehi  = inst_dec.tlbrd;
+assign ds_we_tlbelo0 = inst_dec.tlbrd;
+assign ds_we_tlbelo1 = inst_dec.tlbrd;
+assign ds_we_asid    = inst_dec.tlbrd;
+assign ds_index = ({`TLB_IDX_W{ds_s1_found}} & s1_index)
+                | ({`TLB_IDX_W{inst_dec.tlbrd }} & ds_r_index);
+assign ds_ne    = (inst_dec.tlbsrch & ~s1_found)
+                | (inst_dec.tlbrd   & ~tlbrd_entry_valid);
+assign ds_vppn  = {19{inst_dec.tlbrd}} & ds_r_vppn;
+assign ds_ps    = ({6{inst_dec.tlbsrch}} & 6'h00)
+                | ({6{inst_dec.tlbrd  }} & ds_r_ps);
+assign ds_asid  = {10{inst_dec.tlbrd}} & ds_r_asid;
+assign ds_g     = inst_dec.tlbrd & ds_r_g;
+assign ds_ppn0  = {20{inst_dec.tlbrd}} & ds_r_ppn0;
+assign ds_plv0  = {2{inst_dec.tlbrd}} & ds_r_plv0;
+assign ds_mat0  = {2{inst_dec.tlbrd}} & ds_r_mat0;
+assign ds_d0    = inst_dec.tlbrd & ds_r_d0;
+assign ds_v0    = inst_dec.tlbrd & ds_r_v0;
+assign ds_ppn1  = {20{inst_dec.tlbrd}} & ds_r_ppn1;
+assign ds_plv1  = {2{inst_dec.tlbrd}} & ds_r_plv1;
+assign ds_mat1  = {2{inst_dec.tlbrd}} & ds_r_mat1;
+assign ds_d1    = inst_dec.tlbrd & ds_r_d1;
+assign ds_v1    = inst_dec.tlbrd & ds_r_v1;
+
+// 更老的指令存在尚未精确提交的TLB状态更新：
+//   es/ms_has_tlb_op：EX/MEM中有TLB管理指令，尚未到WB提交。
+//   wb_tlb_side_effect/wb_we_tlbidx：WB本拍正在提交TLB表项/INVTLB或TLB相关CSR写回。
+// 当前ID若也是TLB管理指令，需要等旧副作用先提交，避免查/读/写到旧TLB状态。
+wire older_tlb_side_effect_pending = wb_tlb_side_effect | wb_we_tlbidx | es_has_tlb_op | ms_has_tlb_op;
+assign tlb_stall = inst_valid
+                && older_tlb_side_effect_pending
+                && (inst_dec.tlbsrch | inst_dec.invtlb | inst_dec.tlbrd | inst_dec.tlbwr | inst_dec.tlbfill);
+
+// 任意前级正在通过普通CSR写指令修改TLB相关CSR；ID读这些CSR时需要等待最新值。
+wire any_csr_we_asid    = es_csr_we & (es_csr_wnum == 16'h18)
+                        | ms_csr_we & (ms_csr_wnum == 16'h18)
+                        | ws_csr_we & (ws_csr_wnum == 16'h18);
+wire any_csr_we_tlbehi  = es_csr_we & (es_csr_wnum == 16'h11)
+                        | ms_csr_we & (ms_csr_wnum == 16'h11)
+                        | ws_csr_we & (ws_csr_wnum == 16'h11);
+wire any_csr_we_tlbidx  = es_csr_we & (es_csr_wnum == 16'h10)
+                        | ms_csr_we & (ms_csr_wnum == 16'h10)
+                        | ws_csr_we & (ws_csr_wnum == 16'h10);
+wire ds_access_tlb_csr  = (ds_csr_num == 16'h10)   // TLBIDX
+                        | (ds_csr_num == 16'h11)   // TLBEHI
+                        | (ds_csr_num == 16'h12)   // TLBELO0
+                        | (ds_csr_num == 16'h13)   // TLBELO1
+                        | (ds_csr_num == 16'h18);  // ASID
+assign csr_tlb_side_effect_pending = (inst_dec.csrrd | inst_dec.csrwr | inst_dec.csrxchg)
+                                   & older_tlb_side_effect_pending
+                                   & ds_access_tlb_csr;
+assign re_asid    = inst_valid && (inst_dec.tlbsrch | res_from_mem | mem_we | cacop_pa);
+assign re_tlbehi  = inst_valid && inst_dec.tlbsrch;
+assign re_tlbidx  = inst_valid && inst_dec.tlbrd;
+assign stall_asid   = (wb_we_asid || any_csr_we_asid || es_has_tlb_op || ms_has_tlb_op) && re_asid;
+assign stall_tlbehi = (wb_we_tlbehi || any_csr_we_tlbehi || es_has_tlb_op || ms_has_tlb_op) && re_tlbehi;
+assign stall_tlbidx = (wb_we_tlbidx || any_csr_we_tlbidx || es_has_tlb_op || ms_has_tlb_op) && re_tlbidx;
+assign csr_tlb_stall = stall_asid | stall_tlbehi | stall_tlbidx;
+
 assign ds_to_es_bus.invtlb        = ds_invtlb;
 assign ds_to_es_bus.invtlb_op     = ds_invtlb_op;
 assign ds_to_es_bus.invtlb_asid   = ds_invtlb_asid;
@@ -647,6 +644,7 @@ assign ds_to_es_bus.we_tlbidx     = ds_we_tlbidx;
 assign ds_to_es_bus.we_tlbehi     = ds_we_tlbehi;
 assign ds_to_es_bus.we_tlbelo0    = ds_we_tlbelo0;
 assign ds_to_es_bus.we_tlbelo1    = ds_we_tlbelo1;
+`endif
 
 //阻塞控制信号
 assign ds_allowin     = !ds_valid || ds_ready_go && es_allowin;

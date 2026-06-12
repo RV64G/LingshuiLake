@@ -69,28 +69,7 @@ module cache #(
     output wire [31:0]  wr_addr,
     output wire [ 3:0]  wr_wstrb,
     output wire[127:0]  wr_data,
-    input  wire         wr_rdy,
-
-    // ILA 观测信号
-    output wire [ 3:0]  dbg_main_state,
-    output wire         dbg_write_state,
-    output wire         dbg_read_out,
-    output wire [ 3:0]  dbg_cacop_mode_r,
-    output wire         dbg_addr_ok,
-    output wire         dbg_data_ok,
-    output wire         dbg_cacop_valid_in,
-    output wire         dbg_cache_hit,
-    output wire         dbg_way0_hit,
-    output wire         dbg_way1_hit,
-    output wire         dbg_way0_dirty,
-    output wire         dbg_way1_dirty,
-    output wire         dbg_inv_needs_wr,
-    output wire         dbg_wr_req_raw,
-    output wire [31:0]  dbg_wr_addr,
-    output wire         dbg_cacop_tlb_inv_dirty,
-    output wire         dbg_cacop_dir_inv_dirty,
-    output wire         dbg_pending_way0_dirty,
-    output wire         dbg_pending_way1_dirty
+    input  wire         wr_rdy
     );
 wire        reset;
 assign reset = ~resetn;

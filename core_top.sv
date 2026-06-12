@@ -60,16 +60,7 @@ module core_top(
     output [31:0] debug0_wb_pc,
     output [ 3:0] debug0_wb_rf_wen,
     output [ 4:0] debug0_wb_rf_wnum,
-    output [31:0] debug0_wb_rf_wdata,
-
-    // loongson 工程兼容端口；频率优先版本不再驱动ILA探针
-    output [159:0] dbg_ila_pc_bus,
-    output [159:0] dbg_ila_addr_bus,
-    output [ 95:0] dbg_ila_core_ctrl,
-    output [ 95:0] dbg_ila_wrap_ctrl,
-    output [ 95:0] dbg_ila_cache_ctrl,
-    output [ 95:0] dbg_ila_axi_ctrl,
-    output [383:0] dbg_ila_store_bus
+    output [31:0] debug0_wb_rf_wdata
     `ifdef CPU_2CMT
     ,
     output [31:0] debug1_wb_pc,
@@ -198,34 +189,6 @@ core_cache_wrap core_with_caches(
     .difftest_commit_bus    (difftest_commit_bus),
     .difftest_csr_bus       (difftest_csr_bus   ),
     .difftest_gpr_bus       (difftest_gpr_bus   ),
-    .dcache_dbg_main_state  (),
-    .dcache_dbg_write_state (),
-    .dcache_dbg_read_out    (),
-    .dcache_dbg_cacop_mode_r(),
-    .dcache_dbg_addr_ok     (),
-    .dcache_dbg_data_ok     (),
-    .dcache_dbg_cacop_valid_in(),
-    .dcache_dbg_cache_hit   (),
-    .dcache_dbg_way0_hit    (),
-    .dcache_dbg_way1_hit    (),
-    .dcache_dbg_way0_dirty  (),
-    .dcache_dbg_way1_dirty  (),
-    .dcache_dbg_inv_needs_wr(),
-    .dcache_dbg_wr_req_raw  (),
-    .dcache_dbg_wr_addr     (),
-    .dcache_dbg_cacop_tlb_inv_dirty(),
-    .dcache_dbg_cacop_dir_inv_dirty(),
-    .dcache_dbg_pending_way0_dirty (),
-    .dcache_dbg_pending_way1_dirty (),
-    .dbg_cpu_data_wr        (),
-    .dbg_cpu_data_req       (),
-    .dbg_cpu_data_addr      (),
-    .dbg_cpu_data_wdata     (),
-    .dbg_cpu_data_wstrb     (),
-    .dbg_cpu_data_addr_ok   (),
-    .dbg_data_mem_type      (),
-    .dbg_has_int            (),
-    .dbg_cacop_bus          (),
     .hw_int                 (intrpt           )
 );
 
@@ -305,30 +268,8 @@ sram_axi_bridge_2x1 sram_axi_bridge(
     .bid                    (bid     ),
     .bresp                  (bresp   ),
     .bvalid                 (bvalid  ),
-    .bready                 (bready  ),
-
-    .debug_r1_valid         (),
-    .debug_r2_valid         (),
-    .debug_wr_valid         (),
-    .debug_arvalid_r        (),
-    .debug_wvalid_r         (),
-    .debug_r1_id            (),
-    .debug_r1_addr_hi       (),
-    .debug_wr_buf_valid     (),
-    .debug_awvalid_r        (),
-    .debug_cache_data_wr    (),
-    .debug_cache_data_req   (),
-    .debug_wr_req           ()
+    .bready                 (bready  )
 );
-
-// 频率优先版本：保留工程端口形状，但不再把内部主路径信号扇出到ILA探针。
-assign dbg_ila_pc_bus     = 160'b0;
-assign dbg_ila_addr_bus   = 160'b0;
-assign dbg_ila_core_ctrl  =  96'b0;
-assign dbg_ila_wrap_ctrl  =  96'b0;
-assign dbg_ila_cache_ctrl =  96'b0;
-assign dbg_ila_axi_ctrl   =  96'b0;
-assign dbg_ila_store_bus  = 384'b0;
 
 `ifdef DIFFTEST_EN
 // =============================================================================

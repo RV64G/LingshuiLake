@@ -1,3 +1,4 @@
+`include "mycpu_profile.vh"
 `include "mycpu_bus_types.svh"
 
 module exe_stage #
@@ -56,6 +57,7 @@ module exe_stage #
     input  wire [ 2:0] dmw0_pseg     ,
     input  wire [ 2:0] dmw1_vseg     ,
     input  wire [ 2:0] dmw1_pseg     ,
+`ifndef MYCPU_DISABLE_TLB_MMU
     output wire [18:0] s2_vppn       ,
     output wire        s2_va_bit12   ,
     output wire [ 9:0] s2_asid       ,
@@ -66,6 +68,7 @@ module exe_stage #
     input  wire [ 1:0] s2_mat        ,
     input  wire        s2_d          ,
     input  wire        s2_v          ,
+`endif
     // Cache维护操作
     output wire         cacop_valid,
     output wire [  4:0] cacop_code ,
@@ -136,35 +139,7 @@ wire        es_fetch_ex = ds_to_es_bus_r.error_addr;
 wire        es_data_ale;
 wire        es_addr_ex;
 
-wire        es_is_tlbwr = ds_to_es_bus_r.is_tlbwr;
-wire [18:0] es_vppn = ds_to_es_bus_r.tlb_vppn;
-wire [ 9:0] es_asid = ds_to_es_bus_r.tlb_asid;
-wire        es_g = ds_to_es_bus_r.tlb_g;
-wire [19:0] es_ppn0 = ds_to_es_bus_r.tlb_ppn0;
-wire [ 1:0] es_plv0 = ds_to_es_bus_r.tlb_plv0;
-wire [ 1:0] es_mat0 = ds_to_es_bus_r.tlb_mat0;
-wire        es_d0 = ds_to_es_bus_r.tlb_d0;
-wire        es_v0 = ds_to_es_bus_r.tlb_v0;
-wire [19:0] es_ppn1 = ds_to_es_bus_r.tlb_ppn1;
-wire [ 1:0] es_plv1 = ds_to_es_bus_r.tlb_plv1;
-wire [ 1:0] es_mat1 = ds_to_es_bus_r.tlb_mat1;
-wire        es_d1 = ds_to_es_bus_r.tlb_d1;
-wire        es_v1 = ds_to_es_bus_r.tlb_v1;
-wire [`TLB_IDX_W -1:0] es_index = ds_to_es_bus_r.tlb_index;
-wire [ 5:0] es_ps = ds_to_es_bus_r.tlb_ps;
-wire        es_ne = ds_to_es_bus_r.tlb_ne;
-wire        es_we_tlbidx = ds_to_es_bus_r.we_tlbidx;
-wire        es_we_tlbehi = ds_to_es_bus_r.we_tlbehi;
-wire        es_we_tlbelo0 = ds_to_es_bus_r.we_tlbelo0;
-wire        es_we_tlbelo1 = ds_to_es_bus_r.we_tlbelo1;
-wire        es_we_asid = ds_to_es_bus_r.we_asid;
 wire        es_csr_we_r = ds_to_es_bus_r.csr_we;
-wire        es_invtlb = ds_to_es_bus_r.invtlb;
-wire [ 4:0] es_invtlb_op = ds_to_es_bus_r.invtlb_op;
-wire [ 9:0] es_invtlb_asid = ds_to_es_bus_r.invtlb_asid;
-wire [18:0] es_invtlb_vppn = ds_to_es_bus_r.invtlb_vppn;
-wire        es_is_tlbfill = ds_to_es_bus_r.is_tlbfill;
-wire [`TLB_IDX_W -1:0] es_tlbfill_index = ds_to_es_bus_r.tlbfill_index;
 wire        es_idle = ds_to_es_bus_r.idle;
  
 // 数据访存地址翻译和异常
@@ -207,10 +182,14 @@ wire        es_is_csr_rstat = ds_to_es_bus_r.is_csr_rstat;
 assign addr_trans_refetch_blocked = (es_valid && (es_id_ex | es_ertn_flush))
                                   | ms_is_ex | wb_redirect_req | ws_idle_op;
 assign addr_trans_refetch_req   = (addr_trans_refetch_csr | es_inst_ibar) & es_valid & ~addr_trans_refetch_blocked;
+`ifdef MYCPU_DISABLE_TLB_MMU
+assign addr_trans_refetch_csr = 1'b0;
+`else
 assign addr_trans_refetch_csr = es_csr_we_r & ((es_csr_wnum == 16'h00 )// CRMD：直接地址/分页模式改变
                                   | (es_csr_wnum == 16'h18 )// ASID：TLB查询地址空间改变
                                   | (es_csr_wnum == 16'h180)// DMW0：直接映射窗口0改变
                                   | (es_csr_wnum == 16'h181));// DMW1：直接映射窗口1改变
+`endif
 assign addr_trans_refetch_pc = es_pc + 32'h4;
 
 
@@ -272,12 +251,6 @@ assign es_csr_we = es_csr_we_r & es_valid & ~side_effect_blocked;
 assign es_csr_wnum = ds_to_es_bus_r.csr_num;
 assign cacop_code = ds_to_es_bus_r.cacop_code;
  
-// ID->EX TLB管理字段裁剪边界：
-// 这些字段只服务TLB管理指令和TLB相关CSR专用写回，真正写TLB仍在WB精确提交。
-
-// TLB写使能和写数据后移到WB精确提交；EX这里只生成给ID冒险检测用的“有TLB相关操作”标记。
-assign es_has_tlb_op = es_valid & (es_is_tlbwr | es_is_tlbfill | es_invtlb | es_we_tlbidx | es_we_tlbehi | es_we_tlbelo0 | es_we_tlbelo1 | es_we_asid);
-
 assign es_to_ds_dest = es_valid ? es_dest : 5'b0;
 
 // 原始es_md_alu_op只说明“译码上是乘除指令”。
@@ -332,37 +305,6 @@ assign es_to_ms_bus.gr_we           = es_gr_we;
 assign es_to_ms_bus.dest            = es_dest;
 assign es_to_ms_bus.result          = es_result;
 assign es_to_ms_bus.pc              = es_pc;
-
-// EX->MEM TLB管理字段裁剪边界：
-// 这些字段只服务TLB管理指令和TLB相关CSR专用写回，真正写TLB仍在WB精确提交。
-assign es_to_ms_bus.invtlb          = es_invtlb;
-assign es_to_ms_bus.invtlb_op       = es_invtlb_op;
-assign es_to_ms_bus.invtlb_asid     = es_invtlb_asid;
-assign es_to_ms_bus.invtlb_vppn     = es_invtlb_vppn;
-assign es_to_ms_bus.is_tlbwr        = es_is_tlbwr;
-assign es_to_ms_bus.we_tlbidx       = es_we_tlbidx;
-assign es_to_ms_bus.we_tlbehi       = es_we_tlbehi;
-assign es_to_ms_bus.we_tlbelo0      = es_we_tlbelo0;
-assign es_to_ms_bus.we_tlbelo1      = es_we_tlbelo1;
-assign es_to_ms_bus.we_asid         = es_we_asid;
-assign es_to_ms_bus.tlb_ne          = es_ne;
-assign es_to_ms_bus.tlb_index       = es_index;
-assign es_to_ms_bus.tlb_vppn        = es_vppn;
-assign es_to_ms_bus.tlb_ps          = es_ps;
-assign es_to_ms_bus.tlb_asid        = es_asid;
-assign es_to_ms_bus.tlb_g           = es_g;
-assign es_to_ms_bus.tlb_ppn0        = es_ppn0;
-assign es_to_ms_bus.tlb_plv0        = es_plv0;
-assign es_to_ms_bus.tlb_mat0        = es_mat0;
-assign es_to_ms_bus.tlb_d0          = es_d0;
-assign es_to_ms_bus.tlb_v0          = es_v0;
-assign es_to_ms_bus.tlb_ppn1        = es_ppn1;
-assign es_to_ms_bus.tlb_plv1        = es_plv1;
-assign es_to_ms_bus.tlb_mat1        = es_mat1;
-assign es_to_ms_bus.tlb_d1          = es_d1;
-assign es_to_ms_bus.tlb_v1          = es_v1;
-assign es_to_ms_bus.tlbfill_index   = es_tlbfill_index;
-assign es_to_ms_bus.is_tlbfill      = es_is_tlbfill;
 
 assign es_to_ds_value = es_result;
 
@@ -483,10 +425,90 @@ assign es_br_target = es_br_op.jirl ? (es_rj_value + es_br_offs)   // jirl
                                     : (es_pc       + es_br_offs);  // b/bl/条件分支
 
 // ============================================================================
+// EX级TLB管理字段集中裁剪边界
+// ============================================================================
+// 这些字段只服务TLB管理指令和TLB相关CSR专用写回，真正写TLB仍在WB精确提交。
+// no-TLB构建时，结构体字段本身被预处理裁掉，不再需要在主流程里接0。
+`ifdef MYCPU_DISABLE_TLB_MMU
+assign es_has_tlb_op = 1'b0;
+`else
+wire        es_is_tlbwr      = ds_to_es_bus_r.is_tlbwr;
+wire [18:0] es_vppn          = ds_to_es_bus_r.tlb_vppn;
+wire [ 9:0] es_asid          = ds_to_es_bus_r.tlb_asid;
+wire        es_g             = ds_to_es_bus_r.tlb_g;
+wire [19:0] es_ppn0          = ds_to_es_bus_r.tlb_ppn0;
+wire [ 1:0] es_plv0          = ds_to_es_bus_r.tlb_plv0;
+wire [ 1:0] es_mat0          = ds_to_es_bus_r.tlb_mat0;
+wire        es_d0            = ds_to_es_bus_r.tlb_d0;
+wire        es_v0            = ds_to_es_bus_r.tlb_v0;
+wire [19:0] es_ppn1          = ds_to_es_bus_r.tlb_ppn1;
+wire [ 1:0] es_plv1          = ds_to_es_bus_r.tlb_plv1;
+wire [ 1:0] es_mat1          = ds_to_es_bus_r.tlb_mat1;
+wire        es_d1            = ds_to_es_bus_r.tlb_d1;
+wire        es_v1            = ds_to_es_bus_r.tlb_v1;
+wire [`TLB_IDX_W -1:0] es_index = ds_to_es_bus_r.tlb_index;
+wire [ 5:0] es_ps            = ds_to_es_bus_r.tlb_ps;
+wire        es_ne            = ds_to_es_bus_r.tlb_ne;
+wire        es_we_tlbidx     = ds_to_es_bus_r.we_tlbidx;
+wire        es_we_tlbehi     = ds_to_es_bus_r.we_tlbehi;
+wire        es_we_tlbelo0    = ds_to_es_bus_r.we_tlbelo0;
+wire        es_we_tlbelo1    = ds_to_es_bus_r.we_tlbelo1;
+wire        es_we_asid       = ds_to_es_bus_r.we_asid;
+wire        es_invtlb        = ds_to_es_bus_r.invtlb;
+wire [ 4:0] es_invtlb_op     = ds_to_es_bus_r.invtlb_op;
+wire [ 9:0] es_invtlb_asid   = ds_to_es_bus_r.invtlb_asid;
+wire [18:0] es_invtlb_vppn   = ds_to_es_bus_r.invtlb_vppn;
+wire        es_is_tlbfill    = ds_to_es_bus_r.is_tlbfill;
+wire [`TLB_IDX_W -1:0] es_tlbfill_index = ds_to_es_bus_r.tlbfill_index;
+
+// TLB写使能和写数据后移到WB精确提交；EX这里只生成给ID冒险检测用的“有TLB相关操作”标记。
+assign es_has_tlb_op = es_valid & (es_is_tlbwr | es_is_tlbfill | es_invtlb
+                                | es_we_tlbidx | es_we_tlbehi | es_we_tlbelo0
+                                | es_we_tlbelo1 | es_we_asid);
+
+assign es_to_ms_bus.invtlb          = es_invtlb;
+assign es_to_ms_bus.invtlb_op       = es_invtlb_op;
+assign es_to_ms_bus.invtlb_asid     = es_invtlb_asid;
+assign es_to_ms_bus.invtlb_vppn     = es_invtlb_vppn;
+assign es_to_ms_bus.is_tlbwr        = es_is_tlbwr;
+assign es_to_ms_bus.we_tlbidx       = es_we_tlbidx;
+assign es_to_ms_bus.we_tlbehi       = es_we_tlbehi;
+assign es_to_ms_bus.we_tlbelo0      = es_we_tlbelo0;
+assign es_to_ms_bus.we_tlbelo1      = es_we_tlbelo1;
+assign es_to_ms_bus.we_asid         = es_we_asid;
+assign es_to_ms_bus.tlb_ne          = es_ne;
+assign es_to_ms_bus.tlb_index       = es_index;
+assign es_to_ms_bus.tlb_vppn        = es_vppn;
+assign es_to_ms_bus.tlb_ps          = es_ps;
+assign es_to_ms_bus.tlb_asid        = es_asid;
+assign es_to_ms_bus.tlb_g           = es_g;
+assign es_to_ms_bus.tlb_ppn0        = es_ppn0;
+assign es_to_ms_bus.tlb_plv0        = es_plv0;
+assign es_to_ms_bus.tlb_mat0        = es_mat0;
+assign es_to_ms_bus.tlb_d0          = es_d0;
+assign es_to_ms_bus.tlb_v0          = es_v0;
+assign es_to_ms_bus.tlb_ppn1        = es_ppn1;
+assign es_to_ms_bus.tlb_plv1        = es_plv1;
+assign es_to_ms_bus.tlb_mat1        = es_mat1;
+assign es_to_ms_bus.tlb_d1          = es_d1;
+assign es_to_ms_bus.tlb_v1          = es_v1;
+assign es_to_ms_bus.tlbfill_index   = es_tlbfill_index;
+assign es_to_ms_bus.is_tlbfill      = es_is_tlbfill;
+`endif
+
+// ============================================================================
 // 数据地址翻译/TLB裁剪边界
 // ============================================================================
 // 这一段集中处理EX级数据访问的VA->PA翻译、TLB查询端口2、DMW、访存属性和数据翻译异常。
 // 后续若按测试集裁掉MMU/TLB，优先从这里和流水线bus里的TLB管理字段一起包宏。
+`ifdef MYCPU_DISABLE_TLB_MMU
+assign data_access_paddr = data_access_vaddr;
+assign data_mem_type = crmd_datm[0];
+assign data_trans_priv_fault   = 1'b0;
+assign data_trans_page_invalid = 1'b0;
+assign data_trans_dirty_fault  = 1'b0;
+assign data_trans_tlb_miss     = 1'b0;
+`else
 vaddr_trans data_vaddr_ex(
     .crmd_da      (crmd_da      ),
     .crmd_pg      (crmd_pg      ),
@@ -521,6 +543,7 @@ vaddr_trans data_vaddr_ex(
     .ex_d         (data_trans_dirty_fault ),
     .miss         (data_trans_tlb_miss    )
 );
+`endif
 
 // hit类CACOP按地址查cache line，需要像load一样做VA->PA翻译；index类CACOP不需要。
 assign cacop_hit_needs_trans = cacop_valid_raw & (cacop_code[4:3] == 2'b10);

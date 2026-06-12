@@ -1,6 +1,7 @@
 `ifndef MYCPU_BUS_TYPES_SVH
 `define MYCPU_BUS_TYPES_SVH
 
+`include "mycpu_profile.vh"
 `include "mycpu.h"
 
 // IF -> ID流水线总线。
@@ -221,13 +222,15 @@ typedef struct packed {
 
 // ID -> EX流水线总线。字段顺序保持旧{...}打包顺序。
 typedef struct packed {
+`ifndef MYCPU_DISABLE_TLB_MMU
     reg        invtlb;       // INVTLB指令有效：提交时按op/asid/vppn使TLB项失效
     reg [ 4:0] invtlb_op;    // INVTLB失效范围选择，合法op为0..6
     reg [ 9:0] invtlb_asid;  // INVTLB按ASID匹配时使用的地址空间ID，来自rj低10位
     reg [18:0] invtlb_vppn;  // INVTLB按虚页匹配时使用的VPPN，来自rk/rd操作数高位
-    reg        idle;         // IDLE指令有效：到WB提交后冲掉年轻指令，并进入idle_lock等待中断
     reg [`TLB_IDX_W-1:0] tlbfill_index;
     reg        is_tlbfill;
+`endif
+    reg        idle;         // IDLE指令有效：到WB提交后冲掉年轻指令，并进入idle_lock等待中断
     reg        is_csr_rstat;
     reg        is_cnt_inst;
     reg        inst_ibar;
@@ -236,6 +239,7 @@ typedef struct packed {
     reg        inst_cacop;
     reg [ 4:0] cacop_code;
     reg        vaddr_ex;
+`ifndef MYCPU_DISABLE_TLB_MMU
     reg        we_asid;   // TLB相关CSR.ASID写使能
     reg        is_tlbwr;  // TLBWR指令标记；TLBFILL已有单独is_tlbfill字段，真正写TLB在WB提交
     reg [18:0] tlb_vppn;
@@ -258,6 +262,7 @@ typedef struct packed {
     reg        we_tlbehi;  // TLB相关CSR.TLBEHI写使能
     reg        we_tlbelo0; // TLB相关CSR.TLBELO0写使能
     reg        we_tlbelo1; // TLB相关CSR.TLBELO1写使能
+`endif
     reg [31:0] badv;
     reg        error_addr;
     reg [ 8:0] esubcode;  // 异常子编号载荷；只有ex随有效指令提交时才有意义
@@ -290,15 +295,18 @@ typedef struct packed {
 
 // EX -> MEM流水线总线。字段顺序保持旧{...}打包顺序。
 typedef struct packed {
+`ifndef MYCPU_DISABLE_TLB_MMU
     reg        invtlb;       // INVTLB沿流水线后移，直到WB精确提交时才真正改TLB
     reg [ 4:0] invtlb_op;
     reg [ 9:0] invtlb_asid;
     reg [18:0] invtlb_vppn;
+`endif
     reg [31:0] store_diff_data;
     reg [ 7:0] store_diff_en;
     reg [31:0] st_vaddr;
     reg [31:0] data_addr_pa;
     reg        idle;
+`ifndef MYCPU_DISABLE_TLB_MMU
     reg        is_tlbwr;
     reg        we_tlbidx;
     reg        we_tlbehi;
@@ -323,6 +331,7 @@ typedef struct packed {
     reg        tlb_v1;
     reg [`TLB_IDX_W-1:0] tlbfill_index;
     reg        is_tlbfill;
+`endif
     reg        is_csr_rstat;
     reg        is_cnt_inst;
     reg [31:0] csr_wdata;
@@ -352,16 +361,19 @@ typedef struct packed {
 
 // MEM -> WB流水线总线。字段顺序保持旧{...}打包顺序。
 typedef struct packed {
+`ifndef MYCPU_DISABLE_TLB_MMU
     reg        invtlb;       // INVTLB沿流水线后移，直到WB精确提交时才真正改TLB
     reg [ 4:0] invtlb_op;
     reg [ 9:0] invtlb_asid;
     reg [18:0] invtlb_vppn;
+`endif
     reg [31:0] st_data;
     reg [ 7:0] inst_st_en;
     reg [31:0] st_vaddr;
     reg [31:0] data_addr_pa;
     reg        res_from_mem;
     reg        idle;
+`ifndef MYCPU_DISABLE_TLB_MMU
     reg        is_tlbwr;
     reg        we_tlbidx;
     reg        we_tlbehi;
@@ -386,6 +398,7 @@ typedef struct packed {
     reg        tlb_v1;
     reg [`TLB_IDX_W-1:0] tlbfill_index;
     reg        is_tlbfill;
+`endif
     reg        is_csr_rstat;
     reg        is_cnt_inst;
     reg [31:0] csr_wdata;

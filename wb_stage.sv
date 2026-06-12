@@ -1,3 +1,4 @@
+`include "mycpu_profile.vh"
 `include "mycpu_bus_types.svh"
 // WB级：唯一的精确提交点。
 // CSR写、LL/SC状态、IDLE进入、TLB写/失效都在这里用ws_valid和异常/ERTN门控后生效。
@@ -44,6 +45,7 @@ module wb_stage(
     // difftest提交信息
     output wire       ws_is_cnt_inst ,
     output wire       ws_is_csr_rstat,
+`ifndef MYCPU_DISABLE_TLB_MMU
     output wire       ws_is_tlbfill  ,
     output wire [`TLB_IDX_W -1:0] ws_tlbfill_index,
     input  wire [`TLB_IDX_W -1:0] tlbfill_commit_index,
@@ -51,9 +53,11 @@ module wb_stage(
     output wire [4:0] ws_invtlb_op   ,
     output wire [9:0] ws_invtlb_asid ,
     output wire[18:0] ws_invtlb_vppn ,
+`endif
     output wire       ws_refetch_flush,
     // IDLE提交输出
     output wire       ws_idle_op     ,
+`ifndef MYCPU_DISABLE_TLB_MMU
     // TLB管理副作用提交输出
     output wire         ws_is_tlbwr  ,
     output wire         ws_we_tlbidx ,
@@ -66,6 +70,7 @@ module wb_stage(
     output wire [31:0]  ws_wd_tlbelo0,
     output wire [31:0]  ws_wd_tlbelo1,
     output wire [31:0]  ws_wd_asid,
+`endif
     input  wire [63:0]  difftest_timer_64,
     output wire [`DIFFTEST_COMMIT_BUS_WD -1:0] difftest_commit_bus
 );
@@ -91,35 +96,6 @@ wire [15:0] ws_csr_wnum_f = ms_to_ws_bus_r.csr_wnum;
 wire [31:0] ws_csr_wdata_f = ms_to_ws_bus_r.csr_wdata;
 wire        ws_is_cnt_inst_f = ms_to_ws_bus_r.is_cnt_inst;
 wire        ws_is_csr_rstat_f = ms_to_ws_bus_r.is_csr_rstat;
-wire        ws_is_tlbfill_f = ms_to_ws_bus_r.is_tlbfill;
-wire [`TLB_IDX_W -1:0] ws_tlbfill_index_f = ms_to_ws_bus_r.tlbfill_index;
-wire        ws_invtlb_f = ms_to_ws_bus_r.invtlb;
-wire [ 4:0] ws_invtlb_op_f = ms_to_ws_bus_r.invtlb_op;
-wire [ 9:0] ws_invtlb_asid_f = ms_to_ws_bus_r.invtlb_asid;
-wire [18:0] ws_invtlb_vppn_f = ms_to_ws_bus_r.invtlb_vppn;
-// TLB提交裁剪边界：来自流水线的TLB管理字段，只能在WB干净提交时真正生效。
-wire        ws_is_tlbwr_f = ms_to_ws_bus_r.is_tlbwr;
-wire        ws_we_tlbidx_f = ms_to_ws_bus_r.we_tlbidx;
-wire        ws_we_tlbehi_f = ms_to_ws_bus_r.we_tlbehi;
-wire        ws_we_tlbelo0_f = ms_to_ws_bus_r.we_tlbelo0;
-wire        ws_we_tlbelo1_f = ms_to_ws_bus_r.we_tlbelo1;
-wire        ws_we_asid_f = ms_to_ws_bus_r.we_asid;
-wire        ws_tlb_ne_f = ms_to_ws_bus_r.tlb_ne;
-wire [`TLB_IDX_W -1:0] ws_tlb_index_f = ms_to_ws_bus_r.tlb_index;
-wire [18:0] ws_tlb_vppn_f = ms_to_ws_bus_r.tlb_vppn;
-wire [ 5:0] ws_tlb_ps_f = ms_to_ws_bus_r.tlb_ps;
-wire [ 9:0] ws_tlb_asid_f = ms_to_ws_bus_r.tlb_asid;
-wire        ws_tlb_g_f = ms_to_ws_bus_r.tlb_g;
-wire [19:0] ws_tlb_ppn0_f = ms_to_ws_bus_r.tlb_ppn0;
-wire [ 1:0] ws_tlb_plv0_f = ms_to_ws_bus_r.tlb_plv0;
-wire [ 1:0] ws_tlb_mat0_f = ms_to_ws_bus_r.tlb_mat0;
-wire        ws_tlb_d0_f = ms_to_ws_bus_r.tlb_d0;
-wire        ws_tlb_v0_f = ms_to_ws_bus_r.tlb_v0;
-wire [19:0] ws_tlb_ppn1_f = ms_to_ws_bus_r.tlb_ppn1;
-wire [ 1:0] ws_tlb_plv1_f = ms_to_ws_bus_r.tlb_plv1;
-wire [ 1:0] ws_tlb_mat1_f = ms_to_ws_bus_r.tlb_mat1;
-wire        ws_tlb_d1_f = ms_to_ws_bus_r.tlb_d1;
-wire        ws_tlb_v1_f = ms_to_ws_bus_r.tlb_v1;
 wire        ws_idle_f = ms_to_ws_bus_r.idle;
 
 assign vaddr_ex    = ms_to_ws_bus_r.vaddr_ex;
@@ -143,21 +119,7 @@ assign ws_csr_wdata = ws_csr_wdata_f;
 // difftest提交事件只统计无异常/无ERTN的普通退休指令。
 assign ws_is_cnt_inst  = ws_valid && ws_is_cnt_inst_f  && !ws_ex_f && !ws_ertn_flush_f;
 assign ws_is_csr_rstat = ws_valid && ws_is_csr_rstat_f && !ws_ex_f && !ws_ertn_flush_f;
-assign ws_is_tlbfill   = ws_valid && ws_is_tlbfill_f   && !ws_ex_f && !ws_ertn_flush_f;
-assign ws_tlbfill_index = tlbfill_commit_index;
-assign ws_invtlb_valid = ws_valid && ws_invtlb_f && !ws_ex_f && !ws_ertn_flush_f;
-assign ws_invtlb_op    = ws_invtlb_op_f;
-assign ws_invtlb_asid  = ws_invtlb_asid_f;
-assign ws_invtlb_vppn  = ws_invtlb_vppn_f;
 assign ws_idle_op = ws_idle_f && ws_valid && !ws_ex_f && !ws_ertn_flush_f;
-
-// TLB管理指令在WB提交后会改变TLB表项或TLB相关CSR。
-// 年轻指令可能已经按旧状态取指/翻译，所以提交后要求前端从下一条重新取。
-assign ws_refetch_flush = ws_valid && !ws_ex_f && !ws_ertn_flush_f
-                       && (ws_is_tlbwr_f || ws_is_tlbfill_f || ws_invtlb_f
-                        || ws_we_tlbidx_f || ws_we_tlbehi_f
-                        || ws_we_tlbelo0_f || ws_we_tlbelo1_f
-                        || ws_we_asid_f);
 
 // IDLE提交后进入等待中断状态；IF看到idle_lock后暂停取指，has_int到来后唤醒。
 // 不能提前在IF凭has_int伪造异常入口，因为CSR异常状态必须等真正异常提交后才可靠。
@@ -171,20 +133,6 @@ always @(posedge clk) begin
         idle_lock_r <= 1'b0;
 end
 assign idle_lock = idle_lock_r;
-// TLB提交裁剪边界：TLBWR/TLBFILL/INVTLB和TLB相关CSR写回都必须在WB干净提交后才生效。
-wire ws_tlb_commit = ws_valid && !ws_ex_f && !ws_ertn_flush_f;
-assign ws_is_tlbwr   = ws_is_tlbwr_f  & ws_tlb_commit;
-assign ws_we_tlbidx  = ws_we_tlbidx_f & ws_tlb_commit;
-assign ws_we_tlbehi  = ws_we_tlbehi_f & ws_tlb_commit;
-assign ws_we_tlbelo0 = ws_we_tlbelo0_f & ws_tlb_commit;
-assign ws_we_tlbelo1 = ws_we_tlbelo1_f & ws_tlb_commit;
-assign ws_we_asid    = ws_we_asid_f   & ws_tlb_commit;
-// 按CSR寄存器格式重组写回数据。
-assign ws_wd_tlbidx  = {ws_tlb_ne_f, 1'b0, ws_tlb_ps_f, 19'b0, ws_tlb_index_f};
-assign ws_wd_tlbehi  = {ws_tlb_vppn_f, 13'b0};
-assign ws_wd_tlbelo0 = {4'b0, ws_tlb_ppn0_f, 1'b0, ws_tlb_g_f, ws_tlb_mat0_f, ws_tlb_plv0_f, ws_tlb_d0_f, ws_tlb_v0_f};
-assign ws_wd_tlbelo1 = {4'b0, ws_tlb_ppn1_f, 1'b0, ws_tlb_g_f, ws_tlb_mat1_f, ws_tlb_plv1_f, ws_tlb_d1_f, ws_tlb_v1_f};
-assign ws_wd_asid    = {22'b0, ws_tlb_asid_f};
 assign ws_to_ds_dest = ws_valid ? ws_dest : 5'b0;
 
 wire        rf_we;
@@ -226,6 +174,75 @@ assign debug_wb_pc       = ws_pc;
 assign debug_wb_rf_we   = {4{rf_we}};
 assign debug_wb_rf_wnum  = ws_dest;
 assign debug_wb_rf_wdata = ws_final_result;
+
+// ============================================================================
+// WB级TLB提交集中裁剪边界
+// ============================================================================
+// TLBWR/TLBFILL/INVTLB和TLB相关CSR写回都必须在WB干净提交后才生效。
+// no-TLB构建时，外部TLB副作用端口被裁掉；这里只保留difftest提交包需要的常量占位。
+`ifdef MYCPU_DISABLE_TLB_MMU
+wire        ws_is_tlbfill = 1'b0;
+wire [`TLB_IDX_W -1:0] ws_tlbfill_index = {`TLB_IDX_W{1'b0}};
+assign ws_refetch_flush = 1'b0;
+`else
+wire        ws_is_tlbfill_f = ms_to_ws_bus_r.is_tlbfill;
+wire [`TLB_IDX_W -1:0] ws_tlbfill_index_f = ms_to_ws_bus_r.tlbfill_index;
+wire        ws_invtlb_f = ms_to_ws_bus_r.invtlb;
+wire [ 4:0] ws_invtlb_op_f = ms_to_ws_bus_r.invtlb_op;
+wire [ 9:0] ws_invtlb_asid_f = ms_to_ws_bus_r.invtlb_asid;
+wire [18:0] ws_invtlb_vppn_f = ms_to_ws_bus_r.invtlb_vppn;
+wire        ws_is_tlbwr_f = ms_to_ws_bus_r.is_tlbwr;
+wire        ws_we_tlbidx_f = ms_to_ws_bus_r.we_tlbidx;
+wire        ws_we_tlbehi_f = ms_to_ws_bus_r.we_tlbehi;
+wire        ws_we_tlbelo0_f = ms_to_ws_bus_r.we_tlbelo0;
+wire        ws_we_tlbelo1_f = ms_to_ws_bus_r.we_tlbelo1;
+wire        ws_we_asid_f = ms_to_ws_bus_r.we_asid;
+wire        ws_tlb_ne_f = ms_to_ws_bus_r.tlb_ne;
+wire [`TLB_IDX_W -1:0] ws_tlb_index_f = ms_to_ws_bus_r.tlb_index;
+wire [18:0] ws_tlb_vppn_f = ms_to_ws_bus_r.tlb_vppn;
+wire [ 5:0] ws_tlb_ps_f = ms_to_ws_bus_r.tlb_ps;
+wire [ 9:0] ws_tlb_asid_f = ms_to_ws_bus_r.tlb_asid;
+wire        ws_tlb_g_f = ms_to_ws_bus_r.tlb_g;
+wire [19:0] ws_tlb_ppn0_f = ms_to_ws_bus_r.tlb_ppn0;
+wire [ 1:0] ws_tlb_plv0_f = ms_to_ws_bus_r.tlb_plv0;
+wire [ 1:0] ws_tlb_mat0_f = ms_to_ws_bus_r.tlb_mat0;
+wire        ws_tlb_d0_f = ms_to_ws_bus_r.tlb_d0;
+wire        ws_tlb_v0_f = ms_to_ws_bus_r.tlb_v0;
+wire [19:0] ws_tlb_ppn1_f = ms_to_ws_bus_r.tlb_ppn1;
+wire [ 1:0] ws_tlb_plv1_f = ms_to_ws_bus_r.tlb_plv1;
+wire [ 1:0] ws_tlb_mat1_f = ms_to_ws_bus_r.tlb_mat1;
+wire        ws_tlb_d1_f = ms_to_ws_bus_r.tlb_d1;
+wire        ws_tlb_v1_f = ms_to_ws_bus_r.tlb_v1;
+wire        ws_tlb_commit = ws_valid && !ws_ex_f && !ws_ertn_flush_f;
+
+assign ws_is_tlbfill    = ws_valid && ws_is_tlbfill_f && !ws_ex_f && !ws_ertn_flush_f;
+assign ws_tlbfill_index = tlbfill_commit_index;
+assign ws_invtlb_valid  = ws_valid && ws_invtlb_f && !ws_ex_f && !ws_ertn_flush_f;
+assign ws_invtlb_op     = ws_invtlb_op_f;
+assign ws_invtlb_asid   = ws_invtlb_asid_f;
+assign ws_invtlb_vppn   = ws_invtlb_vppn_f;
+
+// TLB管理指令在WB提交后会改变TLB表项或TLB相关CSR。
+// 年轻指令可能已经按旧状态取指/翻译，所以提交后要求前端从下一条重新取。
+assign ws_refetch_flush = ws_valid && !ws_ex_f && !ws_ertn_flush_f
+                       && (ws_is_tlbwr_f || ws_is_tlbfill_f || ws_invtlb_f
+                        || ws_we_tlbidx_f || ws_we_tlbehi_f
+                        || ws_we_tlbelo0_f || ws_we_tlbelo1_f
+                        || ws_we_asid_f);
+
+assign ws_is_tlbwr   = ws_is_tlbwr_f  & ws_tlb_commit;
+assign ws_we_tlbidx  = ws_we_tlbidx_f & ws_tlb_commit;
+assign ws_we_tlbehi  = ws_we_tlbehi_f & ws_tlb_commit;
+assign ws_we_tlbelo0 = ws_we_tlbelo0_f & ws_tlb_commit;
+assign ws_we_tlbelo1 = ws_we_tlbelo1_f & ws_tlb_commit;
+assign ws_we_asid    = ws_we_asid_f   & ws_tlb_commit;
+// 按CSR寄存器格式重组写回数据。
+assign ws_wd_tlbidx  = {ws_tlb_ne_f, 1'b0, ws_tlb_ps_f, 19'b0, ws_tlb_index_f};
+assign ws_wd_tlbehi  = {ws_tlb_vppn_f, 13'b0};
+assign ws_wd_tlbelo0 = {4'b0, ws_tlb_ppn0_f, 1'b0, ws_tlb_g_f, ws_tlb_mat0_f, ws_tlb_plv0_f, ws_tlb_d0_f, ws_tlb_v0_f};
+assign ws_wd_tlbelo1 = {4'b0, ws_tlb_ppn1_f, 1'b0, ws_tlb_g_f, ws_tlb_mat1_f, ws_tlb_plv1_f, ws_tlb_d1_f, ws_tlb_v1_f};
+assign ws_wd_asid    = {22'b0, ws_tlb_asid_f};
+`endif
 
 assign difftest_commit_bus = {
     ws_valid,

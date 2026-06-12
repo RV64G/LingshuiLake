@@ -1,8 +1,9 @@
+`include "mycpu_profile.vh"
 `include "mycpu_bus_types.svh"
 
 module mycpu_core #
 (
-    parameter TLBNUM=32
+    parameter TLBNUM = 32
 )(
     input  wire       clk               ,
     input  wire       resetn            ,
@@ -38,8 +39,7 @@ module mycpu_core #
     output wire [31:0] debug_wb_rf_wdata,
     output wire [`DIFFTEST_COMMIT_BUS_WD -1:0] difftest_commit_bus,
     output wire [`DIFFTEST_CSR_BUS_WD    -1:0] difftest_csr_bus,
-    output wire [`DIFFTEST_GPR_BUS_WD    -1:0] difftest_gpr_bus,
-    output wire        dbg_has_int
+    output wire [`DIFFTEST_GPR_BUS_WD    -1:0] difftest_gpr_bus
 );
 reg         reset;
 always @(posedge clk) reset <= ~resetn;
@@ -90,11 +90,18 @@ wire [31:0] idle_entry;
 // 直接跳ex_entry：ERA/ESTAT/CRMD等异常现场仍然要等异常载体到WB才更新。
 // 只有确认CSR异常现场可以可靠前递或提前提交时，这种捷径才安全。
 assign idle_entry = ws_pc + 32'h4;
+`ifndef MYCPU_DISABLE_TLB_MMU
 wire        ws_is_tlbfill;
 wire [`TLB_IDX_W -1:0] ws_tlbfill_index;
+`endif
 // EX/MEM中尚未提交的TLB管理操作标记，ID用来串行化后续TLB管理指令。
+`ifdef MYCPU_DISABLE_TLB_MMU
+wire        es_has_tlb_op = 1'b0;
+wire        ms_has_tlb_op = 1'b0;
+`else
 wire        es_has_tlb_op;
 wire        ms_has_tlb_op;
+`endif
 // MEM级CSR写载荷，ID用来做CSR RAW冒险判断。
 wire        ms_csr_we;
 wire [15:0] ms_csr_wnum;
@@ -116,7 +123,6 @@ wire        ws_ex;
 wire        ms_is_ex;
 wire        ertn_flush;
 wire        has_int;
-assign dbg_has_int = has_int;
 wire [ 5:0] ecode;
 wire [ 8:0] esubcode;
 wire [31:0] ws_pc;
@@ -174,18 +180,12 @@ wire [1 :0] s0_plv;
 wire [1 :0] s0_mat;
 wire        s0_d;
 wire        s0_v;
+`ifndef MYCPU_DISABLE_TLB_MMU
 // search port 1
 wire [18:0] s1_vppn;
-wire        s1_va_bit12;
 wire [9 :0] s1_asid;
 wire        s1_found;
 wire [$clog2(TLBNUM)-1:0] s1_index;
-wire [19:0] s1_ppn;
-wire [5 :0] s1_ps;
-wire [1 :0] s1_plv;
-wire [1 :0] s1_mat;
-wire        s1_d;
-wire        s1_v;
 // search port 2
 wire [18:0] s2_vppn;
 wire        s2_va_bit12;
@@ -241,6 +241,7 @@ wire [1 :0] r_plv1;
 wire [1 :0] r_mat1;
 wire        r_d1;
 wire        r_v1;
+`endif
 
 // tlb csr
 wire [31:0] csr_asid;
@@ -312,8 +313,13 @@ assign fetch_ctrl.cancel_req      = fetch_cancel_req;
 assign fetch_ctrl.hold_req        = fetch_hold_req;
 
 // CSR/DMW状态在core里仍以标量形式连接CSR模块；这里只整理出IF取指翻译需要的子集。
+`ifdef MYCPU_DISABLE_TLB_MMU
+assign fetch_trans_csr.crmd_da   = 1'b1;
+assign fetch_trans_csr.crmd_pg   = 1'b0;
+`else
 assign fetch_trans_csr.crmd_da   = crmd_da;
 assign fetch_trans_csr.crmd_pg   = crmd_pg;
+`endif
 assign fetch_trans_csr.crmd_plv  = crmd_plv;
 assign fetch_trans_csr.asid      = va_asid;
 assign fetch_trans_csr.dmw0_plv0 = dmw0_plv0;
@@ -337,47 +343,6 @@ assign fetch_tlb_resp.plv   = s0_plv;
 assign fetch_tlb_resp.mat   = s0_mat;
 assign fetch_tlb_resp.d     = s0_d;
 assign fetch_tlb_resp.v     = s0_v;
-
-assign tlb_commit_tlbfill = ws_is_tlbfill;
-assign tlb_commit_tlbwr   = ws_is_tlbwr;
-
-random_index #(.WIDTH(`TLB_IDX_W),
-               .LFSR_WIDTH(8)
-) tlbfill_commit_index_gen(
-    .clk          (clk                 ),
-    .reset        (reset               ),
-    .en           (tlb_commit_tlbfill  ),
-    .random_index (tlbfill_commit_index)
-);
-
-tlb_commit #(.INDEX_W(`TLB_IDX_W)) u_tlb_commit(
-    .tlbwr_en      (tlb_commit_tlbwr   ),
-    .tlbfill_en    (tlb_commit_tlbfill ),
-    .tlbfill_index (tlbfill_commit_index),
-    .csr_tlbidx    (csr_tlbidx         ),
-    .csr_tlbehi    (csr_tlbehi         ),
-    .csr_tlbelo0   (csr_tlbelo0        ),
-    .csr_tlbelo1   (csr_tlbelo1        ),
-    .csr_asid      (csr_asid           ),
-    .csr_estat     (csr_estate         ),
-    .we            (tlb_commit_we      ),
-    .w_index       (w_index            ),
-    .w_e           (w_e                ),
-    .w_vppn        (w_vppn             ),
-    .w_ps          (w_ps               ),
-    .w_asid        (w_asid             ),
-    .w_g           (w_g                ),
-    .w_ppn0        (w_ppn0             ),
-    .w_plv0        (w_plv0             ),
-    .w_mat0        (w_mat0             ),
-    .w_d0          (w_d0               ),
-    .w_v0          (w_v0               ),
-    .w_ppn1        (w_ppn1             ),
-    .w_plv1        (w_plv1             ),
-    .w_mat1        (w_mat1             ),
-    .w_d1          (w_d1               ),
-    .w_v1          (w_v1               )
-);
 
 // IF级
 if_stage if_stage(
@@ -444,6 +409,7 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
     .ms_csr_wnum     (ms_csr_wnum    ),
     .ws_csr_we       (ws_csr_we      ),
     .ws_csr_wnum     (ws_csr_wnum    ),
+`ifndef MYCPU_DISABLE_TLB_MMU
     // TLB管理指令在ID发起TLBSRCH/TLBRD，并把副作用载荷送到WB精确提交。
     .csr_asid        (csr_asid       ),
     .csr_tlbehi      (csr_tlbehi     ),
@@ -453,9 +419,8 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
     .wb_we_tlbelo0   (wb_we_tlbelo0  ),
     .wb_we_tlbelo1   (wb_we_tlbelo1  ),
     .wb_we_asid      (wb_we_asid     ),
-    // TLB search port 1：只服务TLBSRCH，ID只需要命中位和索引。
+    // TLB search port 1：只服务TLBSRCH，ID只需要查询key、命中位和索引。
     .s1_vppn     (s1_vppn    ),
-    .s1_va_bit12 (s1_va_bit12),
     .s1_asid     (s1_asid    ),
     .s1_found    (s1_found   ),
     .s1_index    (s1_index   ),
@@ -480,6 +445,7 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
     .wb_tlb_side_effect(tlb_commit_we | wb_invtlb_valid),
     .es_has_tlb_op  (es_has_tlb_op  ),
     .ms_has_tlb_op  (ms_has_tlb_op  ),
+`endif
     // ID只用PLV判断特权指令权限；完整地址翻译状态在IF/EX使用。
     .crmd_plv       (crmd_plv       ),
     // 地址翻译refetch
@@ -522,8 +488,13 @@ exe_stage #(.TLBNUM(TLBNUM)) exe_stage(
     .has_int         (has_int        ),
     .es_has_tlb_op  (es_has_tlb_op  ),
     .csr_asid       (csr_asid       ),
+`ifdef MYCPU_DISABLE_TLB_MMU
+    .crmd_da        (1'b1           ),
+    .crmd_pg        (1'b0           ),
+`else
     .crmd_da        (crmd_da        ),
     .crmd_pg        (crmd_pg        ),
+`endif
     .crmd_plv       (crmd_plv       ),
     .crmd_datm      (crmd_datm      ),
     .dmw0_plv0      (dmw0_plv0      ),
@@ -536,6 +507,7 @@ exe_stage #(.TLBNUM(TLBNUM)) exe_stage(
     .dmw0_pseg      (dmw0_pseg      ),
     .dmw1_vseg      (dmw1_vseg      ),
     .dmw1_pseg      (dmw1_pseg      ),
+`ifndef MYCPU_DISABLE_TLB_MMU
     .s2_vppn        (s2_vppn        ),
     .s2_va_bit12    (s2_va_bit12    ),
     .s2_asid        (s2_asid        ),
@@ -546,6 +518,7 @@ exe_stage #(.TLBNUM(TLBNUM)) exe_stage(
     .s2_mat         (s2_mat         ),
     .s2_d           (s2_d           ),
     .s2_v           (s2_v           ),
+`endif
     // CACOP/IBAR
     .cacop_valid (cacop_valid),
     .cacop_code  (cacop_code ),
@@ -623,6 +596,8 @@ wb_stage wb_stage(
     .ws_is_cnt_inst   (ws_is_cnt_inst   ),
     .ws_is_csr_rstat  (ws_is_csr_rstat  ),
     .ws_idle_op       (ws_idle_op       ),
+    .ws_refetch_flush (ws_refetch_flush  ),
+`ifndef MYCPU_DISABLE_TLB_MMU
     .ws_is_tlbfill    (ws_is_tlbfill    ),
     .ws_tlbfill_index (ws_tlbfill_index ),
     .tlbfill_commit_index(tlbfill_commit_index),
@@ -630,7 +605,6 @@ wb_stage wb_stage(
     .ws_invtlb_op     (wb_invtlb_op     ),
     .ws_invtlb_asid   (wb_invtlb_asid   ),
     .ws_invtlb_vppn   (wb_invtlb_vppn   ),
-    .ws_refetch_flush (ws_refetch_flush  ),
     // WB提交后的TLB管理副作用输出
     .ws_is_tlbwr      (ws_is_tlbwr     ),
     .ws_we_tlbidx     (wb_we_tlbidx    ),
@@ -643,6 +617,7 @@ wb_stage wb_stage(
     .ws_wd_tlbelo0    (wd_tlbelo0      ),
     .ws_wd_tlbelo1    (wd_tlbelo1      ),
     .ws_wd_asid       (wd_asid         ),
+`endif
 	    .difftest_timer_64({cntvh, cntvl}   ),
 	    .difftest_commit_bus(difftest_commit_bus)
 	);
@@ -725,7 +700,54 @@ timer time_cnt_0(
     .cntvh      (cntvh      ),
     .cntvl      (cntvl      )
 );
-//tlb
+
+// ============================================================================
+// core级TLB实体与提交写口集中裁剪边界
+// ============================================================================
+`ifndef MYCPU_DISABLE_TLB_MMU
+assign tlb_commit_tlbfill = ws_is_tlbfill;
+assign tlb_commit_tlbwr   = ws_is_tlbwr;
+
+random_index #(.WIDTH(`TLB_IDX_W),
+               .LFSR_WIDTH(8)
+) tlbfill_commit_index_gen(
+    .clk          (clk                 ),
+    .reset        (reset               ),
+    .en           (tlb_commit_tlbfill  ),
+    .random_index (tlbfill_commit_index)
+);
+
+// TLB写端口载荷由WB提交点的CSR快照组合生成，避免额外helper module影响Vivado源文件绑定。
+wire tlb_commit_is_refill = (csr_estate[21:16] == 6'h3f);
+assign tlb_commit_we = tlb_commit_tlbwr | tlb_commit_tlbfill;
+assign w_index       = tlb_commit_tlbfill ? tlbfill_commit_index : csr_tlbidx[`TLB_IDX_W-1:0];
+assign w_e           = tlb_commit_we && (tlb_commit_is_refill || !csr_tlbidx[31]);
+assign w_vppn        = csr_tlbehi[31:13];
+assign w_ps          = csr_tlbidx[29:24];
+assign w_asid        = csr_asid[9:0];
+assign w_g           = csr_tlbelo0[6] & csr_tlbelo1[6];
+assign w_ppn0        = csr_tlbelo0[27:8];
+assign w_plv0        = csr_tlbelo0[3:2];
+assign w_mat0        = csr_tlbelo0[5:4];
+assign w_d0          = csr_tlbelo0[1];
+assign w_v0          = csr_tlbelo0[0];
+assign w_ppn1        = csr_tlbelo1[27:8];
+assign w_plv1        = csr_tlbelo1[3:2];
+assign w_mat1        = csr_tlbelo1[5:4];
+assign w_d1          = csr_tlbelo1[1];
+assign w_v1          = csr_tlbelo1[0];
+`endif
+
+`ifdef MYCPU_DISABLE_TLB_MMU
+assign s0_found = 1'b0;
+assign s0_index = {$clog2(TLBNUM){1'b0}};
+assign s0_ppn   = 20'b0;
+assign s0_ps    = 6'b0;
+assign s0_plv   = 2'b0;
+assign s0_mat   = 2'b0;
+assign s0_d     = 1'b0;
+assign s0_v     = 1'b0;
+`else
 tlb #(.TLBNUM(TLBNUM)) tlb (
     .clk         (clk        ),
     // srch 0
@@ -742,16 +764,9 @@ tlb #(.TLBNUM(TLBNUM)) tlb (
     .s0_v        (s0_v       ),
     // srch 1
     .s1_vppn     (s1_vppn    ),
-    .s1_va_bit12 (s1_va_bit12),
     .s1_asid     (s1_asid    ),
     .s1_found    (s1_found   ),
     .s1_index    (s1_index   ),
-    .s1_ppn      (s1_ppn     ),
-    .s1_ps       (s1_ps      ),
-    .s1_plv      (s1_plv     ),
-    .s1_mat      (s1_mat     ),
-    .s1_d        (s1_d       ),
-    .s1_v        (s1_v       ),
     // srch 2
     .s2_vppn     (s2_vppn    ),
     .s2_va_bit12 (s2_va_bit12),
@@ -805,5 +820,6 @@ tlb #(.TLBNUM(TLBNUM)) tlb (
     .r_d1        (r_d1       ),
     .r_v1        (r_v1       )
 );
+`endif
 
 endmodule

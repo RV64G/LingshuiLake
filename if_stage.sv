@@ -1,3 +1,4 @@
+`include "mycpu_profile.vh"
 `include "mycpu_bus_types.svh"
 
 module if_stage(
@@ -275,6 +276,15 @@ assign fs_inst         = inst_sram_rdata;
 // ============================================================================
 // 这一段集中处理IF级nextpc的VA->PA翻译、TLB查询端口0和DMW。
 // 后续若按测试集裁掉MMU/TLB，优先从这里和上方fetch_trans_*异常生成逻辑一起包宏。
+`ifdef MYCPU_DISABLE_TLB_MMU
+assign next_paddr = nextpc;
+assign trans_priv_fault   = 1'b0;
+assign trans_page_invalid = 1'b0;
+assign trans_tlb_miss     = 1'b0;
+assign fetch_tlb_req.vppn     = 19'b0;
+assign fetch_tlb_req.va_bit12 = 1'b0;
+assign fetch_tlb_req.asid     = 10'b0;
+`else
 vaddr_trans inst_vaddr(
     .crmd_da      (fetch_trans_csr.crmd_da  ),
     .crmd_pg      (fetch_trans_csr.crmd_pg  ),
@@ -312,5 +322,6 @@ vaddr_trans inst_vaddr(
     .ex_d         (          ),
     .miss         (trans_tlb_miss     )
 );
+`endif
 
 endmodule
