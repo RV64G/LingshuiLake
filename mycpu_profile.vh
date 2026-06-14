@@ -14,3 +14,18 @@
 `define MYCPU_DISABLE_TLB_MMU
 `endif
 `endif
+
+// 流水线性能计数器开关。
+// 打开后会在core内部生成一组32位计数器，并汇总成perf_debug_bus，方便后续接ILA观察。
+// 需要测“无调试逻辑”的纯净频率上限时，可以在工程里预定义MYCPU_DISABLE_PERF_COUNTER，
+// 或者把下面的enable注释掉。
+`ifndef MYCPU_DISABLE_PERF_COUNTER
+`ifndef MYCPU_ENABLE_PERF_COUNTER
+//`define MYCPU_ENABLE_PERF_COUNTER
+`endif
+`endif
+
+// perf_debug_bus字段宽度：16个32位计数器。
+`ifndef MYCPU_PERF_COUNTER_BUS_WD
+`define MYCPU_PERF_COUNTER_BUS_WD 512
+`endif

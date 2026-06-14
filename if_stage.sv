@@ -22,6 +22,13 @@ module if_stage(
     // TLB查询端口0：IF给出查询key，TLB返回命中项属性，字段含义见mycpu_bus_types.svh
     output wire tlb_search_req_t    fetch_tlb_req   ,
     input  wire tlb_search_resp_t   fetch_tlb_resp
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+    ,
+    // 性能计数事件：只提供组合脉冲，真正计数器集中在core里。
+    output wire       perf_if_wait_data,
+    output wire       perf_if_backpressure,
+    output wire       perf_inst_req_fire
+`endif
     // 其他冲刷/重定向原因不要直接接进IF；请先在core内合成上面的前端控制信号
 );
 
@@ -268,6 +275,12 @@ end
 assign inst_sram_req   = fs_allowin && ~fetch_ctrl.cancel_req && ~fetch_ctrl.hold_req
                        && ~inst_req_pending;
 assign inst_sram_addr  = next_paddr;
+
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+assign perf_if_wait_data    = fs_valid && !fs_ready_go && !fetch_ctrl.cancel_req;
+assign perf_if_backpressure = fs_valid && fs_ready_go && !ds_allowin;
+assign perf_inst_req_fire   = inst_fetch_accept;
+`endif
 
 assign fs_inst         = inst_sram_rdata;
 

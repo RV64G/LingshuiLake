@@ -42,10 +42,10 @@ wire mod_op;
 wire divu_op;
 wire modu_op;
 
-wire        mul_any_op;        // any multiply operation
-wire [31:0] mul_result_comb;   // combinational multiply result (before register)
-reg         mul_done;          // multiply result has been registered
-reg  [31:0] mul_result_r;      // registered multiply result
+wire        mul_any_op;        // 任意乘法类操作
+wire [31:0] mul_result_comb;   // DSP组合乘法结果
+reg         mul_done;          // 乘法结果已经寄存
+reg  [31:0] mul_result_r;      // 寄存后的乘法结果
 
 wire [63:0] mul_result_signed;
 wire [63:0] mul_result_unsigned;
@@ -56,12 +56,12 @@ reg  [63:0] div_result_unsigned_r;
 reg         div_done_r;
 reg         divu_done_r;
 
-reg  div_dsent; //���������������
+reg  div_dsent; // 有符号除法请求已经送入divider，正在等待结果返回
 reg  div_valid;
 wire div_ready;
 wire div_dividend_ready;
 wire div_out_valid;
-reg  divu_dsent;
+reg  divu_dsent; // 无符号除法请求已经送入divider，正在等待结果返回
 reg  divu_valid;
 wire divu_ready;
 wire divu_dividend_ready;
@@ -77,14 +77,13 @@ assign modu_op   = md_alu_op[6];
 
 assign mul_any_op = mul_op | mulh_op | mulh_u_op;
 
-// Combinational multiply result (DSP48 output)
+// 乘法组合结果：mul取低32位，mulh取有符号高32位，mulh.wu取无符号高32位。
 assign mul_result_comb = mul_op    ? mul_result_signed  [31: 0] :
                          mulh_op   ? mul_result_signed  [63:32] :
                       /* mulh_u_op */ mul_result_unsigned[63:32];
 
 always @(posedge clk) begin
     if(reset) begin
-        // ���������������ʼ��Ϊ0
         div_valid <= 1'b0; 
         div_dsent <= 1'b0;
         div_done_r <= 1'b0;
@@ -113,7 +112,6 @@ end
 
 always @(posedge clk) begin
     if(reset) begin
-        // ��ʼ��Ϊ0
         divu_valid <= 1'b0; 
         divu_dsent <= 1'b0;
         divu_done_r <= 1'b0;
@@ -140,11 +138,8 @@ always @(posedge clk) begin
     end
 end
 
-// FIX: Multiply pipelining to break critical timing path.
-// Problem: DSP48 output was forwarded combinationally to ID-stage branch
-// comparison, creating ~28ns path: DSP48 → es_to_ds_value → rj_eq_rd → br_taken → IF nextpc.
-// Solution: Register multiply result for one cycle. First cycle captures DSP48
-// output, second cycle md_alu_valid goes high with registered (non-combinational) result.
+// 乘法结果打一拍：第一拍锁存DSP结果，第二拍让EX继续前进。
+//在87.5m的频率下会导致时序违例-1.401ns,如果以后会降低频率的话可以考虑用组合结果提速
 always @(posedge clk) begin
     if (reset) begin
         mul_done     <= 1'b0;
@@ -159,7 +154,6 @@ always @(posedge clk) begin
     end
 end
 
-// Multiply also waits for pipelining (like div waits for IP core)
 assign md_alu_valid = ~(mul_any_op & ~mul_done)
                    && ~((div_op | mod_op) & ~div_done_r)
                    && ~((divu_op | modu_op) & ~divu_done_r);
@@ -191,7 +185,6 @@ div_unsigned_wrap dive_unsigned(
     .m_axis_dout_tvalid    (divu_out_valid)
 );
 
-// Multiply result from register (pipelined); division from IP output
 assign md_alu_result = mul_any_op ? mul_result_r              :
                        div_op    ? div_result_signed_r   [63:32] :
                        mod_op    ? div_result_signed_r   [31: 0] :

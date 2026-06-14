@@ -31,6 +31,11 @@ module mem_stage(
     output wire[15:0]                  ms_csr_wnum    ,
     // TLB operation flag for stall detection at ID stage
     output wire                        ms_has_tlb_op
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+    ,
+    // 性能计数事件：只提供组合脉冲，真正计数器集中在core里。
+    output wire                        perf_mem_wait_data_ok
+`endif
 );
 
 reg         ms_valid;
@@ -155,6 +160,10 @@ assign ms_ready_go    = (ms_sram_req | cacop_valid) ? (data_sram_data_ok | ms_bu
                                     : 1'b1;
 assign ms_allowin     = !ms_valid || ms_ready_go && ws_allowin;
 assign ms_to_ws_valid = ms_valid && ms_ready_go && !ws_idle_op;
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+assign perf_mem_wait_data_ok = ms_valid && (ms_sram_req | cacop_valid)
+                             && !data_sram_data_ok && !ms_bus_reg_valid;
+`endif
 
 always @(posedge clk) begin
     if (reset) begin

@@ -40,9 +40,96 @@ module mycpu_core #
     output wire [`DIFFTEST_COMMIT_BUS_WD -1:0] difftest_commit_bus,
     output wire [`DIFFTEST_CSR_BUS_WD    -1:0] difftest_csr_bus,
     output wire [`DIFFTEST_GPR_BUS_WD    -1:0] difftest_gpr_bus
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+    ,
+    // 性能计数器汇总输出；关闭MYCPU_ENABLE_PERF_COUNTER时，端口和内部事件线都会被预处理裁掉。
+    output wire [`MYCPU_PERF_COUNTER_BUS_WD -1:0] perf_debug_bus
+`endif
 );
 reg         reset;
 always @(posedge clk) reset <= ~resetn;
+
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+reg [31:0] perf_cycle_cnt;
+reg [31:0] perf_commit_cnt;
+reg [31:0] perf_if_wait_data_cnt;
+reg [31:0] perf_if_backpressure_cnt;
+reg [31:0] perf_id_stall_total_cnt;
+reg [31:0] perf_id_stall_load_use_cnt;
+reg [31:0] perf_id_stall_ex_forward_cnt;
+reg [31:0] perf_id_stall_csr_cnt;
+reg [31:0] perf_id_stall_tlb_cnt;
+reg [31:0] perf_ex_wait_addr_ok_cnt;
+reg [31:0] perf_ex_wait_md_cnt;
+reg [31:0] perf_mem_wait_data_ok_cnt;
+reg [31:0] perf_branch_flush_cnt;
+reg [31:0] perf_wb_redirect_cnt;
+reg [31:0] perf_inst_req_fire_cnt;
+reg [31:0] perf_data_req_fire_cnt;
+
+wire perf_data_req_fire = data_sram_req && data_sram_addr_ok;
+
+always @(posedge clk) begin
+    if (reset) begin
+        perf_cycle_cnt               <= 32'b0;
+        perf_commit_cnt              <= 32'b0;
+        perf_if_wait_data_cnt        <= 32'b0;
+        perf_if_backpressure_cnt     <= 32'b0;
+        perf_id_stall_total_cnt      <= 32'b0;
+        perf_id_stall_load_use_cnt   <= 32'b0;
+        perf_id_stall_ex_forward_cnt <= 32'b0;
+        perf_id_stall_csr_cnt        <= 32'b0;
+        perf_id_stall_tlb_cnt        <= 32'b0;
+        perf_ex_wait_addr_ok_cnt     <= 32'b0;
+        perf_ex_wait_md_cnt          <= 32'b0;
+        perf_mem_wait_data_ok_cnt    <= 32'b0;
+        perf_branch_flush_cnt        <= 32'b0;
+        perf_wb_redirect_cnt         <= 32'b0;
+        perf_inst_req_fire_cnt       <= 32'b0;
+        perf_data_req_fire_cnt       <= 32'b0;
+    end
+    else begin
+        perf_cycle_cnt <= perf_cycle_cnt + 32'b1;
+
+        if (perf_commit_valid)             perf_commit_cnt              <= perf_commit_cnt + 32'b1;
+        if (perf_if_wait_data)             perf_if_wait_data_cnt        <= perf_if_wait_data_cnt + 32'b1;
+        if (perf_if_backpressure)          perf_if_backpressure_cnt     <= perf_if_backpressure_cnt + 32'b1;
+        if (perf_id_stall_total)           perf_id_stall_total_cnt      <= perf_id_stall_total_cnt + 32'b1;
+        if (perf_id_stall_load_use)        perf_id_stall_load_use_cnt   <= perf_id_stall_load_use_cnt + 32'b1;
+        if (perf_id_stall_ex_forward)      perf_id_stall_ex_forward_cnt <= perf_id_stall_ex_forward_cnt + 32'b1;
+        if (perf_id_stall_csr)             perf_id_stall_csr_cnt        <= perf_id_stall_csr_cnt + 32'b1;
+        if (perf_id_stall_tlb)             perf_id_stall_tlb_cnt        <= perf_id_stall_tlb_cnt + 32'b1;
+        if (perf_ex_wait_addr_ok)          perf_ex_wait_addr_ok_cnt     <= perf_ex_wait_addr_ok_cnt + 32'b1;
+        if (perf_ex_wait_md)               perf_ex_wait_md_cnt          <= perf_ex_wait_md_cnt + 32'b1;
+        if (perf_mem_wait_data_ok)         perf_mem_wait_data_ok_cnt    <= perf_mem_wait_data_ok_cnt + 32'b1;
+        if (es_br_flush)                   perf_branch_flush_cnt        <= perf_branch_flush_cnt + 32'b1;
+        if (wb_redirect_req)               perf_wb_redirect_cnt         <= perf_wb_redirect_cnt + 32'b1;
+        if (perf_inst_req_fire)            perf_inst_req_fire_cnt       <= perf_inst_req_fire_cnt + 32'b1;
+        if (perf_data_req_fire)            perf_data_req_fire_cnt       <= perf_data_req_fire_cnt + 32'b1;
+    end
+end
+
+// perf_debug_bus按32位切片从低到高排列：
+// [ 31:  0] cycle，[63:32] commit，后续依次为IF/ID/EX/MEM/flush/请求事件。
+assign perf_debug_bus = {
+    perf_data_req_fire_cnt,
+    perf_inst_req_fire_cnt,
+    perf_wb_redirect_cnt,
+    perf_branch_flush_cnt,
+    perf_mem_wait_data_ok_cnt,
+    perf_ex_wait_md_cnt,
+    perf_ex_wait_addr_ok_cnt,
+    perf_id_stall_tlb_cnt,
+    perf_id_stall_csr_cnt,
+    perf_id_stall_ex_forward_cnt,
+    perf_id_stall_load_use_cnt,
+    perf_id_stall_total_cnt,
+    perf_if_backpressure_cnt,
+    perf_if_wait_data_cnt,
+    perf_commit_cnt,
+    perf_cycle_cnt
+};
+`endif
 
 wire         ds_allowin;
 wire         es_allowin;
@@ -51,8 +138,22 @@ wire         ws_allowin;
 wire         fs_to_ds_valid;
 wire         ds_to_es_valid;
 wire         es_to_ms_valid;
-wire         ms_to_ws_valid;
-wire fs_to_ds_bus_t fs_to_ds_bus;
+	wire         ms_to_ws_valid;
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+wire         perf_if_wait_data;
+wire         perf_if_backpressure;
+wire         perf_inst_req_fire;
+wire         perf_id_stall_total;
+wire         perf_id_stall_load_use;
+wire         perf_id_stall_ex_forward;
+wire         perf_id_stall_csr;
+wire         perf_id_stall_tlb;
+wire         perf_ex_wait_addr_ok;
+wire         perf_ex_wait_md;
+wire         perf_mem_wait_data_ok;
+wire         perf_commit_valid;
+`endif
+	wire fs_to_ds_bus_t fs_to_ds_bus;
 wire ds_to_es_bus_t ds_to_es_bus;
 wire es_to_ms_bus_t es_to_ms_bus;
 wire ms_to_ws_bus_t ms_to_ws_bus;
@@ -360,12 +461,18 @@ if_stage if_stage(
     .inst_sram_addr_ok(inst_sram_addr_ok),
     .inst_sram_data_ok(inst_sram_data_ok),
     // IF前端控制、取指地址翻译上下文、TLB search port 0
-    .fetch_ctrl      (fetch_ctrl      ),
-    .fetch_trans_csr (fetch_trans_csr ),
-    .fetch_tlb_req   (fetch_tlb_req   ),
-    .fetch_tlb_resp  (fetch_tlb_resp  )
-    // 其他重定向/冲刷原因已经在core内合成为IF front-end control
-);
+	    .fetch_ctrl      (fetch_ctrl      ),
+	    .fetch_trans_csr (fetch_trans_csr ),
+	    .fetch_tlb_req   (fetch_tlb_req   ),
+	    .fetch_tlb_resp  (fetch_tlb_resp  )
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+        ,
+	    .perf_if_wait_data   (perf_if_wait_data   ),
+	    .perf_if_backpressure(perf_if_backpressure),
+	    .perf_inst_req_fire  (perf_inst_req_fire  )
+`endif
+	    // 其他重定向/冲刷原因已经在core内合成为IF front-end control
+	);
 id_stage #(.TLBNUM(TLBNUM)) id_stage(
     .clk            (clk            ),
     .reset          (reset          ),
@@ -448,10 +555,18 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
 `endif
     // ID只用PLV判断特权指令权限；完整地址翻译状态在IF/EX使用。
     .crmd_plv       (crmd_plv       ),
-    // 地址翻译refetch
-    .addr_trans_refetch_req      (addr_trans_refetch_req      ),
-    .es_br_flush    (es_br_flush    )
-);
+	    // 地址翻译refetch
+	    .addr_trans_refetch_req      (addr_trans_refetch_req      ),
+	    .es_br_flush    (es_br_flush    )
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+        ,
+	    .perf_id_stall_total     (perf_id_stall_total     ),
+	    .perf_id_stall_load_use  (perf_id_stall_load_use  ),
+	    .perf_id_stall_ex_forward(perf_id_stall_ex_forward),
+	    .perf_id_stall_csr       (perf_id_stall_csr       ),
+	    .perf_id_stall_tlb       (perf_id_stall_tlb       )
+`endif
+	);
 // EX级
 exe_stage #(.TLBNUM(TLBNUM)) exe_stage(
     .clk            (clk            ),
@@ -525,11 +640,16 @@ exe_stage #(.TLBNUM(TLBNUM)) exe_stage(
     .ibar_flush  (ibar_flush ),
     // 地址翻译refetch
     .addr_trans_refetch_req(addr_trans_refetch_req),
-    .addr_trans_refetch_pc (addr_trans_refetch_pc ),
-    .es_br_flush    (es_br_flush    ),
-    .es_br_target   (es_br_target   ),
-    .LLbit          (LLbit_fwd      )
-);
+	    .addr_trans_refetch_pc (addr_trans_refetch_pc ),
+	    .es_br_flush    (es_br_flush    ),
+	    .es_br_target   (es_br_target   ),
+	    .LLbit          (LLbit_fwd      )
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+        ,
+	    .perf_ex_wait_addr_ok(perf_ex_wait_addr_ok),
+	    .perf_ex_wait_md     (perf_ex_wait_md     )
+`endif
+	);
 // MEM级
 mem_stage mem_stage(
     .clk            (clk            ),
@@ -552,11 +672,15 @@ mem_stage mem_stage(
     .ms_ld_valid    (ms_ld_valid    ),
     .wb_redirect_req(wb_redirect_req),
     .ms_is_ex       (ms_is_ex       ),
-    .ws_idle_op      (ws_idle_op     ),
-    .ms_csr_we      (ms_csr_we      ),
-    .ms_csr_wnum    (ms_csr_wnum    ),
-    .ms_has_tlb_op  (ms_has_tlb_op  )
-);
+	    .ws_idle_op      (ws_idle_op     ),
+	    .ms_csr_we      (ms_csr_we      ),
+	    .ms_csr_wnum    (ms_csr_wnum    ),
+	    .ms_has_tlb_op  (ms_has_tlb_op  )
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+        ,
+	    .perf_mem_wait_data_ok(perf_mem_wait_data_ok)
+`endif
+	);
 // WB级
 wb_stage wb_stage(
     .clk            (clk            ),
@@ -618,9 +742,13 @@ wb_stage wb_stage(
     .ws_wd_tlbelo1    (wd_tlbelo1      ),
     .ws_wd_asid       (wd_asid         ),
 `endif
-	    .difftest_timer_64({cntvh, cntvl}   ),
-	    .difftest_commit_bus(difftest_commit_bus)
-	);
+		    .difftest_timer_64({cntvh, cntvl}   ),
+		    .difftest_commit_bus(difftest_commit_bus)
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+            ,
+		    .perf_commit_valid(perf_commit_valid)
+`endif
+		);
 // GPR regfile
 regfile u_regfile(
     .clk    (clk      ),

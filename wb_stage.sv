@@ -70,10 +70,15 @@ module wb_stage(
     output wire [31:0]  ws_wd_tlbelo0,
     output wire [31:0]  ws_wd_tlbelo1,
     output wire [31:0]  ws_wd_asid,
+	`endif
+	    input  wire [63:0]  difftest_timer_64,
+	    output wire [`DIFFTEST_COMMIT_BUS_WD -1:0] difftest_commit_bus
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+        ,
+	    // 性能计数事件：WB级有效表示本拍有一条指令到达精确提交点。
+	    output wire       perf_commit_valid
 `endif
-    input  wire [63:0]  difftest_timer_64,
-    output wire [`DIFFTEST_COMMIT_BUS_WD -1:0] difftest_commit_bus
-);
+	);
 
 reg         ws_valid;
 wire        ws_ready_go;
@@ -147,6 +152,9 @@ assign ws_to_ds_value = ws_final_result;
 // WB级永远一拍可提交；IDLE导致的后端排空由MEM的ms_to_ws_valid门控完成。
 assign ws_ready_go = 1'b1;
 assign ws_allowin  = !ws_valid || ws_ready_go;
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+assign perf_commit_valid = ws_valid;
+`endif
 always @(posedge clk) begin
     if (reset) begin
         ws_valid <= 1'b0;

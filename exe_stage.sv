@@ -81,6 +81,12 @@ module exe_stage #
     output wire [31:0]  es_br_target ,
     // sc.w使用的LLbit状态
     input  wire         LLbit
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+    ,
+    // 性能计数事件：只提供组合脉冲，真正计数器集中在core里。
+    output wire         perf_ex_wait_addr_ok,
+    output wire         perf_ex_wait_md
+`endif
 );
 reg         es_valid      ;
 wire        es_ready_go   ;
@@ -316,6 +322,10 @@ assign es_ready_go    = data_addr_handshake_needed ? data_sram_addr_ok
                                                    : md_result_ready;//普通alu的话这里就始终是高
 assign es_allowin     = !es_valid || es_ready_go && ms_allowin;
 assign es_to_ms_valid =  es_valid && es_ready_go;
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+assign perf_ex_wait_addr_ok = es_valid && data_addr_handshake_needed && !data_sram_addr_ok;
+assign perf_ex_wait_md      = es_valid && !data_addr_handshake_needed && !md_result_ready;
+`endif
 
 always @(posedge clk) begin
     if (reset) begin

@@ -97,6 +97,15 @@ module id_stage #
     input  wire         addr_trans_refetch_req    ,
     // EX级最终确认分支跳转时，冲掉ID级按旧PC取到的年轻指令
     input  wire         es_br_flush
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+    ,
+    // 性能计数事件：只提供组合脉冲，真正计数器集中在core里。
+    output wire         perf_id_stall_total,
+    output wire         perf_id_stall_load_use,
+    output wire         perf_id_stall_ex_forward,
+    output wire         perf_id_stall_csr,
+    output wire         perf_id_stall_tlb
+`endif
 );
 
 reg         ds_valid   ;
@@ -384,6 +393,18 @@ wire mem_addr_or_store_data_wait_ex_forward = ~(wb_redirect_req | addr_trans_ref
                                            && (((res_from_mem | mem_we | dec.cache) && rj_hazard_from_es)
                                             || (mem_we && src_reg_is_rd && rd_hazard_from_es));
 assign ds_ready_go = ~load_use_data_wait & ~mem_addr_or_store_data_wait_ex_forward & ~tlb_stall & ~csr_stall;
+
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+assign perf_id_stall_load_use   = ds_valid && !ds_flush_req && load_use_data_wait;
+assign perf_id_stall_ex_forward = ds_valid && !ds_flush_req && !load_use_data_wait
+                                && mem_addr_or_store_data_wait_ex_forward;
+assign perf_id_stall_csr        = ds_valid && !ds_flush_req && !load_use_data_wait
+                                && !mem_addr_or_store_data_wait_ex_forward && csr_stall;
+assign perf_id_stall_tlb        = ds_valid && !ds_flush_req && !load_use_data_wait
+                                && !mem_addr_or_store_data_wait_ex_forward && !csr_stall
+                                && tlb_stall;
+assign perf_id_stall_total      = ds_valid && !ds_ready_go && !ds_flush_req;
+`endif
 
 // 写回/CSR控制依赖异常优先级，必须放在ds_ex/error_inst/inst_priv_err之后生成。
 assign ds_rf_we = ~dec.store_no_result

@@ -91,6 +91,9 @@ wire [31:0] debug_wb_rf_wdata;
 wire [`DIFFTEST_COMMIT_BUS_WD -1:0] difftest_commit_bus;
 wire [`DIFFTEST_CSR_BUS_WD    -1:0] difftest_csr_bus;
 wire [`DIFFTEST_GPR_BUS_WD    -1:0] difftest_gpr_bus;
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+wire [`MYCPU_PERF_COUNTER_BUS_WD -1:0] perf_debug_bus;
+`endif
 
 // 映射到 chiplab 框架 trace 接口
 assign debug0_wb_pc       = debug_wb_pc;
@@ -186,11 +189,14 @@ core_cache_wrap core_with_caches(
     .debug_wb_rf_we         (debug_wb_rf_we   ),
     .debug_wb_rf_wnum       (debug_wb_rf_wnum ),
     .debug_wb_rf_wdata      (debug_wb_rf_wdata),
-    .difftest_commit_bus    (difftest_commit_bus),
-    .difftest_csr_bus       (difftest_csr_bus   ),
-    .difftest_gpr_bus       (difftest_gpr_bus   ),
-    .hw_int                 (intrpt           )
-);
+	    .difftest_commit_bus    (difftest_commit_bus),
+	    .difftest_csr_bus       (difftest_csr_bus   ),
+	    .difftest_gpr_bus       (difftest_gpr_bus   ),
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+	    .perf_debug_bus         (perf_debug_bus     ),
+`endif
+	    .hw_int                 (intrpt           )
+	);
 
 // =============================================================================
 // 两路 cache 访存请求汇入外部 AXI 总线
