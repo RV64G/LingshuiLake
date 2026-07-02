@@ -79,6 +79,7 @@ module exe_stage #
     // EX级分支重定向结果
     output wire         es_br_flush  ,
     output wire [31:0]  es_br_target ,
+    output wire bpu_update_t bpu_update,
     // sc.w使用的LLbit状态
     input  wire         LLbit
 `ifdef MYCPU_ENABLE_PERF_COUNTER
@@ -108,6 +109,9 @@ wire [31:0] es_rkd_value = ds_to_es_bus_r.src2_value;
 wire [31:0] es_pc = ds_to_es_bus_r.pc;
 wire branch_op_t es_br_op = ds_to_es_bus_r.br_op;
 wire [31:0] es_br_offs = ds_to_es_bus_r.br_offs;
+wire        es_br_is_cond = ds_to_es_bus_r.br_is_cond;
+wire        es_br_is_call = ds_to_es_bus_r.br_is_call;
+wire        es_br_is_return = ds_to_es_bus_r.br_is_return;
 wire        es_br_pred_taken = ds_to_es_bus_r.br_pred_taken;
 wire [31:0] es_br_pred_target = ds_to_es_bus_r.br_pred_target;
 wire [31:0] es_result     ;
@@ -421,8 +425,10 @@ assign es_br_rj_lt_rkd   = ($signed(es_rj_value) < $signed(es_rkd_value));
 assign es_br_rj_lt_rkd_u = (es_rj_value < es_rkd_value);
 wire es_br_taken_w;
 wire es_br_taken_by_cond;
+wire es_br_is_branch;
 wire [31:0] es_br_actual_target;
 wire        es_br_mispredict;
+wire        es_bpu_clear_wrong_hit;
 assign es_br_taken_by_cond = es_br_op.uncond_pc
                             | (es_br_op.beq  &&  es_br_rj_eq_rkd )
                             | (es_br_op.bne  && !es_br_rj_eq_rkd )
@@ -431,6 +437,9 @@ assign es_br_taken_by_cond = es_br_op.uncond_pc
                             | (es_br_op.bltu &&  es_br_rj_lt_rkd_u)
                             | (es_br_op.bgeu && !es_br_rj_lt_rkd_u)
                             |  es_br_op.jirl;
+assign es_br_is_branch = es_br_op.uncond_pc
+                        | es_br_op.beq | es_br_op.bne | es_br_op.blt | es_br_op.bge
+                        | es_br_op.bltu | es_br_op.bgeu | es_br_op.jirl;
 assign es_br_taken_raw = es_valid && es_br_taken_by_cond;
 assign es_br_actual_target = es_br_op.jirl ? (es_rj_value + es_br_offs)   // jirl
                                            : (es_pc       + es_br_offs);  // b/bl/条件分支
@@ -441,6 +450,15 @@ assign es_br_mispredict = (es_br_taken_w != es_br_pred_taken)
                         && (es_br_actual_target != es_br_pred_target));
 assign es_br_flush  = es_valid && ~es_is_ex && es_br_mispredict;
 assign es_br_target = es_br_taken_w ? es_br_actual_target : (es_pc + 32'h4);
+assign es_bpu_clear_wrong_hit = es_valid && ~es_is_ex && !es_br_is_branch && es_br_pred_taken;
+assign bpu_update.valid     = es_valid && ~es_is_ex && (es_br_is_branch | es_bpu_clear_wrong_hit);
+assign bpu_update.is_branch = es_br_is_branch;
+assign bpu_update.is_cond   = es_br_is_cond;
+assign bpu_update.is_call   = es_br_is_call;
+assign bpu_update.is_return = es_br_is_return;
+assign bpu_update.taken     = es_br_taken_w;
+assign bpu_update.pc        = es_pc;
+assign bpu_update.target    = es_br_actual_target;
 
 // ============================================================================
 // EX级TLB管理字段集中裁剪边界

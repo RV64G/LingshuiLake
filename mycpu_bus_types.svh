@@ -14,7 +14,20 @@ typedef struct packed {
     reg        error_faddr;  // 取指ADEF有效
     reg [31:0] inst;         // 取回的指令
     reg [31:0] pc;           // 指令PC
+    reg        br_pred_taken;
+    reg [31:0] br_pred_target;
 } fs_to_ds_bus_t;
+
+typedef struct packed {
+    reg        valid;
+    reg        is_branch;
+    reg        is_cond;
+    reg        is_call;
+    reg        is_return;
+    reg        taken;
+    reg [31:0] pc;
+    reg [31:0] target;
+} bpu_update_t;
 
 // core -> IF前端控制包：core先把异常/ERTN/IDLE/分支等原因仲裁好，IF只看统一动作。
 typedef struct packed {
@@ -291,7 +304,10 @@ typedef struct packed {
     reg [31:0] pc;
     branch_op_t br_op;   // EX级分支判断使用的分支类型
     reg [31:0] br_offs;  // EX级计算分支目标使用的偏移；jirl为i16左移2，其余分支按自身格式生成
-    reg        br_pred_taken;   // 前端/ID给出的静态预测方向；v0只预测直接分支taken
+    reg        br_is_cond;
+    reg        br_is_call;
+    reg        br_is_return;
+    reg        br_pred_taken;   // 前端BPU给出的预测方向
     reg [31:0] br_pred_target;  // 预测目标；EX用它判断是否需要修正前端
 	} ds_to_es_bus_t;
 

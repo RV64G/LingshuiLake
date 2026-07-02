@@ -385,9 +385,7 @@ wire [31:0] addr_trans_refetch_pc;
 // EX级分支重定向结果
 wire        es_br_flush;
 wire [31:0] es_br_target;
-// v0静态分支预测：ID发现直接分支后默认taken。
-wire        id_bpu_redirect_req;
-wire [31:0] id_bpu_redirect_target;
+wire bpu_update_t bpu_update;
 
 assign va_asid = csr_asid[9:0];
 // IF前端只关心“是否改PC/丢旧取指/暂停取指”，具体原因在core内先仲裁好。
@@ -397,16 +395,13 @@ assign va_asid = csr_asid[9:0];
 //   ws_idle_op：IDLE在WB提交，要求冲掉年轻指令并把前端PC放到IDLE+4恢复点。
 //   addr_trans_refetch_req：EX执行修改地址翻译状态的CSR/IBAR，旧取指可能按旧翻译得到，需从EX下一条重新取。
 //   es_br_flush：EX最终确认分支预测错误或未预测跳转，冲掉按旧PC取到的年轻指令。
-//   id_bpu_redirect_req：ID静态预测直接分支taken，优先级低于所有更老流水级修正。
 // 优先级按“更老的提交级事件优先于更年轻的EX级修正”排列；addr_trans_refetch_req和es_br_flush同属EX，
 // 正常不会由同一条指令同时产生，保留addr_trans_refetch_req在前只是让地址翻译状态改变的refetch更保守。
-assign fetch_redirect_req    = wb_redirect_req | ws_idle_op | addr_trans_refetch_req | es_br_flush
-                              | id_bpu_redirect_req;
+assign fetch_redirect_req    = wb_redirect_req | ws_idle_op | addr_trans_refetch_req | es_br_flush;
 assign fetch_redirect_target = wb_redirect_req ? wb_redirect_target
                              : ws_idle_op      ? idle_entry
                              : addr_trans_refetch_req ? addr_trans_refetch_pc
-                             : es_br_flush            ? es_br_target
-                                                       : id_bpu_redirect_target;
+                                                       : es_br_target;
 // fetch_cancel_req表示“当前前端路径已经作废”这个事件。
 // IF内部会据此分别做三件事：冲掉已有IF级指令、挡住本拍旧方向请求、
 // 若旧取指请求已经发出且未返回，则等待data_ok回来后丢弃。
@@ -470,7 +465,8 @@ if_stage if_stage(
 	    .fetch_ctrl      (fetch_ctrl      ),
 	    .fetch_trans_csr (fetch_trans_csr ),
 	    .fetch_tlb_req   (fetch_tlb_req   ),
-	    .fetch_tlb_resp  (fetch_tlb_resp  )
+	    .fetch_tlb_resp  (fetch_tlb_resp  ),
+	    .bpu_update      (bpu_update      )
 `ifdef MYCPU_ENABLE_PERF_COUNTER
         ,
 	    .perf_if_wait_data   (perf_if_wait_data   ),
@@ -563,9 +559,7 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
     .crmd_plv       (crmd_plv       ),
 	    // 地址翻译refetch
 	    .addr_trans_refetch_req      (addr_trans_refetch_req      ),
-	    .es_br_flush    (es_br_flush    ),
-	    .id_bpu_redirect_req(id_bpu_redirect_req),
-	    .id_bpu_redirect_target(id_bpu_redirect_target)
+	    .es_br_flush    (es_br_flush    )
 `ifdef MYCPU_ENABLE_PERF_COUNTER
         ,
 	    .perf_id_stall_total     (perf_id_stall_total     ),
@@ -651,6 +645,7 @@ exe_stage #(.TLBNUM(TLBNUM)) exe_stage(
 	    .addr_trans_refetch_pc (addr_trans_refetch_pc ),
 	    .es_br_flush    (es_br_flush    ),
 	    .es_br_target   (es_br_target   ),
+	    .bpu_update     (bpu_update     ),
 	    .LLbit          (LLbit_fwd      )
 `ifdef MYCPU_ENABLE_PERF_COUNTER
         ,

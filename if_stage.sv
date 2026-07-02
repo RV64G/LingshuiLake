@@ -21,7 +21,9 @@ module if_stage(
     input  wire fetch_trans_csr_t   fetch_trans_csr ,
     // TLB查询端口0：IF给出查询key，TLB返回命中项属性，字段含义见mycpu_bus_types.svh
     output wire tlb_search_req_t    fetch_tlb_req   ,
-    input  wire tlb_search_resp_t   fetch_tlb_resp
+    input  wire tlb_search_resp_t   fetch_tlb_resp  ,
+    // EX级回传的BPU训练信息：只在IF内部更新BTB/BHT/RAS，不参与异常/CSR重定向仲裁
+    input  wire bpu_update_t        bpu_update
 `ifdef MYCPU_ENABLE_PERF_COUNTER
     ,
     // 性能计数事件：只提供组合脉冲，真正计数器集中在core里。
@@ -49,6 +51,47 @@ wire [31:0] next_paddr;
 
 wire [31:0] fs_inst;
 reg  [31:0] fs_pc;
+
+// ============================================================================
+// 1.1 BPU v1: BTB + 2-bit BHT + RAS
+// ============================================================================
+localparam BTB_ENTRIES = 64;
+localparam BTB_IDX_W   = 6;
+localparam BTB_TAG_W   = 32 - BTB_IDX_W - 2;
+localparam BHT_ENTRIES = 64;
+localparam BHT_IDX_W   = 6;
+localparam RAS_ENTRIES = 8;
+localparam RAS_IDX_W   = 3;
+localparam [RAS_IDX_W:0] RAS_DEPTH = RAS_ENTRIES;
+
+reg                  btb_valid     [0:BTB_ENTRIES-1];
+reg [BTB_TAG_W-1:0] btb_tag       [0:BTB_ENTRIES-1];
+reg [31:0]          btb_target    [0:BTB_ENTRIES-1];
+reg                  btb_is_cond   [0:BTB_ENTRIES-1];
+reg                  btb_is_return [0:BTB_ENTRIES-1];
+reg [1:0]            bht_counter   [0:BHT_ENTRIES-1];
+reg [31:0]           ras_stack     [0:RAS_ENTRIES-1];
+reg [RAS_IDX_W:0]    ras_sp;
+
+wire [BTB_IDX_W-1:0]   bpu_lookup_idx = fs_pc[BTB_IDX_W+1:2];
+wire [BTB_TAG_W-1:0]   bpu_lookup_tag = fs_pc[31:BTB_IDX_W+2];
+wire [BHT_IDX_W-1:0]   bpu_bht_idx    = fs_pc[BHT_IDX_W+1:2];
+wire                   bpu_btb_hit    = btb_valid[bpu_lookup_idx]
+                                      && (btb_tag[bpu_lookup_idx] == bpu_lookup_tag);
+wire                   bpu_bht_taken  = bht_counter[bpu_bht_idx][1];
+wire                   ras_has_entry  = (ras_sp != {RAS_IDX_W+1{1'b0}});
+wire [RAS_IDX_W-1:0]   ras_top_idx    = ras_sp[RAS_IDX_W-1:0] - {{RAS_IDX_W-1{1'b0}}, 1'b1};
+wire [31:0]            ras_top        = ras_has_entry ? ras_stack[ras_top_idx] : btb_target[bpu_lookup_idx];
+wire                   bpu_pred_taken = bpu_btb_hit
+                                      && (!btb_is_cond[bpu_lookup_idx] || bpu_bht_taken);
+wire [31:0]            bpu_pred_target = (btb_is_return[bpu_lookup_idx] && ras_has_entry)
+                                       ? ras_top
+                                       : btb_target[bpu_lookup_idx];
+
+wire [BTB_IDX_W-1:0] bpu_update_btb_idx = bpu_update.pc[BTB_IDX_W+1:2];
+wire [BTB_TAG_W-1:0] bpu_update_tag     = bpu_update.pc[31:BTB_IDX_W+2];
+wire [BHT_IDX_W-1:0] bpu_update_bht_idx = bpu_update.pc[BHT_IDX_W+1:2];
+integer bpu_i;
 
 // ============================================================================
 // 2. 取指地址翻译和取指异常
@@ -148,6 +191,59 @@ always @(posedge clk) begin
     end
 end
 
+always @(posedge clk) begin
+    if (reset) begin
+        ras_sp <= {RAS_IDX_W+1{1'b0}};
+        for (bpu_i = 0; bpu_i < BTB_ENTRIES; bpu_i = bpu_i + 1) begin
+            btb_valid[bpu_i]     <= 1'b0;
+            btb_tag[bpu_i]       <= {BTB_TAG_W{1'b0}};
+            btb_target[bpu_i]    <= 32'b0;
+            btb_is_cond[bpu_i]   <= 1'b0;
+            btb_is_return[bpu_i] <= 1'b0;
+        end
+        for (bpu_i = 0; bpu_i < BHT_ENTRIES; bpu_i = bpu_i + 1) begin
+            bht_counter[bpu_i] <= 2'b10;
+        end
+        for (bpu_i = 0; bpu_i < RAS_ENTRIES; bpu_i = bpu_i + 1) begin
+            ras_stack[bpu_i] <= 32'b0;
+        end
+    end
+    else if (bpu_update.valid) begin
+        if (bpu_update.is_branch) begin
+            btb_valid[bpu_update_btb_idx]     <= 1'b1;
+            btb_tag[bpu_update_btb_idx]       <= bpu_update_tag;
+            btb_target[bpu_update_btb_idx]    <= bpu_update.target;
+            btb_is_cond[bpu_update_btb_idx]   <= bpu_update.is_cond;
+            btb_is_return[bpu_update_btb_idx] <= bpu_update.is_return;
+
+            if (bpu_update.is_cond) begin
+                if (bpu_update.taken && (bht_counter[bpu_update_bht_idx] != 2'b11)) begin
+                    bht_counter[bpu_update_bht_idx] <= bht_counter[bpu_update_bht_idx] + 2'b01;
+                end
+                else if (!bpu_update.taken && (bht_counter[bpu_update_bht_idx] != 2'b00)) begin
+                    bht_counter[bpu_update_bht_idx] <= bht_counter[bpu_update_bht_idx] - 2'b01;
+                end
+            end
+
+            if (bpu_update.taken && bpu_update.is_return && ras_has_entry) begin
+                ras_sp <= ras_sp - 1'b1;
+            end
+            else if (bpu_update.taken && bpu_update.is_call) begin
+                if (ras_sp < RAS_DEPTH) begin
+                    ras_stack[ras_sp[RAS_IDX_W-1:0]] <= bpu_update.pc + 32'h4;
+                    ras_sp <= ras_sp + 1'b1;
+                end
+                else begin
+                    ras_stack[RAS_ENTRIES-1] <= bpu_update.pc + 32'h4;
+                end
+            end
+        end
+        else if (btb_valid[bpu_update_btb_idx] && (btb_tag[bpu_update_btb_idx] == bpu_update_tag)) begin
+            btb_valid[bpu_update_btb_idx] <= 1'b0;
+        end
+    end
+end
+
 // ============================================================================
 // 4. IF->ID暂存
 // ============================================================================
@@ -158,7 +254,9 @@ wire fs_to_ds_bus_t fs_to_ds_bus_pack = '{
     badv        : fs_badv,
     error_faddr : fs_error_faddr,
     inst        : fs_inst,
-    pc          : fs_pc
+    pc          : fs_pc,
+    br_pred_taken  : bpu_pred_taken,
+    br_pred_target : bpu_pred_taken ? bpu_pred_target : (fs_pc + 32'h4)
 };
 fs_to_ds_bus_t fs_to_ds_bus_r;
 reg            fs_to_ds_bus_r_valid;//记录bus里是否有未被取走的数据，应该和bus_r同生共死
@@ -206,10 +304,12 @@ assign pre_ready_go = ~cancel_wait_data && inst_fetch_accept;//
 // nextpc优先级：
 //   1. fetch_redirect_active：异常/ERTN/IDLE/EX分支修正等会取消旧取指的强制重定向。
 //   2. fetch_fault_pending：上一拍算出的取指地址异常，需要重试并把异常信息锁进IF。
-//   3. fs_pc + 4：普通顺序取指。
+//   3. BPU v1预测taken：BTB/RAS给出目标。
+//   4. fs_pc + 4：普通顺序取指。
 assign nextpc = fetch_redirect_active ? fetch_redirect_pc
               : fetch_fault_pending ? fetch_fault_pc_r
-                              : fs_pc + 32'h4;
+              : bpu_pred_taken      ? bpu_pred_target
+                                     : fs_pc + 32'h4;
 // LA32R r1p04已取消“非PLV0访问高半地址触发地址错误”的指令集限制。
 // 因此ADEF只处理取指PC非4字节对齐；高地址能否访问交给TLB/DMW/直接地址翻译规则决定。
 assign fetch_addr_adef = |nextpc[1:0];
