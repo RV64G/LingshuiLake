@@ -53,13 +53,17 @@ wire [31:0] fs_inst;
 reg  [31:0] fs_pc;
 
 // ============================================================================
-// 1.1 BPU v2: BTB + gshare PHT + RAS
+// 1.1 BPU v3: BTB + bimodal/gshare tournament + RAS
 // ============================================================================
 localparam BTB_ENTRIES = 64;
 localparam BTB_IDX_W   = 6;
 localparam BTB_TAG_W   = 32 - BTB_IDX_W - 2;
+localparam BIMODAL_ENTRIES = 64;
+localparam BIMODAL_IDX_W   = 6;
 localparam PHT_ENTRIES = 64;
 localparam PHT_IDX_W   = 6;
+localparam CHOICE_ENTRIES = 64;
+localparam CHOICE_IDX_W   = 6;
 localparam RAS_ENTRIES = 8;
 localparam RAS_IDX_W   = 3;
 localparam [RAS_IDX_W:0] RAS_DEPTH = RAS_ENTRIES;
@@ -69,7 +73,9 @@ reg [BTB_TAG_W-1:0] btb_tag       [0:BTB_ENTRIES-1];
 reg [31:0]          btb_target    [0:BTB_ENTRIES-1];
 reg                  btb_is_cond   [0:BTB_ENTRIES-1];
 reg                  btb_is_return [0:BTB_ENTRIES-1];
+reg [1:0]            bimodal_counter [0:BIMODAL_ENTRIES-1];
 reg [1:0]            pht_counter   [0:PHT_ENTRIES-1];
+reg [1:0]            choice_counter [0:CHOICE_ENTRIES-1];
 reg [PHT_IDX_W-1:0]  global_history;
 reg [31:0]           ras_stack     [0:RAS_ENTRIES-1];
 reg [RAS_IDX_W:0]    ras_sp;
@@ -79,22 +85,32 @@ wire [RAS_IDX_W-1:0]   ras_top_idx    = ras_sp[RAS_IDX_W-1:0] - {{RAS_IDX_W-1{1'
 
 wire [BTB_IDX_W-1:0]   bpu_fetch_idx = nextpc[BTB_IDX_W+1:2];
 wire [BTB_TAG_W-1:0]   bpu_fetch_tag = nextpc[31:BTB_IDX_W+2];
+wire [BIMODAL_IDX_W-1:0] bpu_fetch_bimodal_idx = nextpc[BIMODAL_IDX_W+1:2];
 wire [PHT_IDX_W-1:0]   bpu_fetch_pht_idx = nextpc[PHT_IDX_W+1:2] ^ global_history;
+wire [CHOICE_IDX_W-1:0] bpu_fetch_choice_idx = global_history[CHOICE_IDX_W-1:0];
 wire                   bpu_fetch_btb_hit = btb_valid[bpu_fetch_idx]
                                          && (btb_tag[bpu_fetch_idx] == bpu_fetch_tag);
+wire                   bpu_fetch_bimodal_taken = bimodal_counter[bpu_fetch_bimodal_idx][1];
 wire                   bpu_fetch_pht_taken = pht_counter[bpu_fetch_pht_idx][1];
+wire                   bpu_fetch_use_gshare = choice_counter[bpu_fetch_choice_idx][1];
+wire                   bpu_fetch_cond_taken = bpu_fetch_use_gshare ? bpu_fetch_pht_taken
+                                                                   : bpu_fetch_bimodal_taken;
 wire [31:0]            bpu_fetch_ras_top = ras_has_entry ? ras_stack[ras_top_idx]
                                                           : btb_target[bpu_fetch_idx];
 wire                   bpu_fetch_pred_taken = bpu_fetch_btb_hit
-                                            && (!btb_is_cond[bpu_fetch_idx] || bpu_fetch_pht_taken);
+                                            && (!btb_is_cond[bpu_fetch_idx] || bpu_fetch_cond_taken);
 wire [31:0]            bpu_fetch_pred_target = (btb_is_return[bpu_fetch_idx] && ras_has_entry)
                                              ? bpu_fetch_ras_top
                                              : btb_target[bpu_fetch_idx];
 
 wire [BTB_IDX_W-1:0] bpu_update_btb_idx = bpu_update.pc[BTB_IDX_W+1:2];
 wire [BTB_TAG_W-1:0] bpu_update_tag     = bpu_update.pc[31:BTB_IDX_W+2];
+wire [BIMODAL_IDX_W-1:0] bpu_update_bimodal_idx = bpu_update.pc[BIMODAL_IDX_W+1:2];
 wire [PHT_IDX_W-1:0] bpu_update_pht_idx = bpu_update.pc[PHT_IDX_W+1:2]
                                         ^ bpu_update.history[PHT_IDX_W-1:0];
+wire [CHOICE_IDX_W-1:0] bpu_update_choice_idx = bpu_update.history[CHOICE_IDX_W-1:0];
+wire bpu_update_bimodal_pred = bimodal_counter[bpu_update_bimodal_idx][1];
+wire bpu_update_gshare_pred  = pht_counter[bpu_update_pht_idx][1];
 integer bpu_i;
 
 // ============================================================================
@@ -209,8 +225,14 @@ always @(posedge clk) begin
             btb_is_cond[bpu_i]   <= 1'b0;
             btb_is_return[bpu_i] <= 1'b0;
         end
+        for (bpu_i = 0; bpu_i < BIMODAL_ENTRIES; bpu_i = bpu_i + 1) begin
+            bimodal_counter[bpu_i] <= 2'b10;
+        end
         for (bpu_i = 0; bpu_i < PHT_ENTRIES; bpu_i = bpu_i + 1) begin
             pht_counter[bpu_i] <= 2'b10;
+        end
+        for (bpu_i = 0; bpu_i < CHOICE_ENTRIES; bpu_i = bpu_i + 1) begin
+            choice_counter[bpu_i] <= 2'b01;
         end
         for (bpu_i = 0; bpu_i < RAS_ENTRIES; bpu_i = bpu_i + 1) begin
             ras_stack[bpu_i] <= 32'b0;
@@ -225,12 +247,31 @@ always @(posedge clk) begin
             btb_is_return[bpu_update_btb_idx] <= bpu_update.is_return;
 
             if (bpu_update.is_cond) begin
+                if (bpu_update.taken && (bimodal_counter[bpu_update_bimodal_idx] != 2'b11)) begin
+                    bimodal_counter[bpu_update_bimodal_idx] <= bimodal_counter[bpu_update_bimodal_idx] + 2'b01;
+                end
+                else if (!bpu_update.taken && (bimodal_counter[bpu_update_bimodal_idx] != 2'b00)) begin
+                    bimodal_counter[bpu_update_bimodal_idx] <= bimodal_counter[bpu_update_bimodal_idx] - 2'b01;
+                end
+
                 if (bpu_update.taken && (pht_counter[bpu_update_pht_idx] != 2'b11)) begin
                     pht_counter[bpu_update_pht_idx] <= pht_counter[bpu_update_pht_idx] + 2'b01;
                 end
                 else if (!bpu_update.taken && (pht_counter[bpu_update_pht_idx] != 2'b00)) begin
                     pht_counter[bpu_update_pht_idx] <= pht_counter[bpu_update_pht_idx] - 2'b01;
                 end
+
+                if (bpu_update_bimodal_pred != bpu_update_gshare_pred) begin
+                    if ((bpu_update_gshare_pred == bpu_update.taken)
+                     && (choice_counter[bpu_update_choice_idx] != 2'b11)) begin
+                        choice_counter[bpu_update_choice_idx] <= choice_counter[bpu_update_choice_idx] + 2'b01;
+                    end
+                    else if ((bpu_update_bimodal_pred == bpu_update.taken)
+                          && (choice_counter[bpu_update_choice_idx] != 2'b00)) begin
+                        choice_counter[bpu_update_choice_idx] <= choice_counter[bpu_update_choice_idx] - 2'b01;
+                    end
+                end
+
                 global_history <= {global_history[PHT_IDX_W-2:0], bpu_update.taken};
             end
 
@@ -314,7 +355,7 @@ assign pre_ready_go = ~cancel_wait_data && inst_fetch_accept;//
 // nextpc优先级：
 //   1. fetch_redirect_active：异常/ERTN/IDLE/EX分支修正等会取消旧取指的强制重定向。
 //   2. fetch_fault_pending：上一拍算出的取指地址异常，需要重试并把异常信息锁进IF。
-//   3. BPU v2预测taken：使用当前IF指令已经锁存的预测快照，保证EX校验的预测和实际取路一致。
+//   3. BPU v3预测taken：使用当前IF指令已经锁存的预测快照，保证EX校验的预测和实际取路一致。
 //   4. fs_pc + 4：普通顺序取指。
 assign nextpc = fetch_redirect_active ? fetch_redirect_pc
               : fetch_fault_pending ? fetch_fault_pc_r
