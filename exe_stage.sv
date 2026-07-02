@@ -114,7 +114,7 @@ wire        es_br_is_call = ds_to_es_bus_r.br_is_call;
 wire        es_br_is_return = ds_to_es_bus_r.br_is_return;
 wire        es_br_pred_taken = ds_to_es_bus_r.br_pred_taken;
 wire [31:0] es_br_pred_target = ds_to_es_bus_r.br_pred_target;
-wire [ 5:0] es_br_pred_history = ds_to_es_bus_r.br_pred_history;
+wire [`MYCPU_BPU_HISTORY_W-1:0] es_br_pred_history = ds_to_es_bus_r.br_pred_history;
 wire [31:0] es_result     ;
 
 wire es_result_from_csr = ds_to_es_bus_r.result_from_csr;
