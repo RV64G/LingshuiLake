@@ -482,6 +482,7 @@ assign ds_to_es_bus.br_is_call     = ds_br_is_call;
 assign ds_to_es_bus.br_is_return   = ds_br_is_return;
 assign ds_to_es_bus.br_pred_taken  = fs_to_ds_bus_r.br_pred_taken;
 assign ds_to_es_bus.br_pred_target = fs_to_ds_bus_r.br_pred_target;
+assign ds_to_es_bus.br_pred_history = fs_to_ds_bus_r.br_pred_history;
 
 // ============================================================================
 // ID级TLB集中裁剪边界

@@ -53,13 +53,13 @@ wire [31:0] fs_inst;
 reg  [31:0] fs_pc;
 
 // ============================================================================
-// 1.1 BPU v1: BTB + 2-bit BHT + RAS
+// 1.1 BPU v2: BTB + gshare PHT + RAS
 // ============================================================================
 localparam BTB_ENTRIES = 64;
 localparam BTB_IDX_W   = 6;
 localparam BTB_TAG_W   = 32 - BTB_IDX_W - 2;
-localparam BHT_ENTRIES = 64;
-localparam BHT_IDX_W   = 6;
+localparam PHT_ENTRIES = 64;
+localparam PHT_IDX_W   = 6;
 localparam RAS_ENTRIES = 8;
 localparam RAS_IDX_W   = 3;
 localparam [RAS_IDX_W:0] RAS_DEPTH = RAS_ENTRIES;
@@ -69,28 +69,32 @@ reg [BTB_TAG_W-1:0] btb_tag       [0:BTB_ENTRIES-1];
 reg [31:0]          btb_target    [0:BTB_ENTRIES-1];
 reg                  btb_is_cond   [0:BTB_ENTRIES-1];
 reg                  btb_is_return [0:BTB_ENTRIES-1];
-reg [1:0]            bht_counter   [0:BHT_ENTRIES-1];
+reg [1:0]            pht_counter   [0:PHT_ENTRIES-1];
+reg [PHT_IDX_W-1:0]  global_history;
 reg [31:0]           ras_stack     [0:RAS_ENTRIES-1];
 reg [RAS_IDX_W:0]    ras_sp;
 
-wire [BTB_IDX_W-1:0]   bpu_lookup_idx = fs_pc[BTB_IDX_W+1:2];
-wire [BTB_TAG_W-1:0]   bpu_lookup_tag = fs_pc[31:BTB_IDX_W+2];
-wire [BHT_IDX_W-1:0]   bpu_bht_idx    = fs_pc[BHT_IDX_W+1:2];
-wire                   bpu_btb_hit    = btb_valid[bpu_lookup_idx]
-                                      && (btb_tag[bpu_lookup_idx] == bpu_lookup_tag);
-wire                   bpu_bht_taken  = bht_counter[bpu_bht_idx][1];
 wire                   ras_has_entry  = (ras_sp != {RAS_IDX_W+1{1'b0}});
 wire [RAS_IDX_W-1:0]   ras_top_idx    = ras_sp[RAS_IDX_W-1:0] - {{RAS_IDX_W-1{1'b0}}, 1'b1};
-wire [31:0]            ras_top        = ras_has_entry ? ras_stack[ras_top_idx] : btb_target[bpu_lookup_idx];
-wire                   bpu_pred_taken = bpu_btb_hit
-                                      && (!btb_is_cond[bpu_lookup_idx] || bpu_bht_taken);
-wire [31:0]            bpu_pred_target = (btb_is_return[bpu_lookup_idx] && ras_has_entry)
-                                       ? ras_top
-                                       : btb_target[bpu_lookup_idx];
+
+wire [BTB_IDX_W-1:0]   bpu_fetch_idx = nextpc[BTB_IDX_W+1:2];
+wire [BTB_TAG_W-1:0]   bpu_fetch_tag = nextpc[31:BTB_IDX_W+2];
+wire [PHT_IDX_W-1:0]   bpu_fetch_pht_idx = nextpc[PHT_IDX_W+1:2] ^ global_history;
+wire                   bpu_fetch_btb_hit = btb_valid[bpu_fetch_idx]
+                                         && (btb_tag[bpu_fetch_idx] == bpu_fetch_tag);
+wire                   bpu_fetch_pht_taken = pht_counter[bpu_fetch_pht_idx][1];
+wire [31:0]            bpu_fetch_ras_top = ras_has_entry ? ras_stack[ras_top_idx]
+                                                          : btb_target[bpu_fetch_idx];
+wire                   bpu_fetch_pred_taken = bpu_fetch_btb_hit
+                                            && (!btb_is_cond[bpu_fetch_idx] || bpu_fetch_pht_taken);
+wire [31:0]            bpu_fetch_pred_target = (btb_is_return[bpu_fetch_idx] && ras_has_entry)
+                                             ? bpu_fetch_ras_top
+                                             : btb_target[bpu_fetch_idx];
 
 wire [BTB_IDX_W-1:0] bpu_update_btb_idx = bpu_update.pc[BTB_IDX_W+1:2];
 wire [BTB_TAG_W-1:0] bpu_update_tag     = bpu_update.pc[31:BTB_IDX_W+2];
-wire [BHT_IDX_W-1:0] bpu_update_bht_idx = bpu_update.pc[BHT_IDX_W+1:2];
+wire [PHT_IDX_W-1:0] bpu_update_pht_idx = bpu_update.pc[PHT_IDX_W+1:2]
+                                        ^ bpu_update.history[PHT_IDX_W-1:0];
 integer bpu_i;
 
 // ============================================================================
@@ -108,6 +112,9 @@ reg         fs_vaddr_ex;
 reg  [ 5:0] fs_ecode;
 reg         fs_error_faddr;
 reg  [31:0] fs_badv;
+reg         fs_br_pred_taken;
+reg  [31:0] fs_br_pred_target;
+reg  [PHT_IDX_W-1:0] fs_br_pred_history;
 
 // 上一拍发现取指地址异常时，下一拍用这个PC重新进入IF流水级并携带异常信息。
 // pending已经说明这是状态寄存器；PC值本身保留_r后缀，强调它保存了上一拍的nextpc。
@@ -194,6 +201,7 @@ end
 always @(posedge clk) begin
     if (reset) begin
         ras_sp <= {RAS_IDX_W+1{1'b0}};
+        global_history <= {PHT_IDX_W{1'b0}};
         for (bpu_i = 0; bpu_i < BTB_ENTRIES; bpu_i = bpu_i + 1) begin
             btb_valid[bpu_i]     <= 1'b0;
             btb_tag[bpu_i]       <= {BTB_TAG_W{1'b0}};
@@ -201,8 +209,8 @@ always @(posedge clk) begin
             btb_is_cond[bpu_i]   <= 1'b0;
             btb_is_return[bpu_i] <= 1'b0;
         end
-        for (bpu_i = 0; bpu_i < BHT_ENTRIES; bpu_i = bpu_i + 1) begin
-            bht_counter[bpu_i] <= 2'b10;
+        for (bpu_i = 0; bpu_i < PHT_ENTRIES; bpu_i = bpu_i + 1) begin
+            pht_counter[bpu_i] <= 2'b10;
         end
         for (bpu_i = 0; bpu_i < RAS_ENTRIES; bpu_i = bpu_i + 1) begin
             ras_stack[bpu_i] <= 32'b0;
@@ -217,12 +225,13 @@ always @(posedge clk) begin
             btb_is_return[bpu_update_btb_idx] <= bpu_update.is_return;
 
             if (bpu_update.is_cond) begin
-                if (bpu_update.taken && (bht_counter[bpu_update_bht_idx] != 2'b11)) begin
-                    bht_counter[bpu_update_bht_idx] <= bht_counter[bpu_update_bht_idx] + 2'b01;
+                if (bpu_update.taken && (pht_counter[bpu_update_pht_idx] != 2'b11)) begin
+                    pht_counter[bpu_update_pht_idx] <= pht_counter[bpu_update_pht_idx] + 2'b01;
                 end
-                else if (!bpu_update.taken && (bht_counter[bpu_update_bht_idx] != 2'b00)) begin
-                    bht_counter[bpu_update_bht_idx] <= bht_counter[bpu_update_bht_idx] - 2'b01;
+                else if (!bpu_update.taken && (pht_counter[bpu_update_pht_idx] != 2'b00)) begin
+                    pht_counter[bpu_update_pht_idx] <= pht_counter[bpu_update_pht_idx] - 2'b01;
                 end
+                global_history <= {global_history[PHT_IDX_W-2:0], bpu_update.taken};
             end
 
             if (bpu_update.taken && bpu_update.is_return && ras_has_entry) begin
@@ -255,8 +264,9 @@ wire fs_to_ds_bus_t fs_to_ds_bus_pack = '{
     error_faddr : fs_error_faddr,
     inst        : fs_inst,
     pc          : fs_pc,
-    br_pred_taken  : bpu_pred_taken,
-    br_pred_target : bpu_pred_taken ? bpu_pred_target : (fs_pc + 32'h4)
+    br_pred_taken  : fs_br_pred_taken,
+    br_pred_target : fs_br_pred_target,
+    br_pred_history: fs_br_pred_history
 };
 fs_to_ds_bus_t fs_to_ds_bus_r;
 reg            fs_to_ds_bus_r_valid;//记录bus里是否有未被取走的数据，应该和bus_r同生共死
@@ -304,11 +314,11 @@ assign pre_ready_go = ~cancel_wait_data && inst_fetch_accept;//
 // nextpc优先级：
 //   1. fetch_redirect_active：异常/ERTN/IDLE/EX分支修正等会取消旧取指的强制重定向。
 //   2. fetch_fault_pending：上一拍算出的取指地址异常，需要重试并把异常信息锁进IF。
-//   3. BPU v1预测taken：BTB/RAS给出目标。
+//   3. BPU v2预测taken：使用当前IF指令已经锁存的预测快照，保证EX校验的预测和实际取路一致。
 //   4. fs_pc + 4：普通顺序取指。
 assign nextpc = fetch_redirect_active ? fetch_redirect_pc
               : fetch_fault_pending ? fetch_fault_pc_r
-              : bpu_pred_taken      ? bpu_pred_target
+              : fs_br_pred_taken    ? fs_br_pred_target
                                      : fs_pc + 32'h4;
 // LA32R r1p04已取消“非PLV0访问高半地址触发地址错误”的指令集限制。
 // 因此ADEF只处理取指PC非4字节对齐；高地址能否访问交给TLB/DMW/直接地址翻译规则决定。
@@ -336,6 +346,9 @@ always @(posedge clk) begin
         fs_ecode        <= 6'b0;
         fs_error_faddr  <= 1'b0;
         fs_badv         <= 32'b0;
+        fs_br_pred_taken  <= 1'b0;
+        fs_br_pred_target <= 32'b0;
+        fs_br_pred_history <= {PHT_IDX_W{1'b0}};
     end
     else if (to_fs_valid & fs_allowin) begin
         fs_vaddr_ex     <= fetch_trans_ex;
@@ -344,6 +357,11 @@ always @(posedge clk) begin
         // BADV只在fs_error_faddr/fs_vaddr_ex置位时才有意义。
         // 这里无条件保存nextpc，可以避免“异常 ? nextpc : 0”的长组合逻辑被映射到该寄存器复位端。
         fs_badv         <= nextpc;
+        fs_br_pred_taken  <= bpu_fetch_pred_taken;
+        fs_br_pred_target <= bpu_fetch_pred_taken
+                           ? bpu_fetch_pred_target
+                           : (nextpc + 32'h4);
+        fs_br_pred_history <= global_history;
     end
 end
 

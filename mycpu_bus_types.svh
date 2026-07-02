@@ -16,6 +16,7 @@ typedef struct packed {
     reg [31:0] pc;           // 指令PC
     reg        br_pred_taken;
     reg [31:0] br_pred_target;
+    reg [ 5:0] br_pred_history;
 } fs_to_ds_bus_t;
 
 typedef struct packed {
@@ -27,6 +28,7 @@ typedef struct packed {
     reg        taken;
     reg [31:0] pc;
     reg [31:0] target;
+    reg [ 5:0] history;
 } bpu_update_t;
 
 // core -> IF前端控制包：core先把异常/ERTN/IDLE/分支等原因仲裁好，IF只看统一动作。
@@ -309,7 +311,8 @@ typedef struct packed {
     reg        br_is_return;
     reg        br_pred_taken;   // 前端BPU给出的预测方向
     reg [31:0] br_pred_target;  // 预测目标；EX用它判断是否需要修正前端
-	} ds_to_es_bus_t;
+    reg [ 5:0] br_pred_history; // 预测时使用的全局历史；EX回传给IF训练gshare PHT
+		} ds_to_es_bus_t;
 
 // EX -> MEM流水线总线。字段顺序保持旧{...}打包顺序。
 typedef struct packed {

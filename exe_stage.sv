@@ -114,6 +114,7 @@ wire        es_br_is_call = ds_to_es_bus_r.br_is_call;
 wire        es_br_is_return = ds_to_es_bus_r.br_is_return;
 wire        es_br_pred_taken = ds_to_es_bus_r.br_pred_taken;
 wire [31:0] es_br_pred_target = ds_to_es_bus_r.br_pred_target;
+wire [ 5:0] es_br_pred_history = ds_to_es_bus_r.br_pred_history;
 wire [31:0] es_result     ;
 
 wire es_result_from_csr = ds_to_es_bus_r.result_from_csr;
@@ -448,9 +449,9 @@ assign es_br_taken_w = es_br_taken_raw && ~es_is_ex;
 assign es_br_mispredict = (es_br_taken_w != es_br_pred_taken)
                         | (es_br_taken_w && es_br_pred_taken
                         && (es_br_actual_target != es_br_pred_target));
-assign es_br_flush  = es_valid && ~es_is_ex && es_br_mispredict;
 assign es_br_target = es_br_taken_w ? es_br_actual_target : (es_pc + 32'h4);
 assign es_bpu_clear_wrong_hit = es_valid && ~es_is_ex && !es_br_is_branch && es_br_pred_taken;
+assign es_br_flush  = es_valid && ~es_is_ex && (es_br_mispredict | es_bpu_clear_wrong_hit);
 assign bpu_update.valid     = es_valid && ~es_is_ex && (es_br_is_branch | es_bpu_clear_wrong_hit);
 assign bpu_update.is_branch = es_br_is_branch;
 assign bpu_update.is_cond   = es_br_is_cond;
@@ -459,6 +460,7 @@ assign bpu_update.is_return = es_br_is_return;
 assign bpu_update.taken     = es_br_taken_w;
 assign bpu_update.pc        = es_pc;
 assign bpu_update.target    = es_br_actual_target;
+assign bpu_update.history   = es_br_pred_history;
 
 // ============================================================================
 // EX级TLB管理字段集中裁剪边界
