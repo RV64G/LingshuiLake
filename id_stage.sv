@@ -96,7 +96,10 @@ module id_stage #
     // 地址翻译状态改变引发的前端refetch，也需要清掉ID级年轻指令
     input  wire         addr_trans_refetch_req    ,
     // EX级最终确认分支跳转时，冲掉ID级按旧PC取到的年轻指令
-    input  wire         es_br_flush
+    input  wire         es_br_flush,
+    // v0静态分支预测：ID解码到直接分支时默认taken，立即重定向前端。
+    output wire         id_bpu_redirect_req,
+    output wire [31:0]  id_bpu_redirect_target
 `ifdef MYCPU_ENABLE_PERF_COUNTER
     ,
     // 性能计数事件：只提供组合脉冲，真正计数器集中在core里。
@@ -109,6 +112,7 @@ module id_stage #
 );
 
 reg         ds_valid   ;
+reg         ds_bpu_redirect_sent;
 wire        ds_ready_go;
 wire        ds_flush_req;       // 更老流水级/前端要求冲刷ID：本拍不能再向EX发出年轻指令
 
@@ -185,6 +189,9 @@ wire [31:0] rkd_value;
 wire [31:0] ds_imm;
 wire [31:0] br_offs;
 wire [31:0] jirl_offs;
+wire        static_direct_branch;
+wire        static_branch_pred_taken;
+wire [31:0] static_branch_pred_target;
 
 wire        cacop_pa;
 
@@ -219,6 +226,9 @@ assign ds_imm = dec_ctrl.src2_is_4 ? 32'h4                              :
 assign br_offs   = dec_ctrl.need_si26 ? {{ 4{dec_fields.i26[25]}}, dec_fields.i26[25:0], 2'b0}
                                       : {{14{dec_fields.i16[15]}}, dec_fields.i16[15:0], 2'b0};
 assign jirl_offs = {{14{dec_fields.i16[15]}}, dec_fields.i16[15:0], 2'b0};
+assign static_direct_branch = inst_dec.b | inst_dec.bl | dec.branch_cmp;
+assign static_branch_pred_taken  = static_direct_branch && ds_no_flush_or_ex;
+assign static_branch_pred_target = ds_pc + br_offs;
 
 // 后续前递、阻塞、访存和写回控制都会用到的基本译码属性。
 assign src_reg_is_rd = dec.rd_source;
@@ -470,6 +480,12 @@ assign ds_to_es_bus.br_op.bltu      = inst_dec.bltu;
 assign ds_to_es_bus.br_op.bgeu      = inst_dec.bgeu;
 assign ds_to_es_bus.br_op.jirl      = inst_dec.jirl;
 assign ds_to_es_bus.br_offs       = inst_dec.jirl ? jirl_offs : br_offs;
+assign ds_to_es_bus.br_pred_taken  = static_branch_pred_taken;
+assign ds_to_es_bus.br_pred_target = static_branch_pred_target;
+
+assign id_bpu_redirect_req    = ds_valid && ds_ready_go && static_branch_pred_taken
+                              && !ds_bpu_redirect_sent;
+assign id_bpu_redirect_target = static_branch_pred_target;
 
 // ============================================================================
 // ID级TLB集中裁剪边界
@@ -675,14 +691,22 @@ always @(posedge clk) begin
 	    if (reset) begin
 	        ds_valid <= 1'b0;
 	        fs_to_ds_bus_r <= '{default: '0};
+	        ds_bpu_redirect_sent <= 1'b0;
 	    end
     else if (ds_flush_req) begin
         ds_valid <= 1'b0;
+        ds_bpu_redirect_sent <= 1'b0;
     end
     else if (ds_allowin) begin
-        ds_valid <= fs_to_ds_valid;
+        // ID本拍预测当前直接分支taken时，同拍IF传来的顺序下一条属于错误路径，
+        // 不能再锁进ID；目标路径会由前端redirect重新取。
+        ds_valid <= id_bpu_redirect_req ? 1'b0 : fs_to_ds_valid;
+        ds_bpu_redirect_sent <= 1'b0;
     end
-    if (fs_to_ds_valid && ds_allowin) begin
+    else if (id_bpu_redirect_req) begin
+        ds_bpu_redirect_sent <= 1'b1;
+    end
+    if (fs_to_ds_valid && ds_allowin && !id_bpu_redirect_req) begin
         fs_to_ds_bus_r <= fs_to_ds_bus;
     end
 end

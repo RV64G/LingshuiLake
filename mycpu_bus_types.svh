@@ -291,6 +291,8 @@ typedef struct packed {
     reg [31:0] pc;
     branch_op_t br_op;   // EX级分支判断使用的分支类型
     reg [31:0] br_offs;  // EX级计算分支目标使用的偏移；jirl为i16左移2，其余分支按自身格式生成
+    reg        br_pred_taken;   // 前端/ID给出的静态预测方向；v0只预测直接分支taken
+    reg [31:0] br_pred_target;  // 预测目标；EX用它判断是否需要修正前端
 	} ds_to_es_bus_t;
 
 // EX -> MEM流水线总线。字段顺序保持旧{...}打包顺序。

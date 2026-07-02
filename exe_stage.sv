@@ -108,6 +108,8 @@ wire [31:0] es_rkd_value = ds_to_es_bus_r.src2_value;
 wire [31:0] es_pc = ds_to_es_bus_r.pc;
 wire branch_op_t es_br_op = ds_to_es_bus_r.br_op;
 wire [31:0] es_br_offs = ds_to_es_bus_r.br_offs;
+wire        es_br_pred_taken = ds_to_es_bus_r.br_pred_taken;
+wire [31:0] es_br_pred_target = ds_to_es_bus_r.br_pred_target;
 wire [31:0] es_result     ;
 
 wire es_result_from_csr = ds_to_es_bus_r.result_from_csr;
@@ -419,6 +421,8 @@ assign es_br_rj_lt_rkd   = ($signed(es_rj_value) < $signed(es_rkd_value));
 assign es_br_rj_lt_rkd_u = (es_rj_value < es_rkd_value);
 wire es_br_taken_w;
 wire es_br_taken_by_cond;
+wire [31:0] es_br_actual_target;
+wire        es_br_mispredict;
 assign es_br_taken_by_cond = es_br_op.uncond_pc
                             | (es_br_op.beq  &&  es_br_rj_eq_rkd )
                             | (es_br_op.bne  && !es_br_rj_eq_rkd )
@@ -428,11 +432,15 @@ assign es_br_taken_by_cond = es_br_op.uncond_pc
                             | (es_br_op.bgeu && !es_br_rj_lt_rkd_u)
                             |  es_br_op.jirl;
 assign es_br_taken_raw = es_valid && es_br_taken_by_cond;
-assign es_br_self_loop = es_br_taken_raw && (es_br_target == es_pc);
+assign es_br_actual_target = es_br_op.jirl ? (es_rj_value + es_br_offs)   // jirl
+                                           : (es_pc       + es_br_offs);  // b/bl/条件分支
+assign es_br_self_loop = es_br_taken_raw && (es_br_actual_target == es_pc);
 assign es_br_taken_w = es_br_taken_raw && ~es_is_ex;
-assign es_br_flush  = es_br_taken_w;
-assign es_br_target = es_br_op.jirl ? (es_rj_value + es_br_offs)   // jirl
-                                    : (es_pc       + es_br_offs);  // b/bl/条件分支
+assign es_br_mispredict = (es_br_taken_w != es_br_pred_taken)
+                        | (es_br_taken_w && es_br_pred_taken
+                        && (es_br_actual_target != es_br_pred_target));
+assign es_br_flush  = es_valid && ~es_is_ex && es_br_mispredict;
+assign es_br_target = es_br_taken_w ? es_br_actual_target : (es_pc + 32'h4);
 
 // ============================================================================
 // EX级TLB管理字段集中裁剪边界
