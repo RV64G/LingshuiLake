@@ -4,7 +4,7 @@
 `include "mycpu_profile.vh"
 `include "mycpu.h"
 
-`define MYCPU_BPU_HISTORY_W 12
+`define MYCPU_BPU_HISTORY_W 16
 
 // IF -> ID流水线总线。
 // packed struct的字段顺序就是打包后的高位到低位顺序，保持和旧手写bus一致：

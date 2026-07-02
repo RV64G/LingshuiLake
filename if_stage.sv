@@ -53,7 +53,7 @@ wire [31:0] fs_inst;
 reg  [31:0] fs_pc;
 
 // ============================================================================
-// 1.1 BPU v4: BTB + mini-TAGE + bimodal/gshare base + RAS
+// 1.1 BPU v5: BTB + multi-table TAGE + small SC + loop predictor + RAS
 // ============================================================================
 localparam BTB_ENTRIES = 64;
 localparam BTB_IDX_W   = 6;
@@ -68,6 +68,11 @@ localparam CHOICE_IDX_W   = 6;
 localparam TAGE_ENTRIES = 32;
 localparam TAGE_IDX_W   = 5;
 localparam TAGE_TAG_W   = 7;
+localparam SC_ENTRIES = 64;
+localparam SC_IDX_W   = 6;
+localparam LOOP_ENTRIES = 16;
+localparam LOOP_IDX_W   = 4;
+localparam LOOP_TAG_W   = 12;
 localparam RAS_ENTRIES = 8;
 localparam RAS_IDX_W   = 3;
 localparam [RAS_IDX_W:0] RAS_DEPTH = RAS_ENTRIES;
@@ -83,15 +88,25 @@ reg [1:0]            choice_counter [0:CHOICE_ENTRIES-1];
 reg                  tage0_valid   [0:TAGE_ENTRIES-1];
 reg                  tage1_valid   [0:TAGE_ENTRIES-1];
 reg                  tage2_valid   [0:TAGE_ENTRIES-1];
+reg                  tage3_valid   [0:TAGE_ENTRIES-1];
 reg [TAGE_TAG_W-1:0] tage0_tag     [0:TAGE_ENTRIES-1];
 reg [TAGE_TAG_W-1:0] tage1_tag     [0:TAGE_ENTRIES-1];
 reg [TAGE_TAG_W-1:0] tage2_tag     [0:TAGE_ENTRIES-1];
+reg [TAGE_TAG_W-1:0] tage3_tag     [0:TAGE_ENTRIES-1];
 reg [1:0]            tage0_ctr     [0:TAGE_ENTRIES-1];
 reg [1:0]            tage1_ctr     [0:TAGE_ENTRIES-1];
 reg [1:0]            tage2_ctr     [0:TAGE_ENTRIES-1];
+reg [1:0]            tage3_ctr     [0:TAGE_ENTRIES-1];
 reg [1:0]            tage0_useful  [0:TAGE_ENTRIES-1];
 reg [1:0]            tage1_useful  [0:TAGE_ENTRIES-1];
 reg [1:0]            tage2_useful  [0:TAGE_ENTRIES-1];
+reg [1:0]            tage3_useful  [0:TAGE_ENTRIES-1];
+reg [1:0]            sc_counter    [0:SC_ENTRIES-1];
+reg                  loop_valid    [0:LOOP_ENTRIES-1];
+reg [LOOP_TAG_W-1:0] loop_tag      [0:LOOP_ENTRIES-1];
+reg [7:0]            loop_iter     [0:LOOP_ENTRIES-1];
+reg [7:0]            loop_curr     [0:LOOP_ENTRIES-1];
+reg [1:0]            loop_conf     [0:LOOP_ENTRIES-1];
 reg [BPU_HISTORY_W-1:0] global_history;
 reg [31:0]           ras_stack     [0:RAS_ENTRIES-1];
 reg [RAS_IDX_W:0]    ras_sp;
@@ -113,6 +128,10 @@ wire [TAGE_IDX_W-1:0]  bpu_fetch_tage2_idx = nextpc[TAGE_IDX_W+1:2]
                                            ^ global_history[TAGE_IDX_W-1:0]
                                            ^ global_history[2*TAGE_IDX_W-1:TAGE_IDX_W]
                                            ^ {3'b0, global_history[BPU_HISTORY_W-1:2*TAGE_IDX_W]};
+wire [TAGE_IDX_W-1:0]  bpu_fetch_tage3_idx = nextpc[TAGE_IDX_W+1:2]
+                                           ^ global_history[TAGE_IDX_W-1:0]
+                                           ^ global_history[2*TAGE_IDX_W-1:TAGE_IDX_W]
+                                           ^ global_history[3*TAGE_IDX_W-1:2*TAGE_IDX_W];
 wire [TAGE_TAG_W-1:0]  bpu_fetch_tage0_tag = nextpc[TAGE_TAG_W+6:7]
                                            ^ {{TAGE_TAG_W-4{1'b0}}, global_history[3:0]};
 wire [TAGE_TAG_W-1:0]  bpu_fetch_tage1_tag = nextpc[TAGE_TAG_W+6:7]
@@ -120,6 +139,16 @@ wire [TAGE_TAG_W-1:0]  bpu_fetch_tage1_tag = nextpc[TAGE_TAG_W+6:7]
 wire [TAGE_TAG_W-1:0]  bpu_fetch_tage2_tag = nextpc[TAGE_TAG_W+6:7]
                                            ^ global_history[TAGE_TAG_W-1:0]
                                            ^ global_history[BPU_HISTORY_W-1:BPU_HISTORY_W-TAGE_TAG_W];
+wire [TAGE_TAG_W-1:0]  bpu_fetch_tage3_tag = nextpc[TAGE_TAG_W+6:7]
+                                           ^ global_history[TAGE_TAG_W-1:0]
+                                           ^ global_history[BPU_HISTORY_W-1:BPU_HISTORY_W-TAGE_TAG_W]
+                                           ^ {global_history[2:0], global_history[6:3]};
+wire [SC_IDX_W-1:0]    bpu_fetch_sc_idx = nextpc[SC_IDX_W+1:2]
+                                           ^ global_history[SC_IDX_W-1:0]
+                                           ^ global_history[2*SC_IDX_W-1:SC_IDX_W]
+                                           ^ {{SC_IDX_W-4{1'b0}}, global_history[BPU_HISTORY_W-1:2*SC_IDX_W]};
+wire [LOOP_IDX_W-1:0]  bpu_fetch_loop_idx = nextpc[LOOP_IDX_W+1:2];
+wire [LOOP_TAG_W-1:0]  bpu_fetch_loop_tag = nextpc[LOOP_TAG_W+5:6];
 wire                   bpu_fetch_btb_hit = btb_valid[bpu_fetch_idx]
                                          && (btb_tag[bpu_fetch_idx] == bpu_fetch_tag);
 wire                   bpu_fetch_bimodal_taken = bimodal_counter[bpu_fetch_bimodal_idx][1];
@@ -133,14 +162,43 @@ wire                   bpu_fetch_tage1_hit = tage1_valid[bpu_fetch_tage1_idx]
                                            && (tage1_tag[bpu_fetch_tage1_idx] == bpu_fetch_tage1_tag);
 wire                   bpu_fetch_tage2_hit = tage2_valid[bpu_fetch_tage2_idx]
                                            && (tage2_tag[bpu_fetch_tage2_idx] == bpu_fetch_tage2_tag);
-wire                   bpu_fetch_tage_taken = bpu_fetch_tage2_hit ? tage2_ctr[bpu_fetch_tage2_idx][1]
+wire                   bpu_fetch_tage3_hit = tage3_valid[bpu_fetch_tage3_idx]
+                                           && (tage3_tag[bpu_fetch_tage3_idx] == bpu_fetch_tage3_tag);
+wire [1:0]             bpu_fetch_tage_ctr = bpu_fetch_tage3_hit ? tage3_ctr[bpu_fetch_tage3_idx]
+                                           : bpu_fetch_tage2_hit ? tage2_ctr[bpu_fetch_tage2_idx]
+                                           : bpu_fetch_tage1_hit ? tage1_ctr[bpu_fetch_tage1_idx]
+                                           : bpu_fetch_tage0_hit ? tage0_ctr[bpu_fetch_tage0_idx]
+                                                                 : (bpu_fetch_cond_taken ? 2'b10 : 2'b01);
+wire                   bpu_fetch_tage_taken = bpu_fetch_tage3_hit ? tage3_ctr[bpu_fetch_tage3_idx][1]
+                                           : bpu_fetch_tage2_hit ? tage2_ctr[bpu_fetch_tage2_idx][1]
                                            : bpu_fetch_tage1_hit ? tage1_ctr[bpu_fetch_tage1_idx][1]
                                            : bpu_fetch_tage0_hit ? tage0_ctr[bpu_fetch_tage0_idx][1]
                                                                  : bpu_fetch_cond_taken;
+wire                   bpu_fetch_tage_weak = (bpu_fetch_tage_ctr == 2'b01)
+                                           || (bpu_fetch_tage_ctr == 2'b10);
+wire                   bpu_fetch_sc_taken = sc_counter[bpu_fetch_sc_idx][1];
+wire                   bpu_fetch_sc_strong = (sc_counter[bpu_fetch_sc_idx] == 2'b00)
+                                           || (sc_counter[bpu_fetch_sc_idx] == 2'b11);
+wire                   bpu_fetch_sc_override = bpu_fetch_sc_strong
+                                            && bpu_fetch_tage_weak
+                                            && (bpu_fetch_sc_taken != bpu_fetch_tage_taken);
+wire                   bpu_fetch_sc_corrected_taken = bpu_fetch_sc_override
+                                                   ? bpu_fetch_sc_taken
+                                                   : bpu_fetch_tage_taken;
+wire                   bpu_fetch_loop_hit = loop_valid[bpu_fetch_loop_idx]
+                                         && (loop_tag[bpu_fetch_loop_idx] == bpu_fetch_loop_tag);
+wire                   bpu_fetch_loop_confident = bpu_fetch_loop_hit
+                                               && loop_conf[bpu_fetch_loop_idx][1]
+                                               && (loop_iter[bpu_fetch_loop_idx] != 8'b0);
+wire                   bpu_fetch_loop_taken = (loop_curr[bpu_fetch_loop_idx] + 8'd1)
+                                           != loop_iter[bpu_fetch_loop_idx];
+wire                   bpu_fetch_final_cond_taken = bpu_fetch_loop_confident
+                                                 ? bpu_fetch_loop_taken
+                                                 : bpu_fetch_sc_corrected_taken;
 wire [31:0]            bpu_fetch_ras_top = ras_has_entry ? ras_stack[ras_top_idx]
                                                           : btb_target[bpu_fetch_idx];
 wire                   bpu_fetch_pred_taken = bpu_fetch_btb_hit
-                                            && (!btb_is_cond[bpu_fetch_idx] || bpu_fetch_tage_taken);
+                                            && (!btb_is_cond[bpu_fetch_idx] || bpu_fetch_final_cond_taken);
 wire [31:0]            bpu_fetch_pred_target = (btb_is_return[bpu_fetch_idx] && ras_has_entry)
                                              ? bpu_fetch_ras_top
                                              : btb_target[bpu_fetch_idx];
@@ -160,6 +218,10 @@ wire [TAGE_IDX_W-1:0] bpu_update_tage2_idx = bpu_update.pc[TAGE_IDX_W+1:2]
                                            ^ bpu_update.history[TAGE_IDX_W-1:0]
                                            ^ bpu_update.history[2*TAGE_IDX_W-1:TAGE_IDX_W]
                                            ^ {3'b0, bpu_update.history[BPU_HISTORY_W-1:2*TAGE_IDX_W]};
+wire [TAGE_IDX_W-1:0] bpu_update_tage3_idx = bpu_update.pc[TAGE_IDX_W+1:2]
+                                           ^ bpu_update.history[TAGE_IDX_W-1:0]
+                                           ^ bpu_update.history[2*TAGE_IDX_W-1:TAGE_IDX_W]
+                                           ^ bpu_update.history[3*TAGE_IDX_W-1:2*TAGE_IDX_W];
 wire [TAGE_TAG_W-1:0] bpu_update_tage0_tag = bpu_update.pc[TAGE_TAG_W+6:7]
                                            ^ {{TAGE_TAG_W-4{1'b0}}, bpu_update.history[3:0]};
 wire [TAGE_TAG_W-1:0] bpu_update_tage1_tag = bpu_update.pc[TAGE_TAG_W+6:7]
@@ -167,6 +229,16 @@ wire [TAGE_TAG_W-1:0] bpu_update_tage1_tag = bpu_update.pc[TAGE_TAG_W+6:7]
 wire [TAGE_TAG_W-1:0] bpu_update_tage2_tag = bpu_update.pc[TAGE_TAG_W+6:7]
                                            ^ bpu_update.history[TAGE_TAG_W-1:0]
                                            ^ bpu_update.history[BPU_HISTORY_W-1:BPU_HISTORY_W-TAGE_TAG_W];
+wire [TAGE_TAG_W-1:0] bpu_update_tage3_tag = bpu_update.pc[TAGE_TAG_W+6:7]
+                                           ^ bpu_update.history[TAGE_TAG_W-1:0]
+                                           ^ bpu_update.history[BPU_HISTORY_W-1:BPU_HISTORY_W-TAGE_TAG_W]
+                                           ^ {bpu_update.history[2:0], bpu_update.history[6:3]};
+wire [SC_IDX_W-1:0] bpu_update_sc_idx = bpu_update.pc[SC_IDX_W+1:2]
+                                      ^ bpu_update.history[SC_IDX_W-1:0]
+                                      ^ bpu_update.history[2*SC_IDX_W-1:SC_IDX_W]
+                                      ^ {{SC_IDX_W-4{1'b0}}, bpu_update.history[BPU_HISTORY_W-1:2*SC_IDX_W]};
+wire [LOOP_IDX_W-1:0] bpu_update_loop_idx = bpu_update.pc[LOOP_IDX_W+1:2];
+wire [LOOP_TAG_W-1:0] bpu_update_loop_tag = bpu_update.pc[LOOP_TAG_W+5:6];
 wire bpu_update_bimodal_pred = bimodal_counter[bpu_update_bimodal_idx][1];
 wire bpu_update_gshare_pred  = pht_counter[bpu_update_pht_idx][1];
 wire bpu_update_base_pred = choice_counter[bpu_update_choice_idx][1]
@@ -178,19 +250,31 @@ wire bpu_update_tage1_hit = tage1_valid[bpu_update_tage1_idx]
                           && (tage1_tag[bpu_update_tage1_idx] == bpu_update_tage1_tag);
 wire bpu_update_tage2_hit = tage2_valid[bpu_update_tage2_idx]
                           && (tage2_tag[bpu_update_tage2_idx] == bpu_update_tage2_tag);
+wire bpu_update_tage3_hit = tage3_valid[bpu_update_tage3_idx]
+                          && (tage3_tag[bpu_update_tage3_idx] == bpu_update_tage3_tag);
 wire bpu_update_tage0_pred = tage0_ctr[bpu_update_tage0_idx][1];
 wire bpu_update_tage1_pred = tage1_ctr[bpu_update_tage1_idx][1];
 wire bpu_update_tage2_pred = tage2_ctr[bpu_update_tage2_idx][1];
-wire bpu_update_tage_pred = bpu_update_tage2_hit ? bpu_update_tage2_pred
+wire bpu_update_tage3_pred = tage3_ctr[bpu_update_tage3_idx][1];
+wire bpu_update_tage_pred = bpu_update_tage3_hit ? bpu_update_tage3_pred
+                          : bpu_update_tage2_hit ? bpu_update_tage2_pred
                           : bpu_update_tage1_hit ? bpu_update_tage1_pred
                           : bpu_update_tage0_hit ? bpu_update_tage0_pred
                                                  : bpu_update_base_pred;
-wire bpu_update_tage_alt_pred = bpu_update_tage2_hit ? (bpu_update_tage1_hit ? bpu_update_tage1_pred
+wire bpu_update_tage_alt_pred = bpu_update_tage3_hit ? (bpu_update_tage2_hit ? bpu_update_tage2_pred
+                                                      : bpu_update_tage1_hit ? bpu_update_tage1_pred
+                                                      : bpu_update_tage0_hit ? bpu_update_tage0_pred
+                                                                             : bpu_update_base_pred)
+                              : bpu_update_tage2_hit ? (bpu_update_tage1_hit ? bpu_update_tage1_pred
                                                       : bpu_update_tage0_hit ? bpu_update_tage0_pred
                                                                              : bpu_update_base_pred)
                               : bpu_update_tage1_hit ? (bpu_update_tage0_hit ? bpu_update_tage0_pred
                                                                              : bpu_update_base_pred)
                                                      : bpu_update_base_pred;
+wire bpu_update_loop_hit = loop_valid[bpu_update_loop_idx]
+                        && (loop_tag[bpu_update_loop_idx] == bpu_update_loop_tag);
+wire bpu_update_backward_cond = bpu_update.is_cond
+                             && (bpu_update.target[31:2] < bpu_update.pc[31:2]);
 integer bpu_i;
 
 // ============================================================================
@@ -318,15 +402,29 @@ always @(posedge clk) begin
             tage0_valid[bpu_i]  <= 1'b0;
             tage1_valid[bpu_i]  <= 1'b0;
             tage2_valid[bpu_i]  <= 1'b0;
+            tage3_valid[bpu_i]  <= 1'b0;
             tage0_tag[bpu_i]    <= {TAGE_TAG_W{1'b0}};
             tage1_tag[bpu_i]    <= {TAGE_TAG_W{1'b0}};
             tage2_tag[bpu_i]    <= {TAGE_TAG_W{1'b0}};
+            tage3_tag[bpu_i]    <= {TAGE_TAG_W{1'b0}};
             tage0_ctr[bpu_i]    <= 2'b10;
             tage1_ctr[bpu_i]    <= 2'b10;
             tage2_ctr[bpu_i]    <= 2'b10;
+            tage3_ctr[bpu_i]    <= 2'b10;
             tage0_useful[bpu_i] <= 2'b00;
             tage1_useful[bpu_i] <= 2'b00;
             tage2_useful[bpu_i] <= 2'b00;
+            tage3_useful[bpu_i] <= 2'b00;
+        end
+        for (bpu_i = 0; bpu_i < SC_ENTRIES; bpu_i = bpu_i + 1) begin
+            sc_counter[bpu_i] <= 2'b10;
+        end
+        for (bpu_i = 0; bpu_i < LOOP_ENTRIES; bpu_i = bpu_i + 1) begin
+            loop_valid[bpu_i] <= 1'b0;
+            loop_tag[bpu_i]   <= {LOOP_TAG_W{1'b0}};
+            loop_iter[bpu_i]  <= 8'b0;
+            loop_curr[bpu_i]  <= 8'b0;
+            loop_conf[bpu_i]  <= 2'b00;
         end
         for (bpu_i = 0; bpu_i < RAS_ENTRIES; bpu_i = bpu_i + 1) begin
             ras_stack[bpu_i] <= 32'b0;
@@ -366,7 +464,31 @@ always @(posedge clk) begin
                     end
                 end
 
-                if (bpu_update_tage2_hit) begin
+                if (bpu_update.taken && (sc_counter[bpu_update_sc_idx] != 2'b11)) begin
+                    sc_counter[bpu_update_sc_idx] <= sc_counter[bpu_update_sc_idx] + 2'b01;
+                end
+                else if (!bpu_update.taken && (sc_counter[bpu_update_sc_idx] != 2'b00)) begin
+                    sc_counter[bpu_update_sc_idx] <= sc_counter[bpu_update_sc_idx] - 2'b01;
+                end
+
+                if (bpu_update_tage3_hit) begin
+                    if (bpu_update.taken && (tage3_ctr[bpu_update_tage3_idx] != 2'b11)) begin
+                        tage3_ctr[bpu_update_tage3_idx] <= tage3_ctr[bpu_update_tage3_idx] + 2'b01;
+                    end
+                    else if (!bpu_update.taken && (tage3_ctr[bpu_update_tage3_idx] != 2'b00)) begin
+                        tage3_ctr[bpu_update_tage3_idx] <= tage3_ctr[bpu_update_tage3_idx] - 2'b01;
+                    end
+
+                    if (bpu_update_tage_pred != bpu_update_tage_alt_pred) begin
+                        if ((bpu_update_tage_pred == bpu_update.taken) && (tage3_useful[bpu_update_tage3_idx] != 2'b11)) begin
+                            tage3_useful[bpu_update_tage3_idx] <= tage3_useful[bpu_update_tage3_idx] + 2'b01;
+                        end
+                        else if ((bpu_update_tage_alt_pred == bpu_update.taken) && (tage3_useful[bpu_update_tage3_idx] != 2'b00)) begin
+                            tage3_useful[bpu_update_tage3_idx] <= tage3_useful[bpu_update_tage3_idx] - 2'b01;
+                        end
+                    end
+                end
+                else if (bpu_update_tage2_hit) begin
                     if (bpu_update.taken && (tage2_ctr[bpu_update_tage2_idx] != 2'b11)) begin
                         tage2_ctr[bpu_update_tage2_idx] <= tage2_ctr[bpu_update_tage2_idx] + 2'b01;
                     end
@@ -437,10 +559,48 @@ always @(posedge clk) begin
                         tage2_ctr[bpu_update_tage2_idx]    <= bpu_update.taken ? 2'b10 : 2'b01;
                         tage2_useful[bpu_update_tage2_idx] <= 2'b00;
                     end
+                    else if (!bpu_update_tage3_hit || (tage3_useful[bpu_update_tage3_idx] == 2'b00)) begin
+                        tage3_valid[bpu_update_tage3_idx]  <= 1'b1;
+                        tage3_tag[bpu_update_tage3_idx]    <= bpu_update_tage3_tag;
+                        tage3_ctr[bpu_update_tage3_idx]    <= bpu_update.taken ? 2'b10 : 2'b01;
+                        tage3_useful[bpu_update_tage3_idx] <= 2'b00;
+                    end
                     else begin
                         tage0_useful[bpu_update_tage0_idx] <= tage0_useful[bpu_update_tage0_idx] - 2'b01;
                         tage1_useful[bpu_update_tage1_idx] <= tage1_useful[bpu_update_tage1_idx] - 2'b01;
                         tage2_useful[bpu_update_tage2_idx] <= tage2_useful[bpu_update_tage2_idx] - 2'b01;
+                        tage3_useful[bpu_update_tage3_idx] <= tage3_useful[bpu_update_tage3_idx] - 2'b01;
+                    end
+                end
+
+                if (bpu_update_backward_cond) begin
+                    if (bpu_update_loop_hit) begin
+                        if (bpu_update.taken) begin
+                            if (loop_curr[bpu_update_loop_idx] != 8'hff) begin
+                                loop_curr[bpu_update_loop_idx] <= loop_curr[bpu_update_loop_idx] + 8'd1;
+                            end
+                        end
+                        else begin
+                            if (loop_iter[bpu_update_loop_idx] == (loop_curr[bpu_update_loop_idx] + 8'd1)) begin
+                                if (loop_conf[bpu_update_loop_idx] != 2'b11) begin
+                                    loop_conf[bpu_update_loop_idx] <= loop_conf[bpu_update_loop_idx] + 2'b01;
+                                end
+                            end
+                            else begin
+                                loop_iter[bpu_update_loop_idx] <= loop_curr[bpu_update_loop_idx] + 8'd1;
+                                if (loop_conf[bpu_update_loop_idx] != 2'b00) begin
+                                    loop_conf[bpu_update_loop_idx] <= loop_conf[bpu_update_loop_idx] - 2'b01;
+                                end
+                            end
+                            loop_curr[bpu_update_loop_idx] <= 8'b0;
+                        end
+                    end
+                    else begin
+                        loop_valid[bpu_update_loop_idx] <= 1'b1;
+                        loop_tag[bpu_update_loop_idx]   <= bpu_update_loop_tag;
+                        loop_iter[bpu_update_loop_idx]  <= 8'b0;
+                        loop_curr[bpu_update_loop_idx]  <= bpu_update.taken ? 8'd1 : 8'b0;
+                        loop_conf[bpu_update_loop_idx]  <= 2'b00;
                     end
                 end
 
@@ -527,7 +687,7 @@ assign pre_ready_go = ~cancel_wait_data && inst_fetch_accept;//
 // nextpc优先级：
 //   1. fetch_redirect_active：异常/ERTN/IDLE/EX分支修正等会取消旧取指的强制重定向。
 //   2. fetch_fault_pending：上一拍算出的取指地址异常，需要重试并把异常信息锁进IF。
-//   3. BPU v4预测taken：使用当前IF指令已经锁存的预测快照，保证EX校验的预测和实际取路一致。
+//   3. BPU v5预测taken：使用当前IF指令已经锁存的预测快照，保证EX校验的预测和实际取路一致。
 //   4. fs_pc + 4：普通顺序取指。
 assign nextpc = fetch_redirect_active ? fetch_redirect_pc
               : fetch_fault_pending ? fetch_fault_pc_r
