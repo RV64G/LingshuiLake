@@ -1,0 +1,190 @@
+# Fetch Queue / 2-wide Exploration Notes
+
+## Baseline before Fetch Queue
+
+- Branch: `perf/fetchq-after-bpu-v1`
+- Baseline commit: `4d15934` (`bpu v1 btb bht ras`)
+- BPU version: v1, BTB + 2-bit BHT + RAS
+- Scope rule: only commit intentional changes under `IP/myCPU`; existing dirty files `cache.v`, `core_Cache_wrap.v`, `sram_axi_bridge_2x1.v`, and `tlb.v` are treated as external worktree state.
+
+### Functional simulation
+
+Command:
+
+```sh
+./configure.sh --run func/func_lab3,func/func_lab4,func/func_lab6,func/func_lab7,func/func_lab8,func/func_lab9,func/func_lab14,func/func_lab15,func/func_lab19,func/func_advance --disable-simu-trace
+make -B testbench VFLAGS='--top-module simu_top -DDIFFTEST_EN -I/home/raychane/Desktop/chiplab/IP/myCPU/compat_include'
+make soft run TIME_LIMIT=10000000
+```
+
+Result: pass. All selected functional tests reached end PC after a forced Verilator rebuild.
+
+### Performance simulation
+
+Command:
+
+```sh
+./configure.sh --run dhrystone,coremark --disable-simu-trace
+make -B testbench VFLAGS='--top-module simu_top -DDIFFTEST_EN -I/home/raychane/Desktop/chiplab/IP/myCPU/compat_include'
+make soft run TIME_LIMIT=200000000
+```
+
+Results:
+
+| Benchmark | Score | Cycle | Instruction | IPC |
+| --- | ---: | ---: | ---: | ---: |
+| Dhrystone | 45045 | 16037371 | 5362153 | 0.334354 |
+| CoreMark/MHz | 1.692219 | 10246778 | 3499221 | 0.341495 |
+
+### Vivado implementation
+
+Command: full `synth_1` reset and `impl_1 -to_step write_bitstream` in `fpga/nscscc-team/run_vivado`, with incremental mode disabled.
+
+Result: pass. Bitstream generated successfully.
+
+Timing:
+
+- WNS: `0.665 ns`
+- WHS: `0.050 ns`
+
+### Linux boot
+
+Difftest-enabled Linux run:
+
+- Command used `--run linux --output-uart-info` with `-DDIFFTEST_EN`.
+- Linux reached kernel boot logs and Mount-cache initialization.
+- Difftest stopped at `pc=0xa03415d8` with `llbctl` mismatch:
+  - DUT `LLBCTL=0x00000001`, `cpu.ll_bit=1`
+  - NEMU `LLBCTL=0x00000000`, `cpu.ll_bit=0`
+
+Non-Difftest Linux run:
+
+- Command used `--run linux --disable-trace-comp --output-uart-info` without `-DDIFFTEST_EN`.
+- Linux progressed past the Difftest stop point to IPMI driver probing.
+- The 300 second wall-clock timeout stopped the run before userspace; no design error was reported before timeout.
+
+Known baseline issue: Linux Difftest is not a clean acceptance gate on this baseline because of the LLbit/LLBCTL mismatch. For Fetch Queue work, functional and performance Difftest remain required, and Linux boot should be checked without mixing this baseline LLbit issue into frontend queue changes.
+
+## Stage 1: Fetch Queue after BPU v1
+
+- Base commit: `4d15934` (`bpu v1 btb bht ras`)
+- Branch: `perf/fetchq-after-bpu-v1`
+- Implementation scope:
+  - `if_stage.sv`: add a 4-entry Fetch Queue between ICache return and ID input.
+  - `mycpu_bus_types.svh`: add `br_pred_btb_hit` to the IF-to-ID payload.
+  - `mycpu_core_sram.sv`: add Fetch Queue performance counters.
+  - `mycpu_profile.vh`: expand `perf_debug_bus` to 22 32-bit counters.
+- New document: `docs/fetchq_progress.md`
+
+### Design notes
+
+The queue stores one `fs_to_ds_bus_t` per entry and still sends at most one instruction per cycle to ID. ID backpressure pops only when `ds_allowin` is high. New fetch requests are stopped when the queue has no free entry after accounting for a possible pop and an outstanding ICache response.
+
+The queue is cleared on the existing frontend cancel path. Branch mispredict, exception, ERTN, IBAR, and CACOP redirects are already merged into `fetch_ctrl.cancel_req` / redirect control before IF. If a request was already issued before cancel, the old response is marked stale and is dropped instead of being pushed into the queue.
+
+The Fetch Queue entry stores `br_pred_taken`, `br_pred_target`, and `br_pred_btb_hit`. It does not store a BHT index because the current BPU v1 update path re-indexes BTB/BHT from the EX-stage branch PC.
+
+There is no run-time disable parameter in this first implementation. The clear fallback is the baseline commit `4d15934` on this branch before the Fetch Queue commit.
+
+### Added counters
+
+New counters:
+
+- `fetchq_push_count`
+- `fetchq_pop_count`
+- `fetchq_full_cycle`
+- `fetchq_empty_cycle`
+- `fetchq_flush_count`
+- `fetchq_old_resp_drop_count`
+
+Enable `MYCPU_ENABLE_PERF_COUNTER` and read `perf_debug_bus` as 32-bit slices. The lower 16 existing counters keep their old positions; the six Fetch Queue counters are appended above them:
+
+| Bits | Counter |
+| ---: | --- |
+| `[31:0]` | `cycle` |
+| `[63:32]` | `commit` |
+| `[95:64]` | `if_wait_data` |
+| `[127:96]` | `if_backpressure` |
+| `[159:128]` | `id_stall_total` |
+| `[191:160]` | `id_stall_load_use` |
+| `[223:192]` | `id_stall_ex_forward` |
+| `[255:224]` | `id_stall_csr` |
+| `[287:256]` | `id_stall_tlb` |
+| `[319:288]` | `ex_wait_addr_ok` |
+| `[351:320]` | `ex_wait_md` |
+| `[383:352]` | `mem_wait_data_ok` |
+| `[415:384]` | `branch_flush` |
+| `[447:416]` | `wb_redirect` |
+| `[479:448]` | `inst_req_fire` |
+| `[511:480]` | `data_req_fire` |
+| `[543:512]` | `fetchq_push` |
+| `[575:544]` | `fetchq_pop` |
+| `[607:576]` | `fetchq_full_cycle` |
+| `[639:608]` | `fetchq_empty_cycle` |
+| `[671:640]` | `fetchq_flush` |
+| `[703:672]` | `fetchq_old_resp_drop` |
+
+### Functional simulation
+
+Command:
+
+```sh
+./configure.sh --run func/func_lab3,func/func_lab4,func/func_lab6,func/func_lab7,func/func_lab8,func/func_lab9,func/func_lab14,func/func_lab15,func/func_lab19,func/func_advance --disable-simu-trace
+make -B testbench VFLAGS='--top-module simu_top -DDIFFTEST_EN -I/home/raychane/Desktop/chiplab/IP/myCPU/compat_include'
+make soft run TIME_LIMIT=10000000
+```
+
+Result: pass. The selected function tests, including exception/TLB/CACOP-related labs, reached end PC with Difftest enabled.
+
+### Performance simulation
+
+Command:
+
+```sh
+./configure.sh --run dhrystone,coremark --disable-simu-trace
+make -B testbench VFLAGS='--top-module simu_top -DDIFFTEST_EN -I/home/raychane/Desktop/chiplab/IP/myCPU/compat_include'
+make soft run TIME_LIMIT=200000000
+```
+
+Results:
+
+| Benchmark | Version | Score | Cycle | Instruction | IPC | Delta vs v1 |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| Dhrystone | v1 baseline | 45045 | 16037371 | 5362153 | 0.334354 | - |
+| Dhrystone | Fetch Queue | 43725 | 16032557 | 5362002 | 0.334445 | score -2.93%, cycle -0.03%, IPC +0.03% |
+| CoreMark/MHz | v1 baseline | 1.692219 | 10246778 | 3499221 | 0.341495 | - |
+| CoreMark/MHz | Fetch Queue | 1.667450 | 10255762 | 3499530 | 0.341226 | score -1.46%, cycle +0.09%, IPC -0.08% |
+
+The Fetch Queue version passes performance Difftest. It does not show a benchmark-speed improvement over BPU v1. Dhrystone cycle/IPC are almost unchanged while its score drops, so this stage should be treated as frontend decoupling infrastructure rather than a performance win.
+
+### Vivado implementation
+
+Command: reset `synth_1` and `impl_1`, then run `impl_1 -to_step write_bitstream` in `fpga/nscscc-team/run_vivado`.
+
+Result: pass. Bitstream generated at `fpga/nscscc-team/run_vivado/project/loongson.runs/impl_1/soc_top.bit`.
+
+Timing summary:
+
+- WNS: `0.164 ns`
+- TNS: `0.000 ns`
+- WHS: `0.050 ns`
+- THS: `0.000 ns`
+- CPU clock constraint: `60.000 MHz`
+
+### Linux boot
+
+Command:
+
+```sh
+./configure.sh --run linux --disable-simu-trace --disable-trace-comp --output-uart-info
+make -B testbench VFLAGS='--top-module simu_top -I/home/raychane/Desktop/chiplab/IP/myCPU/compat_include'
+timeout 300s make soft run TIME_LIMIT=500000000
+```
+
+Result: the run timed out at 300 seconds, but Linux printed kernel boot logs without a design error before timeout. The log progressed through UART, CPU/cache probing, memory setup, Mount-cache, devtmpfs, NETLINK/PF_ROUTE, PPS, clocksource switch, FS-Cache, PF_INET setup, and TCP/UDP/UNIX protocol initialization.
+
+### Current judgment
+
+Fetch Queue v1 is functionally correct and timing-clean, but it does not improve Dhrystone/CoreMark. The likely reason is that this frontend still has only one outstanding ICache request and ID remains single-issue, so the queue mainly absorbs short ID backpressure instead of increasing steady-state supply.
+
+Next minimal stage should be conservative dual-issue opportunity counters near the Fetch Queue / ID input. Do not implement real dual issue yet. First count adjacent dynamic instruction pairs, classify block reasons, and decide whether dual issue, frontend supply, DCache/memory, or Fmax is the next real bottleneck.

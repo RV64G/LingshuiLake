@@ -15,6 +15,7 @@ typedef struct packed {
     reg [31:0] inst;         // 取回的指令
     reg [31:0] pc;           // 指令PC
     reg        br_pred_taken;
+    reg        br_pred_btb_hit;
     reg [31:0] br_pred_target;
 } fs_to_ds_bus_t;
 

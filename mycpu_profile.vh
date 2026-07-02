@@ -25,7 +25,7 @@
 `endif
 `endif
 
-// perf_debug_bus字段宽度：16个32位计数器。
+// perf_debug_bus字段宽度：22个32位计数器。
 `ifndef MYCPU_PERF_COUNTER_BUS_WD
-`define MYCPU_PERF_COUNTER_BUS_WD 512
+`define MYCPU_PERF_COUNTER_BUS_WD 704
 `endif

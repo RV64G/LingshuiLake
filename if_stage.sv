@@ -29,7 +29,13 @@ module if_stage(
     // 性能计数事件：只提供组合脉冲，真正计数器集中在core里。
     output wire       perf_if_wait_data,
     output wire       perf_if_backpressure,
-    output wire       perf_inst_req_fire
+    output wire       perf_inst_req_fire,
+    output wire       perf_fetchq_push,
+    output wire       perf_fetchq_pop,
+    output wire       perf_fetchq_full_cycle,
+    output wire       perf_fetchq_empty_cycle,
+    output wire       perf_fetchq_flush,
+    output wire       perf_fetchq_old_resp_drop
 `endif
     // 其他冲刷/重定向原因不要直接接进IF；请先在core内合成上面的前端控制信号
 );
@@ -60,6 +66,9 @@ localparam BTB_IDX_W   = 6;
 localparam BTB_TAG_W   = 32 - BTB_IDX_W - 2;
 localparam BHT_ENTRIES = 64;
 localparam BHT_IDX_W   = 6;
+localparam FETCHQ_ENTRIES = 4;
+localparam FETCHQ_IDX_W   = 2;
+localparam [FETCHQ_IDX_W:0] FETCHQ_DEPTH = FETCHQ_ENTRIES;
 localparam RAS_ENTRIES = 8;
 localparam RAS_IDX_W   = 3;
 localparam [RAS_IDX_W:0] RAS_DEPTH = RAS_ENTRIES;
@@ -138,6 +147,7 @@ wire       inst_req_unreturned = inst_req_pending; // 已发出取指请求，�
 wire       cancel_wait_data    = fetch_ctrl.cancel_req && inst_req_unreturned; // 旧请求已发出，接口无cancel，只能等返回后丢
 wire       inst_data_ok_valid  = inst_sram_data_ok && !stale_fetch_pending //数据有效当且仅当数据返回且没有被声明过期（stale）
                                && !cancel_wait_data;//且没有正好在返回的时候被取消（因为此时stale状态还未被更新）
+wire       fetchq_old_resp_drop = inst_sram_data_ok && (stale_fetch_pending || cancel_wait_data);
 wire       fetch_redirect_active = redirect_pending | fetch_ctrl.redirect_req;//有待执行的重定向：本拍新请求，或过去锁存的pending
 wire[31:0] fetch_redirect_pc   = fetch_ctrl.redirect_req ? fetch_ctrl.redirect_target//新重定向请求优先
                                                     : redirect_target_r;
@@ -247,7 +257,8 @@ end
 // ============================================================================
 // 4. IF->ID暂存
 // ============================================================================
-// IF->ID总线暂存：IF取到指令但ID暂时不能接收时使用
+// Fetch Queue entry直接复用IF->ID总线包。BPU v1训练只需要EX回传PC重新索引BTB/BHT，
+// 因此不需要在队列里额外保存BHT index。
 wire fs_to_ds_bus_t fs_to_ds_bus_pack = '{
     vaddr_ex    : fs_vaddr_ex,
     ecode       : fs_ecode,
@@ -256,33 +267,51 @@ wire fs_to_ds_bus_t fs_to_ds_bus_pack = '{
     inst        : fs_inst,
     pc          : fs_pc,
     br_pred_taken  : bpu_pred_taken,
+    br_pred_btb_hit: bpu_btb_hit,
     br_pred_target : bpu_pred_taken ? bpu_pred_target : (fs_pc + 32'h4)
 };
-fs_to_ds_bus_t fs_to_ds_bus_r;
-reg            fs_to_ds_bus_r_valid;//记录bus里是否有未被取走的数据，应该和bus_r同生共死
+fs_to_ds_bus_t fetchq_mem [0:FETCHQ_ENTRIES-1];
+reg [FETCHQ_IDX_W-1:0] fetchq_head;
+reg [FETCHQ_IDX_W-1:0] fetchq_tail;
+reg [FETCHQ_IDX_W:0]   fetchq_count;
 
-	always @(posedge clk) begin
-	    if(reset | fetch_redirect_active | stale_fetch_pending) begin
-	        // SV assignment pattern：对struct每个字段按自身宽度填0，避免再手写总线宽度宏。
-	        fs_to_ds_bus_r <= '{default: '0};
-	        fs_to_ds_bus_r_valid <= 1'b0;
-	    end
-    else if(fs_ready_go && ~ds_allowin) begin//只存有用的数据
-        fs_to_ds_bus_r <= fs_to_ds_bus;
-        fs_to_ds_bus_r_valid <= 1'b1;
+wire                   fetchq_empty = (fetchq_count == {FETCHQ_IDX_W+1{1'b0}});
+wire                   fetchq_full  = (fetchq_count == FETCHQ_DEPTH);
+wire                   fetchq_pop   = ds_allowin && !fetchq_empty && !fetch_ctrl.cancel_req;
+wire                   fetchq_push  = inst_data_ok_valid && !fetch_ctrl.cancel_req;
+wire [FETCHQ_IDX_W:0]  fetchq_count_after_pop = fetchq_count - {{FETCHQ_IDX_W{1'b0}}, fetchq_pop};
+wire [FETCHQ_IDX_W:0]  fetchq_reserved_count = fetchq_count_after_pop
+                                             + {{FETCHQ_IDX_W{1'b0}}, inst_req_pending};
+wire                   fetchq_has_req_slot = (fetchq_reserved_count < FETCHQ_DEPTH);
+
+always @(posedge clk) begin
+    if (reset || fetch_ctrl.cancel_req) begin
+        fetchq_head  <= {FETCHQ_IDX_W{1'b0}};
+        fetchq_tail  <= {FETCHQ_IDX_W{1'b0}};
+        fetchq_count <= {FETCHQ_IDX_W+1{1'b0}};
     end
-    else if(ds_allowin) begin
-        fs_to_ds_bus_r_valid <= 1'b0;
+    else begin
+        if (fetchq_push) begin
+            fetchq_mem[fetchq_tail] <= fs_to_ds_bus_pack;
+            fetchq_tail <= fetchq_tail + {{FETCHQ_IDX_W-1{1'b0}}, 1'b1};
+        end
+
+        if (fetchq_pop) begin
+            fetchq_head <= fetchq_head + {{FETCHQ_IDX_W-1{1'b0}}, 1'b1};
+        end
+
+        case ({fetchq_push, fetchq_pop})
+            2'b10: fetchq_count <= fetchq_count + {{FETCHQ_IDX_W{1'b0}}, 1'b1};
+            2'b01: fetchq_count <= fetchq_count - {{FETCHQ_IDX_W{1'b0}}, 1'b1};
+            default: fetchq_count <= fetchq_count;
+        endcase
     end
 end
 
-assign fs_to_ds_bus = fs_to_ds_bus_r_valid ? fs_to_ds_bus_r
-                                            : fs_to_ds_bus_pack;
-
-// IF流水线握手输出。放在IF->ID暂存之后，因为fs_ready_go依赖fs_to_ds_bus_r_valid。
-assign fs_ready_go    = inst_data_ok_valid | fs_to_ds_bus_r_valid;
-assign fs_allowin     = (!fs_valid || fs_ready_go & ds_allowin) && ~stale_fetch_pending;//等待陈旧指令返回以后丢掉
-assign fs_to_ds_valid =  fs_valid & fs_ready_go;
+assign fs_to_ds_bus   = fetchq_mem[fetchq_head];
+assign fs_ready_go    = inst_data_ok_valid;
+assign fs_allowin     = fetchq_has_req_slot && ~stale_fetch_pending;
+assign fs_to_ds_valid = !fetchq_empty && !fetch_ctrl.cancel_req;
 
 // ============================================================================
 // 5. pre-IF：nextpc选择和取指地址异常预判
@@ -292,7 +321,7 @@ always @(posedge clk) begin
         fetch_fault_pending <=  1'b0;
         fetch_fault_pc_r <= 32'b0;
     end
-    else begin
+    else if (inst_fetch_accept) begin
         fetch_fault_pending <= fetch_addr_adef | fetch_trans_ex;//adef:addr error on fetch
         fetch_fault_pc_r <= nextpc;
     end
@@ -337,7 +366,7 @@ always @(posedge clk) begin
         fs_error_faddr  <= 1'b0;
         fs_badv         <= 32'b0;
     end
-    else if (to_fs_valid & fs_allowin) begin
+    else if (inst_fetch_accept) begin
         fs_vaddr_ex     <= fetch_trans_ex;
         fs_ecode        <= fetch_trans_ecode;
         fs_error_faddr  <= fetch_addr_adef;
@@ -355,14 +384,17 @@ always @(posedge clk) begin
         // 前端路径被redirect/cancel判定作废，IF级已经持有的指令不能再流向ID。
         fs_valid <= 1'b0;
     end
-    else if (fs_allowin) begin
-        fs_valid <= to_fs_valid;
+    else if (inst_sram_data_ok) begin
+        fs_valid <= 1'b0;
+    end
+    else if (inst_fetch_accept) begin
+        fs_valid <= 1'b1;
     end
 
     if (reset) begin
         fs_pc <= 32'h1bfffffc;  // 复位后顺序+4得到启动PC 0x1c000000
     end
-    else if (to_fs_valid & fs_allowin) begin
+    else if (inst_fetch_accept) begin
         fs_pc <= nextpc;
     end
 end
@@ -377,9 +409,15 @@ assign inst_sram_req   = fs_allowin && ~fetch_ctrl.cancel_req && ~fetch_ctrl.hol
 assign inst_sram_addr  = next_paddr;
 
 `ifdef MYCPU_ENABLE_PERF_COUNTER
-assign perf_if_wait_data    = fs_valid && !fs_ready_go && !fetch_ctrl.cancel_req;
-assign perf_if_backpressure = fs_valid && fs_ready_go && !ds_allowin;
-assign perf_inst_req_fire   = inst_fetch_accept;
+assign perf_if_wait_data          = fs_valid && !inst_sram_data_ok && !fetch_ctrl.cancel_req;
+assign perf_if_backpressure       = fetchq_full && !fetchq_pop;
+assign perf_inst_req_fire         = inst_fetch_accept;
+assign perf_fetchq_push           = fetchq_push;
+assign perf_fetchq_pop            = fetchq_pop;
+assign perf_fetchq_full_cycle     = fetchq_full;
+assign perf_fetchq_empty_cycle    = fetchq_empty;
+assign perf_fetchq_flush          = fetch_ctrl.cancel_req;
+assign perf_fetchq_old_resp_drop  = fetchq_old_resp_drop;
 `endif
 
 assign fs_inst         = inst_sram_rdata;

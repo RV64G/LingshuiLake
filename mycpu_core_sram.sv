@@ -66,6 +66,12 @@ reg [31:0] perf_branch_flush_cnt;
 reg [31:0] perf_wb_redirect_cnt;
 reg [31:0] perf_inst_req_fire_cnt;
 reg [31:0] perf_data_req_fire_cnt;
+reg [31:0] perf_fetchq_push_cnt;
+reg [31:0] perf_fetchq_pop_cnt;
+reg [31:0] perf_fetchq_full_cycle_cnt;
+reg [31:0] perf_fetchq_empty_cycle_cnt;
+reg [31:0] perf_fetchq_flush_cnt;
+reg [31:0] perf_fetchq_old_resp_drop_cnt;
 
 wire perf_data_req_fire = data_sram_req && data_sram_addr_ok;
 
@@ -87,6 +93,12 @@ always @(posedge clk) begin
         perf_wb_redirect_cnt         <= 32'b0;
         perf_inst_req_fire_cnt       <= 32'b0;
         perf_data_req_fire_cnt       <= 32'b0;
+        perf_fetchq_push_cnt         <= 32'b0;
+        perf_fetchq_pop_cnt          <= 32'b0;
+        perf_fetchq_full_cycle_cnt   <= 32'b0;
+        perf_fetchq_empty_cycle_cnt  <= 32'b0;
+        perf_fetchq_flush_cnt        <= 32'b0;
+        perf_fetchq_old_resp_drop_cnt <= 32'b0;
     end
     else begin
         perf_cycle_cnt <= perf_cycle_cnt + 32'b1;
@@ -106,12 +118,24 @@ always @(posedge clk) begin
         if (wb_redirect_req)               perf_wb_redirect_cnt         <= perf_wb_redirect_cnt + 32'b1;
         if (perf_inst_req_fire)            perf_inst_req_fire_cnt       <= perf_inst_req_fire_cnt + 32'b1;
         if (perf_data_req_fire)            perf_data_req_fire_cnt       <= perf_data_req_fire_cnt + 32'b1;
+        if (perf_fetchq_push)              perf_fetchq_push_cnt         <= perf_fetchq_push_cnt + 32'b1;
+        if (perf_fetchq_pop)               perf_fetchq_pop_cnt          <= perf_fetchq_pop_cnt + 32'b1;
+        if (perf_fetchq_full_cycle)         perf_fetchq_full_cycle_cnt   <= perf_fetchq_full_cycle_cnt + 32'b1;
+        if (perf_fetchq_empty_cycle)        perf_fetchq_empty_cycle_cnt  <= perf_fetchq_empty_cycle_cnt + 32'b1;
+        if (perf_fetchq_flush)              perf_fetchq_flush_cnt        <= perf_fetchq_flush_cnt + 32'b1;
+        if (perf_fetchq_old_resp_drop)      perf_fetchq_old_resp_drop_cnt <= perf_fetchq_old_resp_drop_cnt + 32'b1;
     end
 end
 
 // perf_debug_bus按32位切片从低到高排列：
-// [ 31:  0] cycle，[63:32] commit，后续依次为IF/ID/EX/MEM/flush/请求事件。
+// [ 31:  0] cycle，[63:32] commit，后续依次为IF/ID/EX/MEM/flush/请求/Fetch Queue事件。
 assign perf_debug_bus = {
+    perf_fetchq_old_resp_drop_cnt,
+    perf_fetchq_flush_cnt,
+    perf_fetchq_empty_cycle_cnt,
+    perf_fetchq_full_cycle_cnt,
+    perf_fetchq_pop_cnt,
+    perf_fetchq_push_cnt,
     perf_data_req_fire_cnt,
     perf_inst_req_fire_cnt,
     perf_wb_redirect_cnt,
@@ -143,6 +167,12 @@ wire         es_to_ms_valid;
 wire         perf_if_wait_data;
 wire         perf_if_backpressure;
 wire         perf_inst_req_fire;
+wire         perf_fetchq_push;
+wire         perf_fetchq_pop;
+wire         perf_fetchq_full_cycle;
+wire         perf_fetchq_empty_cycle;
+wire         perf_fetchq_flush;
+wire         perf_fetchq_old_resp_drop;
 wire         perf_id_stall_total;
 wire         perf_id_stall_load_use;
 wire         perf_id_stall_ex_forward;
@@ -471,7 +501,13 @@ if_stage if_stage(
         ,
 	    .perf_if_wait_data   (perf_if_wait_data   ),
 	    .perf_if_backpressure(perf_if_backpressure),
-	    .perf_inst_req_fire  (perf_inst_req_fire  )
+	    .perf_inst_req_fire  (perf_inst_req_fire  ),
+	    .perf_fetchq_push    (perf_fetchq_push    ),
+	    .perf_fetchq_pop     (perf_fetchq_pop     ),
+	    .perf_fetchq_full_cycle(perf_fetchq_full_cycle),
+	    .perf_fetchq_empty_cycle(perf_fetchq_empty_cycle),
+	    .perf_fetchq_flush   (perf_fetchq_flush   ),
+	    .perf_fetchq_old_resp_drop(perf_fetchq_old_resp_drop)
 `endif
 	    // 其他重定向/冲刷原因已经在core内合成为IF front-end control
 	);
