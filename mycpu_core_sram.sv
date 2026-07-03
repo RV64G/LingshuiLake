@@ -19,6 +19,20 @@ module mycpu_core #
     input  wire        perf_icache_miss,
     input  wire        perf_dcache_load_miss,
     input  wire        perf_dcache_store_miss,
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+    input  wire        perf_dcache_load_hit_wait,
+    input  wire        perf_dcache_load_miss_wait,
+    input  wire        perf_dcache_store_hit_wait,
+    input  wire        perf_dcache_store_miss_wait,
+    input  wire        perf_dcache_uncached_load_wait,
+    input  wire        perf_dcache_uncached_store_wait,
+    input  wire        perf_dcache_cacop_wait,
+    input  wire        perf_dcache_refill_wait,
+    input  wire        perf_dcache_writeback_wait,
+    input  wire        perf_dcache_replace_wait,
+    input  wire        perf_store_blocked_by_cache_busy,
+    input  wire        perf_store_blocked_by_writeback,
+`endif
     
     // 数据SRAM/cache接口
     output wire        data_sram_req    ,
@@ -93,6 +107,48 @@ reg [31:0] perf_pair_block_by_muldiv_cnt;
 reg [31:0] perf_pair_block_by_exception_like_cnt;
 reg [31:0] perf_pair_block_by_slot1_type_cnt;
 reg [31:0] perf_pair_block_by_other_cnt;
+reg [31:0] perf_lsu_req_total_cnt;
+reg [31:0] perf_lsu_load_req_cnt;
+reg [31:0] perf_lsu_store_req_cnt;
+reg [31:0] perf_lsu_cached_load_req_cnt;
+reg [31:0] perf_lsu_cached_store_req_cnt;
+reg [31:0] perf_lsu_uncached_load_req_cnt;
+reg [31:0] perf_lsu_uncached_store_req_cnt;
+reg [31:0] perf_lsu_cacop_req_cnt;
+reg [31:0] perf_lsu_ll_req_cnt;
+reg [31:0] perf_lsu_sc_req_cnt;
+reg [31:0] perf_dcache_load_hit_wait_cnt;
+reg [31:0] perf_dcache_load_miss_wait_cnt;
+reg [31:0] perf_dcache_store_hit_wait_cnt;
+reg [31:0] perf_dcache_store_miss_wait_cnt;
+reg [31:0] perf_dcache_uncached_load_wait_cnt;
+reg [31:0] perf_dcache_uncached_store_wait_cnt;
+reg [31:0] perf_dcache_cacop_wait_cnt;
+reg [31:0] perf_dcache_refill_wait_cnt;
+reg [31:0] perf_dcache_writeback_wait_cnt;
+reg [31:0] perf_dcache_replace_wait_cnt;
+reg [31:0] perf_data_req_wait_addr_ok_cnt;
+reg [31:0] perf_data_req_wait_data_ok_cnt;
+reg [31:0] perf_load_wait_addr_ok_cnt;
+reg [31:0] perf_load_wait_data_ok_cnt;
+reg [31:0] perf_store_wait_addr_ok_cnt;
+reg [31:0] perf_store_wait_data_ok_cnt;
+reg [31:0] perf_uncached_wait_addr_ok_cnt;
+reg [31:0] perf_uncached_wait_data_ok_cnt;
+reg [31:0] perf_load_use_total_cnt;
+reg [31:0] perf_load_use_from_ex_cnt;
+reg [31:0] perf_load_use_from_mem_waiting_data_cnt;
+reg [31:0] perf_load_use_from_mem_data_ready_cnt;
+reg [31:0] perf_load_use_from_wb_cnt;
+reg [31:0] perf_load_use_cached_hit_cnt;
+reg [31:0] perf_load_use_cached_miss_cnt;
+reg [31:0] perf_load_use_uncached_cnt;
+reg [31:0] perf_store_wait_total_cnt;
+reg [31:0] perf_store_cached_hit_wait_cnt;
+reg [31:0] perf_store_cached_miss_wait_cnt;
+reg [31:0] perf_store_uncached_wait_cnt;
+reg [31:0] perf_store_blocked_by_cache_busy_cnt;
+reg [31:0] perf_store_blocked_by_writeback_cnt;
 
 wire perf_data_req_fire = data_sram_req && data_sram_addr_ok;
 
@@ -136,6 +192,48 @@ always @(posedge clk) begin
         perf_pair_block_by_exception_like_cnt <= 32'b0;
         perf_pair_block_by_slot1_type_cnt <= 32'b0;
         perf_pair_block_by_other_cnt <= 32'b0;
+        perf_lsu_req_total_cnt       <= 32'b0;
+        perf_lsu_load_req_cnt        <= 32'b0;
+        perf_lsu_store_req_cnt       <= 32'b0;
+        perf_lsu_cached_load_req_cnt <= 32'b0;
+        perf_lsu_cached_store_req_cnt <= 32'b0;
+        perf_lsu_uncached_load_req_cnt <= 32'b0;
+        perf_lsu_uncached_store_req_cnt <= 32'b0;
+        perf_lsu_cacop_req_cnt       <= 32'b0;
+        perf_lsu_ll_req_cnt          <= 32'b0;
+        perf_lsu_sc_req_cnt          <= 32'b0;
+        perf_dcache_load_hit_wait_cnt <= 32'b0;
+        perf_dcache_load_miss_wait_cnt <= 32'b0;
+        perf_dcache_store_hit_wait_cnt <= 32'b0;
+        perf_dcache_store_miss_wait_cnt <= 32'b0;
+        perf_dcache_uncached_load_wait_cnt <= 32'b0;
+        perf_dcache_uncached_store_wait_cnt <= 32'b0;
+        perf_dcache_cacop_wait_cnt   <= 32'b0;
+        perf_dcache_refill_wait_cnt  <= 32'b0;
+        perf_dcache_writeback_wait_cnt <= 32'b0;
+        perf_dcache_replace_wait_cnt <= 32'b0;
+        perf_data_req_wait_addr_ok_cnt <= 32'b0;
+        perf_data_req_wait_data_ok_cnt <= 32'b0;
+        perf_load_wait_addr_ok_cnt   <= 32'b0;
+        perf_load_wait_data_ok_cnt   <= 32'b0;
+        perf_store_wait_addr_ok_cnt  <= 32'b0;
+        perf_store_wait_data_ok_cnt  <= 32'b0;
+        perf_uncached_wait_addr_ok_cnt <= 32'b0;
+        perf_uncached_wait_data_ok_cnt <= 32'b0;
+        perf_load_use_total_cnt      <= 32'b0;
+        perf_load_use_from_ex_cnt    <= 32'b0;
+        perf_load_use_from_mem_waiting_data_cnt <= 32'b0;
+        perf_load_use_from_mem_data_ready_cnt <= 32'b0;
+        perf_load_use_from_wb_cnt    <= 32'b0;
+        perf_load_use_cached_hit_cnt <= 32'b0;
+        perf_load_use_cached_miss_cnt <= 32'b0;
+        perf_load_use_uncached_cnt   <= 32'b0;
+        perf_store_wait_total_cnt    <= 32'b0;
+        perf_store_cached_hit_wait_cnt <= 32'b0;
+        perf_store_cached_miss_wait_cnt <= 32'b0;
+        perf_store_uncached_wait_cnt <= 32'b0;
+        perf_store_blocked_by_cache_busy_cnt <= 32'b0;
+        perf_store_blocked_by_writeback_cnt <= 32'b0;
     end
     else begin
         perf_cycle_cnt <= perf_cycle_cnt + 32'b1;
@@ -177,12 +275,96 @@ always @(posedge clk) begin
         if (perf_pair_block_by_exception_like) perf_pair_block_by_exception_like_cnt <= perf_pair_block_by_exception_like_cnt + 32'b1;
         if (perf_pair_block_by_slot1_type)  perf_pair_block_by_slot1_type_cnt <= perf_pair_block_by_slot1_type_cnt + 32'b1;
         if (perf_pair_block_by_other)       perf_pair_block_by_other_cnt <= perf_pair_block_by_other_cnt + 32'b1;
+        if (perf_lsu_req_total)             perf_lsu_req_total_cnt       <= perf_lsu_req_total_cnt + 32'b1;
+        if (perf_lsu_load_req)              perf_lsu_load_req_cnt        <= perf_lsu_load_req_cnt + 32'b1;
+        if (perf_lsu_store_req)             perf_lsu_store_req_cnt       <= perf_lsu_store_req_cnt + 32'b1;
+        if (perf_lsu_cached_load_req)       perf_lsu_cached_load_req_cnt <= perf_lsu_cached_load_req_cnt + 32'b1;
+        if (perf_lsu_cached_store_req)      perf_lsu_cached_store_req_cnt <= perf_lsu_cached_store_req_cnt + 32'b1;
+        if (perf_lsu_uncached_load_req)     perf_lsu_uncached_load_req_cnt <= perf_lsu_uncached_load_req_cnt + 32'b1;
+        if (perf_lsu_uncached_store_req)    perf_lsu_uncached_store_req_cnt <= perf_lsu_uncached_store_req_cnt + 32'b1;
+        if (perf_lsu_cacop_req)             perf_lsu_cacop_req_cnt       <= perf_lsu_cacop_req_cnt + 32'b1;
+        if (perf_lsu_ll_req)                perf_lsu_ll_req_cnt          <= perf_lsu_ll_req_cnt + 32'b1;
+        if (perf_lsu_sc_req)                perf_lsu_sc_req_cnt          <= perf_lsu_sc_req_cnt + 32'b1;
+        if (perf_dcache_load_hit_wait)      perf_dcache_load_hit_wait_cnt <= perf_dcache_load_hit_wait_cnt + 32'b1;
+        if (perf_dcache_load_miss_wait)     perf_dcache_load_miss_wait_cnt <= perf_dcache_load_miss_wait_cnt + 32'b1;
+        if (perf_dcache_store_hit_wait)     perf_dcache_store_hit_wait_cnt <= perf_dcache_store_hit_wait_cnt + 32'b1;
+        if (perf_dcache_store_miss_wait)    perf_dcache_store_miss_wait_cnt <= perf_dcache_store_miss_wait_cnt + 32'b1;
+        if (perf_dcache_uncached_load_wait) perf_dcache_uncached_load_wait_cnt <= perf_dcache_uncached_load_wait_cnt + 32'b1;
+        if (perf_dcache_uncached_store_wait) perf_dcache_uncached_store_wait_cnt <= perf_dcache_uncached_store_wait_cnt + 32'b1;
+        if (perf_dcache_cacop_wait)         perf_dcache_cacop_wait_cnt   <= perf_dcache_cacop_wait_cnt + 32'b1;
+        if (perf_dcache_refill_wait)        perf_dcache_refill_wait_cnt  <= perf_dcache_refill_wait_cnt + 32'b1;
+        if (perf_dcache_writeback_wait)     perf_dcache_writeback_wait_cnt <= perf_dcache_writeback_wait_cnt + 32'b1;
+        if (perf_dcache_replace_wait)       perf_dcache_replace_wait_cnt <= perf_dcache_replace_wait_cnt + 32'b1;
+        if (perf_data_req_wait_addr_ok)     perf_data_req_wait_addr_ok_cnt <= perf_data_req_wait_addr_ok_cnt + 32'b1;
+        if (perf_data_req_wait_data_ok)     perf_data_req_wait_data_ok_cnt <= perf_data_req_wait_data_ok_cnt + 32'b1;
+        if (perf_load_wait_addr_ok)         perf_load_wait_addr_ok_cnt   <= perf_load_wait_addr_ok_cnt + 32'b1;
+        if (perf_load_wait_data_ok)         perf_load_wait_data_ok_cnt   <= perf_load_wait_data_ok_cnt + 32'b1;
+        if (perf_store_wait_addr_ok)        perf_store_wait_addr_ok_cnt  <= perf_store_wait_addr_ok_cnt + 32'b1;
+        if (perf_store_wait_data_ok)        perf_store_wait_data_ok_cnt  <= perf_store_wait_data_ok_cnt + 32'b1;
+        if (perf_uncached_wait_addr_ok)     perf_uncached_wait_addr_ok_cnt <= perf_uncached_wait_addr_ok_cnt + 32'b1;
+        if (perf_uncached_wait_data_ok)     perf_uncached_wait_data_ok_cnt <= perf_uncached_wait_data_ok_cnt + 32'b1;
+        if (perf_load_use_total)            perf_load_use_total_cnt      <= perf_load_use_total_cnt + 32'b1;
+        if (perf_load_use_from_ex)          perf_load_use_from_ex_cnt    <= perf_load_use_from_ex_cnt + 32'b1;
+        if (perf_load_use_from_mem_waiting_data) perf_load_use_from_mem_waiting_data_cnt <= perf_load_use_from_mem_waiting_data_cnt + 32'b1;
+        if (perf_load_use_from_mem_data_ready) perf_load_use_from_mem_data_ready_cnt <= perf_load_use_from_mem_data_ready_cnt + 32'b1;
+        if (perf_load_use_from_wb)          perf_load_use_from_wb_cnt    <= perf_load_use_from_wb_cnt + 32'b1;
+        if (perf_load_use_cached_hit)       perf_load_use_cached_hit_cnt <= perf_load_use_cached_hit_cnt + 32'b1;
+        if (perf_load_use_cached_miss)      perf_load_use_cached_miss_cnt <= perf_load_use_cached_miss_cnt + 32'b1;
+        if (perf_load_use_uncached)         perf_load_use_uncached_cnt   <= perf_load_use_uncached_cnt + 32'b1;
+        if (perf_store_wait_total)          perf_store_wait_total_cnt    <= perf_store_wait_total_cnt + 32'b1;
+        if (perf_dcache_store_hit_wait)     perf_store_cached_hit_wait_cnt <= perf_store_cached_hit_wait_cnt + 32'b1;
+        if (perf_dcache_store_miss_wait)    perf_store_cached_miss_wait_cnt <= perf_store_cached_miss_wait_cnt + 32'b1;
+        if (perf_dcache_uncached_store_wait) perf_store_uncached_wait_cnt <= perf_store_uncached_wait_cnt + 32'b1;
+        if (perf_store_blocked_by_cache_busy) perf_store_blocked_by_cache_busy_cnt <= perf_store_blocked_by_cache_busy_cnt + 32'b1;
+        if (perf_store_blocked_by_writeback) perf_store_blocked_by_writeback_cnt <= perf_store_blocked_by_writeback_cnt + 32'b1;
     end
 end
 
 // perf_debug_bus按32位切片从低到高排列：
 // [ 31:  0] cycle，[63:32] commit，后续依次为IF/ID/EX/MEM/branch/cache/flush/请求/Fetch Queue/pair事件。
 assign perf_debug_bus = {
+    perf_store_blocked_by_writeback_cnt,
+    perf_store_blocked_by_cache_busy_cnt,
+    perf_store_uncached_wait_cnt,
+    perf_store_cached_miss_wait_cnt,
+    perf_store_cached_hit_wait_cnt,
+    perf_store_wait_total_cnt,
+    perf_load_use_uncached_cnt,
+    perf_load_use_cached_miss_cnt,
+    perf_load_use_cached_hit_cnt,
+    perf_load_use_from_wb_cnt,
+    perf_load_use_from_mem_data_ready_cnt,
+    perf_load_use_from_mem_waiting_data_cnt,
+    perf_load_use_from_ex_cnt,
+    perf_load_use_total_cnt,
+    perf_uncached_wait_data_ok_cnt,
+    perf_uncached_wait_addr_ok_cnt,
+    perf_store_wait_data_ok_cnt,
+    perf_store_wait_addr_ok_cnt,
+    perf_load_wait_data_ok_cnt,
+    perf_load_wait_addr_ok_cnt,
+    perf_data_req_wait_data_ok_cnt,
+    perf_data_req_wait_addr_ok_cnt,
+    perf_dcache_replace_wait_cnt,
+    perf_dcache_writeback_wait_cnt,
+    perf_dcache_refill_wait_cnt,
+    perf_dcache_cacop_wait_cnt,
+    perf_dcache_uncached_store_wait_cnt,
+    perf_dcache_uncached_load_wait_cnt,
+    perf_dcache_store_miss_wait_cnt,
+    perf_dcache_store_hit_wait_cnt,
+    perf_dcache_load_miss_wait_cnt,
+    perf_dcache_load_hit_wait_cnt,
+    perf_lsu_sc_req_cnt,
+    perf_lsu_ll_req_cnt,
+    perf_lsu_cacop_req_cnt,
+    perf_lsu_uncached_store_req_cnt,
+    perf_lsu_uncached_load_req_cnt,
+    perf_lsu_cached_store_req_cnt,
+    perf_lsu_cached_load_req_cnt,
+    perf_lsu_store_req_cnt,
+    perf_lsu_load_req_cnt,
+    perf_lsu_req_total_cnt,
     perf_pair_block_by_other_cnt,
     perf_pair_block_by_slot1_type_cnt,
     perf_pair_block_by_exception_like_cnt,
@@ -270,6 +452,48 @@ final begin
         $display("MYCPU_PERF pair_block_by_exception_like=%0d", perf_pair_block_by_exception_like_cnt);
         $display("MYCPU_PERF pair_block_by_slot1_type=%0d", perf_pair_block_by_slot1_type_cnt);
         $display("MYCPU_PERF pair_block_by_other=%0d", perf_pair_block_by_other_cnt);
+        $display("MYCPU_PERF lsu_req_total=%0d", perf_lsu_req_total_cnt);
+        $display("MYCPU_PERF lsu_load_req=%0d", perf_lsu_load_req_cnt);
+        $display("MYCPU_PERF lsu_store_req=%0d", perf_lsu_store_req_cnt);
+        $display("MYCPU_PERF lsu_cached_load_req=%0d", perf_lsu_cached_load_req_cnt);
+        $display("MYCPU_PERF lsu_cached_store_req=%0d", perf_lsu_cached_store_req_cnt);
+        $display("MYCPU_PERF lsu_uncached_load_req=%0d", perf_lsu_uncached_load_req_cnt);
+        $display("MYCPU_PERF lsu_uncached_store_req=%0d", perf_lsu_uncached_store_req_cnt);
+        $display("MYCPU_PERF lsu_cacop_req=%0d", perf_lsu_cacop_req_cnt);
+        $display("MYCPU_PERF lsu_ll_req=%0d", perf_lsu_ll_req_cnt);
+        $display("MYCPU_PERF lsu_sc_req=%0d", perf_lsu_sc_req_cnt);
+        $display("MYCPU_PERF dcache_load_hit_wait_cycle=%0d", perf_dcache_load_hit_wait_cnt);
+        $display("MYCPU_PERF dcache_load_miss_wait_cycle=%0d", perf_dcache_load_miss_wait_cnt);
+        $display("MYCPU_PERF dcache_store_hit_wait_cycle=%0d", perf_dcache_store_hit_wait_cnt);
+        $display("MYCPU_PERF dcache_store_miss_wait_cycle=%0d", perf_dcache_store_miss_wait_cnt);
+        $display("MYCPU_PERF dcache_uncached_load_wait_cycle=%0d", perf_dcache_uncached_load_wait_cnt);
+        $display("MYCPU_PERF dcache_uncached_store_wait_cycle=%0d", perf_dcache_uncached_store_wait_cnt);
+        $display("MYCPU_PERF dcache_cacop_wait_cycle=%0d", perf_dcache_cacop_wait_cnt);
+        $display("MYCPU_PERF dcache_refill_wait_cycle=%0d", perf_dcache_refill_wait_cnt);
+        $display("MYCPU_PERF dcache_writeback_wait_cycle=%0d", perf_dcache_writeback_wait_cnt);
+        $display("MYCPU_PERF dcache_replace_wait_cycle=%0d", perf_dcache_replace_wait_cnt);
+        $display("MYCPU_PERF data_req_wait_addr_ok_cycle=%0d", perf_data_req_wait_addr_ok_cnt);
+        $display("MYCPU_PERF data_req_wait_data_ok_cycle=%0d", perf_data_req_wait_data_ok_cnt);
+        $display("MYCPU_PERF load_wait_addr_ok_cycle=%0d", perf_load_wait_addr_ok_cnt);
+        $display("MYCPU_PERF load_wait_data_ok_cycle=%0d", perf_load_wait_data_ok_cnt);
+        $display("MYCPU_PERF store_wait_addr_ok_cycle=%0d", perf_store_wait_addr_ok_cnt);
+        $display("MYCPU_PERF store_wait_data_ok_cycle=%0d", perf_store_wait_data_ok_cnt);
+        $display("MYCPU_PERF uncached_wait_addr_ok_cycle=%0d", perf_uncached_wait_addr_ok_cnt);
+        $display("MYCPU_PERF uncached_wait_data_ok_cycle=%0d", perf_uncached_wait_data_ok_cnt);
+        $display("MYCPU_PERF load_use_total=%0d", perf_load_use_total_cnt);
+        $display("MYCPU_PERF load_use_from_ex=%0d", perf_load_use_from_ex_cnt);
+        $display("MYCPU_PERF load_use_from_mem_waiting_data=%0d", perf_load_use_from_mem_waiting_data_cnt);
+        $display("MYCPU_PERF load_use_from_mem_data_ready=%0d", perf_load_use_from_mem_data_ready_cnt);
+        $display("MYCPU_PERF load_use_from_wb=%0d", perf_load_use_from_wb_cnt);
+        $display("MYCPU_PERF load_use_cached_hit=%0d", perf_load_use_cached_hit_cnt);
+        $display("MYCPU_PERF load_use_cached_miss=%0d", perf_load_use_cached_miss_cnt);
+        $display("MYCPU_PERF load_use_uncached=%0d", perf_load_use_uncached_cnt);
+        $display("MYCPU_PERF store_wait_total=%0d", perf_store_wait_total_cnt);
+        $display("MYCPU_PERF store_cached_hit_wait=%0d", perf_store_cached_hit_wait_cnt);
+        $display("MYCPU_PERF store_cached_miss_wait=%0d", perf_store_cached_miss_wait_cnt);
+        $display("MYCPU_PERF store_uncached_wait=%0d", perf_store_uncached_wait_cnt);
+        $display("MYCPU_PERF store_blocked_by_cache_busy=%0d", perf_store_blocked_by_cache_busy_cnt);
+        $display("MYCPU_PERF store_blocked_by_writeback=%0d", perf_store_blocked_by_writeback_cnt);
         $display("MYCPU_PERF_END");
     end
 end
@@ -314,6 +538,38 @@ wire         perf_ex_wait_addr_ok;
 wire         perf_ex_wait_md;
 wire         perf_mem_wait_data_ok;
 wire         perf_commit_valid;
+wire         perf_lsu_req_total;
+wire         perf_lsu_load_req;
+wire         perf_lsu_store_req;
+wire         perf_lsu_cached_load_req;
+wire         perf_lsu_cached_store_req;
+wire         perf_lsu_uncached_load_req;
+wire         perf_lsu_uncached_store_req;
+wire         perf_lsu_cacop_req;
+wire         perf_lsu_ll_req;
+wire         perf_lsu_sc_req;
+wire         perf_data_req_wait_addr_ok;
+wire         perf_data_req_wait_data_ok;
+wire         perf_load_wait_addr_ok;
+wire         perf_load_wait_data_ok;
+wire         perf_store_wait_addr_ok;
+wire         perf_store_wait_data_ok;
+wire         perf_uncached_wait_addr_ok;
+wire         perf_uncached_wait_data_ok;
+wire         perf_store_wait_total;
+wire         perf_ms_load_cached;
+wire         perf_ms_load_uncached;
+wire         perf_ws_load_valid;
+wire         perf_ws_load_cached;
+wire         perf_ws_load_uncached;
+wire         perf_load_use_total;
+wire         perf_load_use_from_ex;
+wire         perf_load_use_from_mem_waiting_data;
+wire         perf_load_use_from_mem_data_ready;
+wire         perf_load_use_from_wb;
+wire         perf_load_use_cached_hit;
+wire         perf_load_use_cached_miss;
+wire         perf_load_use_uncached;
 `endif
 	wire fs_to_ds_bus_t fs_to_ds_bus;
 wire ds_to_es_bus_t ds_to_es_bus;
@@ -747,7 +1003,22 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
 	    .perf_pair_block_by_muldiv(perf_pair_block_by_muldiv),
 	    .perf_pair_block_by_exception_like(perf_pair_block_by_exception_like),
 	    .perf_pair_block_by_slot1_type(perf_pair_block_by_slot1_type),
-	    .perf_pair_block_by_other(perf_pair_block_by_other)
+	    .perf_pair_block_by_other(perf_pair_block_by_other),
+	    .perf_es_load_cached(mem_data && data_mem_type),
+	    .perf_es_load_uncached(mem_data && !data_mem_type),
+	    .perf_ms_load_cached(perf_ms_load_cached),
+	    .perf_ms_load_uncached(perf_ms_load_uncached),
+	    .perf_ws_load_valid(perf_ws_load_valid),
+	    .perf_ws_load_cached(perf_ws_load_cached),
+	    .perf_ws_load_uncached(perf_ws_load_uncached),
+	    .perf_load_use_total(perf_load_use_total),
+	    .perf_load_use_from_ex(perf_load_use_from_ex),
+	    .perf_load_use_from_mem_waiting_data(perf_load_use_from_mem_waiting_data),
+	    .perf_load_use_from_mem_data_ready(perf_load_use_from_mem_data_ready),
+	    .perf_load_use_from_wb(perf_load_use_from_wb),
+	    .perf_load_use_cached_hit(perf_load_use_cached_hit),
+	    .perf_load_use_cached_miss(perf_load_use_cached_miss),
+	    .perf_load_use_uncached(perf_load_use_uncached)
 `endif
 	);
 // EX级
@@ -831,7 +1102,21 @@ exe_stage #(.TLBNUM(TLBNUM)) exe_stage(
 `ifdef MYCPU_ENABLE_PERF_COUNTER
         ,
 	    .perf_ex_wait_addr_ok(perf_ex_wait_addr_ok),
-	    .perf_ex_wait_md     (perf_ex_wait_md     )
+	    .perf_ex_wait_md     (perf_ex_wait_md     ),
+	    .perf_lsu_req_total(perf_lsu_req_total),
+	    .perf_lsu_load_req(perf_lsu_load_req),
+	    .perf_lsu_store_req(perf_lsu_store_req),
+	    .perf_lsu_cached_load_req(perf_lsu_cached_load_req),
+	    .perf_lsu_cached_store_req(perf_lsu_cached_store_req),
+	    .perf_lsu_uncached_load_req(perf_lsu_uncached_load_req),
+	    .perf_lsu_uncached_store_req(perf_lsu_uncached_store_req),
+	    .perf_lsu_cacop_req(perf_lsu_cacop_req),
+	    .perf_lsu_ll_req(perf_lsu_ll_req),
+	    .perf_lsu_sc_req(perf_lsu_sc_req),
+	    .perf_data_req_wait_addr_ok(perf_data_req_wait_addr_ok),
+	    .perf_load_wait_addr_ok(perf_load_wait_addr_ok),
+	    .perf_store_wait_addr_ok(perf_store_wait_addr_ok),
+	    .perf_uncached_wait_addr_ok(perf_uncached_wait_addr_ok)
 `endif
 	);
 // MEM级
@@ -862,7 +1147,14 @@ mem_stage mem_stage(
 	    .ms_has_tlb_op  (ms_has_tlb_op  )
 `ifdef MYCPU_ENABLE_PERF_COUNTER
         ,
-	    .perf_mem_wait_data_ok(perf_mem_wait_data_ok)
+	    .perf_mem_wait_data_ok(perf_mem_wait_data_ok),
+	    .perf_data_req_wait_data_ok(perf_data_req_wait_data_ok),
+	    .perf_load_wait_data_ok(perf_load_wait_data_ok),
+	    .perf_store_wait_data_ok(perf_store_wait_data_ok),
+	    .perf_uncached_wait_data_ok(perf_uncached_wait_data_ok),
+	    .perf_store_wait_total(perf_store_wait_total),
+	    .perf_ms_load_cached(perf_ms_load_cached),
+	    .perf_ms_load_uncached(perf_ms_load_uncached)
 `endif
 	);
 // WB级
@@ -930,7 +1222,10 @@ wb_stage wb_stage(
 		    .difftest_commit_bus(difftest_commit_bus)
 `ifdef MYCPU_ENABLE_PERF_COUNTER
             ,
-		    .perf_commit_valid(perf_commit_valid)
+		    .perf_commit_valid(perf_commit_valid),
+		    .perf_ws_load_valid(perf_ws_load_valid),
+		    .perf_ws_load_cached(perf_ws_load_cached),
+		    .perf_ws_load_uncached(perf_ws_load_uncached)
 `endif
 		);
 // GPR regfile

@@ -34,7 +34,14 @@ module mem_stage(
 `ifdef MYCPU_ENABLE_PERF_COUNTER
     ,
     // 性能计数事件：只提供组合脉冲，真正计数器集中在core里。
-    output wire                        perf_mem_wait_data_ok
+    output wire                        perf_mem_wait_data_ok,
+    output wire                        perf_data_req_wait_data_ok,
+    output wire                        perf_load_wait_data_ok,
+    output wire                        perf_store_wait_data_ok,
+    output wire                        perf_uncached_wait_data_ok,
+    output wire                        perf_store_wait_total,
+    output wire                        perf_ms_load_cached,
+    output wire                        perf_ms_load_uncached
 `endif
 );
 
@@ -69,6 +76,7 @@ wire        ms_is_csr_rstat = es_to_ms_bus_r.is_csr_rstat;
 
 // MEM级在等待data_ok且WB暂时不接收时，用这个寄存器暂存将要送往WB的总线。
 wire        ms_sram_req = es_to_ms_bus_r.sram_req;
+wire        ms_data_mem_type = es_to_ms_bus_r.data_mem_type;
 ms_to_ws_bus_t ms_to_ws_bus_r;
 ms_to_ws_bus_t ms_to_ws_bus_pack;
 reg[                31:0] ms_to_ds_value_r;
@@ -131,6 +139,7 @@ assign ms_to_ws_bus_pack.st_data       = ms_st_data;
 assign ms_to_ws_bus_pack.inst_st_en    = ms_inst_st_en;
 assign ms_to_ws_bus_pack.st_vaddr      = ms_st_vaddr;
 assign ms_to_ws_bus_pack.data_addr_pa  = ms_data_addr_pa;
+assign ms_to_ws_bus_pack.data_mem_type = ms_data_mem_type;
 assign ms_to_ws_bus_pack.res_from_mem  = ms_res_from_mem;
 assign ms_to_ws_bus_pack.idle          = ms_idle;
 assign ms_to_ws_bus_pack.is_csr_rstat  = ms_is_csr_rstat;
@@ -163,6 +172,16 @@ assign ms_to_ws_valid = ms_valid && ms_ready_go && !ws_idle_op;
 `ifdef MYCPU_ENABLE_PERF_COUNTER
 assign perf_mem_wait_data_ok = ms_valid && (ms_sram_req | cacop_valid)
                              && !data_sram_data_ok && !ms_bus_reg_valid;
+wire perf_mem_data_wait = perf_mem_wait_data_ok;
+wire perf_mem_load_wait = perf_mem_data_wait && ms_sram_req && ms_res_from_mem;
+wire perf_mem_store_wait = perf_mem_data_wait && ms_sram_req && !ms_res_from_mem;
+assign perf_data_req_wait_data_ok = perf_mem_data_wait && ms_sram_req;
+assign perf_load_wait_data_ok     = perf_mem_load_wait;
+assign perf_store_wait_data_ok    = perf_mem_store_wait;
+assign perf_uncached_wait_data_ok = perf_mem_data_wait && ms_sram_req && !ms_data_mem_type;
+assign perf_store_wait_total      = perf_mem_store_wait;
+assign perf_ms_load_cached        = ms_valid && ms_sram_req && ms_res_from_mem && ms_data_mem_type;
+assign perf_ms_load_uncached      = ms_valid && ms_sram_req && ms_res_from_mem && !ms_data_mem_type;
 `endif
 
 always @(posedge clk) begin

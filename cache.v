@@ -75,6 +75,16 @@ module cache #(
     output wire         perf_miss,
     output wire         perf_load_miss,
     output wire         perf_store_miss
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+    ,
+    output wire         perf_cached_load_hit_wait,
+    output wire         perf_cached_load_miss_wait,
+    output wire         perf_cached_store_hit_wait,
+    output wire         perf_cached_store_miss_wait,
+    output wire         perf_refill_wait,
+    output wire         perf_writeback_wait,
+    output wire         perf_replace_wait
+`endif
     );
 wire        reset;
 assign reset = ~resetn;
@@ -776,6 +786,21 @@ assign maint_data_ok = init_maint_data_ok | inv_maint_data_ok | wbwait_maint_dat
 assign perf_miss       = lookup_miss;
 assign perf_load_miss  = lookup_miss & ~rq_op;
 assign perf_store_miss = lookup_miss &  rq_op;
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+assign perf_cached_load_hit_wait  = (main_state == LOOKUP) && lookup_data_ready && cache_hit && ~rq_op
+                                  && !lookup_read_data_ok;
+assign perf_cached_load_miss_wait = ((main_state == MISS) || (main_state == REPLACE) || (main_state == REFILL))
+                                  && !rq_op && !cache_maint_active;
+assign perf_cached_store_hit_wait = (main_state == LOOKUP) && lookup_data_ready && cache_hit && rq_op
+                                  && !store_hit_ready;
+assign perf_cached_store_miss_wait = ((main_state == MISS) || (main_state == REPLACE) || (main_state == REFILL))
+                                   && rq_op && !cache_maint_active;
+assign perf_refill_wait    = (main_state == REFILL) && !cache_maint_active;
+assign perf_writeback_wait = ((main_state == REPLACE) && replace_needs_wr && !wr_rdy)
+                           || ((main_state == INV) && inv_needs_wr && !wr_rdy)
+                           || ((main_state == WBWAIT) && !wr_rdy);
+assign perf_replace_wait   = (main_state == REPLACE) && !cache_maint_active;
+`endif
 
 // Writeback address: {tag, index, 4'b0} of evicted/invalidated way
 wire [31:0] replace_wb_addr = replace_way_r ? way1_line_addr : way0_line_addr;

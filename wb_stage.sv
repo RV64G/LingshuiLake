@@ -76,7 +76,10 @@ module wb_stage(
 `ifdef MYCPU_ENABLE_PERF_COUNTER
         ,
 	    // 性能计数事件：WB级有效表示本拍有一条指令到达精确提交点。
-	    output wire       perf_commit_valid
+	    output wire       perf_commit_valid,
+	    output wire       perf_ws_load_valid,
+	    output wire       perf_ws_load_cached,
+	    output wire       perf_ws_load_uncached
 `endif
 	);
 
@@ -154,6 +157,9 @@ assign ws_ready_go = 1'b1;
 assign ws_allowin  = !ws_valid || ws_ready_go;
 `ifdef MYCPU_ENABLE_PERF_COUNTER
 assign perf_commit_valid = ws_valid;
+assign perf_ws_load_valid = ws_valid && ws_res_from_mem_f;
+assign perf_ws_load_cached = perf_ws_load_valid && ms_to_ws_bus_r.data_mem_type;
+assign perf_ws_load_uncached = perf_ws_load_valid && !ms_to_ws_bus_r.data_mem_type;
 `endif
 always @(posedge clk) begin
     if (reset) begin

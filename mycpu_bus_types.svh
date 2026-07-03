@@ -361,6 +361,7 @@ typedef struct packed {
     reg        cacop_valid;
     reg        vaddr_ex;
     reg        sram_req;
+    reg        data_mem_type; // 1=cached, 0=uncached; valid for normal data-side requests
     reg [31:0] badv;
     reg        error_addr;
     reg [ 8:0] esubcode;  // 异常子编号载荷；只有ex随有效指令提交时才有意义
@@ -390,6 +391,7 @@ typedef struct packed {
     reg [ 7:0] inst_st_en;
     reg [31:0] st_vaddr;
     reg [31:0] data_addr_pa;
+    reg        data_mem_type; // 1=cached, 0=uncached; valid for normal data-side requests
     reg        res_from_mem;
     reg        idle;
 `ifndef MYCPU_DISABLE_TLB_MMU

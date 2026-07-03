@@ -195,6 +195,27 @@ wire         perf_icache_store_miss_unused;
 wire         perf_dcache_miss_unused;
 wire         perf_dcache_load_miss;
 wire         perf_dcache_store_miss;
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+wire         perf_icache_cached_load_hit_wait_unused;
+wire         perf_icache_cached_load_miss_wait_unused;
+wire         perf_icache_cached_store_hit_wait_unused;
+wire         perf_icache_cached_store_miss_wait_unused;
+wire         perf_icache_refill_wait_unused;
+wire         perf_icache_writeback_wait_unused;
+wire         perf_icache_replace_wait_unused;
+wire         perf_dcache_load_hit_wait;
+wire         perf_dcache_load_miss_wait;
+wire         perf_dcache_store_hit_wait;
+wire         perf_dcache_store_miss_wait;
+wire         perf_dcache_refill_wait;
+wire         perf_dcache_writeback_wait;
+wire         perf_dcache_replace_wait;
+wire         perf_uncached_load_wait;
+wire         perf_uncached_store_wait;
+wire         perf_cacop_wait;
+wire         perf_store_blocked_by_cache_busy;
+wire         perf_store_blocked_by_writeback;
+`endif
 
 // uncached/MMIO读返回后，先把目标数据放回MEM级按地址低位期望的字节lane。
 // 最终的符号/零扩展仍在MEM级统一完成。
@@ -357,14 +378,17 @@ assign cpu_data_data_ok = unsupported_cacop_data_ok
 // since EXE stage may advance to the next instruction before data_ok fires.
 reg [1:0] cpu_data_size_r;
 reg [1:0] cpu_data_addr_lo_r;
+reg       cpu_data_wr_r;
 always @(posedge clk) begin
     if (~resetn) begin
         cpu_data_size_r    <= 2'b10;
         cpu_data_addr_lo_r <= 2'b00;
+        cpu_data_wr_r      <= 1'b0;
     end
     else if (cpu_data_req & cpu_data_addr_ok) begin
         cpu_data_size_r    <= cpu_data_size;
         cpu_data_addr_lo_r <= cpu_data_addr[1:0];
+        cpu_data_wr_r      <= cpu_data_wr;
     end
 end
 // Cached data already arrives as the natural 32-bit word containing the target byte
@@ -390,6 +414,20 @@ mycpu_core cpu_core(
     .perf_icache_miss (perf_icache_miss),
     .perf_dcache_load_miss (perf_dcache_load_miss),
     .perf_dcache_store_miss(perf_dcache_store_miss),
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+    .perf_dcache_load_hit_wait(perf_dcache_load_hit_wait),
+    .perf_dcache_load_miss_wait(perf_dcache_load_miss_wait),
+    .perf_dcache_store_hit_wait(perf_dcache_store_hit_wait),
+    .perf_dcache_store_miss_wait(perf_dcache_store_miss_wait),
+    .perf_dcache_uncached_load_wait(perf_uncached_load_wait),
+    .perf_dcache_uncached_store_wait(perf_uncached_store_wait),
+    .perf_dcache_cacop_wait(perf_cacop_wait),
+    .perf_dcache_refill_wait(perf_dcache_refill_wait),
+    .perf_dcache_writeback_wait(perf_dcache_writeback_wait),
+    .perf_dcache_replace_wait(perf_dcache_replace_wait),
+    .perf_store_blocked_by_cache_busy(perf_store_blocked_by_cache_busy),
+    .perf_store_blocked_by_writeback(perf_store_blocked_by_writeback),
+`endif
     
     .data_sram_req    (cpu_data_req    ),
     .data_sram_wr     (cpu_data_wr     ),
@@ -463,6 +501,16 @@ cache #(.IS_ICACHE(1)) icache(
     .perf_miss(perf_icache_miss),
     .perf_load_miss(perf_icache_load_miss_unused),
     .perf_store_miss(perf_icache_store_miss_unused)
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+    ,
+    .perf_cached_load_hit_wait(perf_icache_cached_load_hit_wait_unused),
+    .perf_cached_load_miss_wait(perf_icache_cached_load_miss_wait_unused),
+    .perf_cached_store_hit_wait(perf_icache_cached_store_hit_wait_unused),
+    .perf_cached_store_miss_wait(perf_icache_cached_store_miss_wait_unused),
+    .perf_refill_wait(perf_icache_refill_wait_unused),
+    .perf_writeback_wait(perf_icache_writeback_wait_unused),
+    .perf_replace_wait(perf_icache_replace_wait_unused)
+`endif
 );
 
 cache dcache(
@@ -505,6 +553,25 @@ cache dcache(
     .perf_miss(perf_dcache_miss_unused),
     .perf_load_miss(perf_dcache_load_miss),
     .perf_store_miss(perf_dcache_store_miss)
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+    ,
+    .perf_cached_load_hit_wait(perf_dcache_load_hit_wait),
+    .perf_cached_load_miss_wait(perf_dcache_load_miss_wait),
+    .perf_cached_store_hit_wait(perf_dcache_store_hit_wait),
+    .perf_cached_store_miss_wait(perf_dcache_store_miss_wait),
+    .perf_refill_wait(perf_dcache_refill_wait),
+    .perf_writeback_wait(perf_dcache_writeback_wait),
+    .perf_replace_wait(perf_dcache_replace_wait)
+`endif
 );
+
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+assign perf_uncached_load_wait  = pending_data_uncached && !cpu_data_wr_r && !uncached_cpu_data_ok;
+assign perf_uncached_store_wait = pending_data_uncached &&  cpu_data_wr_r && !uncached_cpu_data_ok;
+assign perf_cacop_wait          = cacop_valid_r && !cpu_data_data_ok;
+assign perf_store_blocked_by_cache_busy = cpu_data_req && cpu_data_wr && fresh_data_cached
+                                        && !cpu_data_addr_ok && data_port_owned_by_dcache;
+assign perf_store_blocked_by_writeback  = perf_store_blocked_by_cache_busy && perf_dcache_writeback_wait;
+`endif
 
 endmodule

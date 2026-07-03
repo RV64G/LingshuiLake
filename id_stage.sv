@@ -115,7 +115,22 @@ module id_stage #
     output wire         perf_pair_block_by_muldiv,
     output wire         perf_pair_block_by_exception_like,
     output wire         perf_pair_block_by_slot1_type,
-    output wire         perf_pair_block_by_other
+    output wire         perf_pair_block_by_other,
+    input  wire         perf_es_load_cached,
+    input  wire         perf_es_load_uncached,
+    input  wire         perf_ms_load_cached,
+    input  wire         perf_ms_load_uncached,
+    input  wire         perf_ws_load_valid,
+    input  wire         perf_ws_load_cached,
+    input  wire         perf_ws_load_uncached,
+    output wire         perf_load_use_total,
+    output wire         perf_load_use_from_ex,
+    output wire         perf_load_use_from_mem_waiting_data,
+    output wire         perf_load_use_from_mem_data_ready,
+    output wire         perf_load_use_from_wb,
+    output wire         perf_load_use_cached_hit,
+    output wire         perf_load_use_cached_miss,
+    output wire         perf_load_use_uncached
 `endif
 );
 
@@ -422,6 +437,22 @@ assign perf_id_stall_tlb        = ds_valid && !ds_flush_req && !load_use_data_wa
                                 && !mem_addr_or_store_data_wait_ex_forward && !csr_stall
                                 && tlb_stall;
 assign perf_id_stall_total      = ds_valid && !ds_ready_go && !ds_flush_req;
+
+wire perf_load_use_base = ds_valid && !ds_flush_req
+                        && ~(wb_redirect_req | addr_trans_refetch_req | ws_idle_op);
+wire perf_load_use_mem_hazard      = perf_load_use_base && id_has_ms_hazard;
+wire perf_load_use_wb_hazard       = perf_load_use_base && perf_ws_load_valid
+                                   && (rj_forward_from_ws | rk_forward_from_ws | rd_forward_from_ws);
+wire perf_load_use_stall_cycle     = perf_load_use_base && load_use_data_wait;
+assign perf_load_use_from_ex       = perf_load_use_stall_cycle && mem_data && id_has_es_hazard;
+assign perf_load_use_from_mem_waiting_data = perf_load_use_stall_cycle && id_has_ms_hazard && !ms_ld_valid;
+assign perf_load_use_from_mem_data_ready   = perf_load_use_mem_hazard && ms_ld_valid;
+assign perf_load_use_from_wb       = perf_load_use_wb_hazard;
+assign perf_load_use_total         = perf_load_use_stall_cycle;
+assign perf_load_use_cached_hit = perf_load_use_from_ex && perf_es_load_cached;
+assign perf_load_use_cached_miss = perf_load_use_from_mem_waiting_data && perf_ms_load_cached;
+assign perf_load_use_uncached = (perf_load_use_from_ex && perf_es_load_uncached)
+                              | (perf_load_use_from_mem_waiting_data && perf_ms_load_uncached);
 
 // Conservative dual-issue opportunity observation at the Fetch Queue -> ID boundary.
 // It only counts adjacent instructions that are accepted by ID after frontend flush gating.

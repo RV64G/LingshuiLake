@@ -86,7 +86,21 @@ module exe_stage #
     ,
     // 性能计数事件：只提供组合脉冲，真正计数器集中在core里。
     output wire         perf_ex_wait_addr_ok,
-    output wire         perf_ex_wait_md
+    output wire         perf_ex_wait_md,
+    output wire         perf_lsu_req_total,
+    output wire         perf_lsu_load_req,
+    output wire         perf_lsu_store_req,
+    output wire         perf_lsu_cached_load_req,
+    output wire         perf_lsu_cached_store_req,
+    output wire         perf_lsu_uncached_load_req,
+    output wire         perf_lsu_uncached_store_req,
+    output wire         perf_lsu_cacop_req,
+    output wire         perf_lsu_ll_req,
+    output wire         perf_lsu_sc_req,
+    output wire         perf_data_req_wait_addr_ok,
+    output wire         perf_load_wait_addr_ok,
+    output wire         perf_store_wait_addr_ok,
+    output wire         perf_uncached_wait_addr_ok
 `endif
 );
 reg         es_valid      ;
@@ -302,6 +316,7 @@ assign es_to_ms_bus.inst_sc_w       = es_inst_sc_w;
 assign es_to_ms_bus.cacop_valid     = cacop_valid;
 assign es_to_ms_bus.vaddr_ex        = es_any_tlb_ex;
 assign es_to_ms_bus.sram_req        = data_sram_req;
+assign es_to_ms_bus.data_mem_type   = data_mem_type;
 assign es_to_ms_bus.badv            = es_badv;
 assign es_to_ms_bus.error_addr      = es_addr_ex;
 assign es_to_ms_bus.esubcode        = es_esubcode;
@@ -331,6 +346,21 @@ assign es_to_ms_valid =  es_valid && es_ready_go;
 `ifdef MYCPU_ENABLE_PERF_COUNTER
 assign perf_ex_wait_addr_ok = es_valid && data_addr_handshake_needed && !data_sram_addr_ok;
 assign perf_ex_wait_md      = es_valid && !data_addr_handshake_needed && !md_result_ready;
+wire perf_lsu_accept = es_to_ms_valid && data_addr_handshake_needed;
+assign perf_lsu_req_total          = perf_lsu_accept;
+assign perf_lsu_load_req           = perf_lsu_accept && data_load_active;
+assign perf_lsu_store_req          = perf_lsu_accept && data_store_active && !cacop_valid;
+assign perf_lsu_cached_load_req    = perf_lsu_accept && data_load_active && data_mem_type;
+assign perf_lsu_cached_store_req   = perf_lsu_accept && data_store_active && data_mem_type && !cacop_valid;
+assign perf_lsu_uncached_load_req  = perf_lsu_accept && data_load_active && !data_mem_type;
+assign perf_lsu_uncached_store_req = perf_lsu_accept && data_store_active && !data_mem_type && !cacop_valid;
+assign perf_lsu_cacop_req          = perf_lsu_accept && cacop_valid;
+assign perf_lsu_ll_req             = perf_lsu_accept && es_inst_ll_w;
+assign perf_lsu_sc_req             = perf_lsu_accept && es_inst_sc_w;
+assign perf_data_req_wait_addr_ok  = perf_ex_wait_addr_ok;
+assign perf_load_wait_addr_ok      = perf_ex_wait_addr_ok && data_load_active;
+assign perf_store_wait_addr_ok     = perf_ex_wait_addr_ok && data_store_active && !cacop_valid_raw;
+assign perf_uncached_wait_addr_ok  = perf_ex_wait_addr_ok && data_access_active && !data_mem_type;
 `endif
 
 always @(posedge clk) begin
