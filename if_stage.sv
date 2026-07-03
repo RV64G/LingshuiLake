@@ -13,6 +13,8 @@ module if_stage(
     output wire       inst_sram_req  ,
     output wire[31:0] inst_sram_addr ,
     input  wire[31:0] inst_sram_rdata,
+    input  wire[31:0] inst_sram_rdata_next,
+    input  wire       inst_sram_rdata_next_valid,
     input  wire       inst_sram_addr_ok,
     input  wire       inst_sram_data_ok,
     // 前端统一控制：异常/ERTN/refetch/IDLE/EX分支等原因已在core内仲裁好，字段含义见mycpu_bus_types.svh
@@ -30,7 +32,7 @@ module if_stage(
     output wire       perf_if_wait_data,
     output wire       perf_if_backpressure,
     output wire       perf_inst_req_fire,
-    output wire       perf_fetchq_push,
+    output wire[ 1:0] perf_fetchq_push,
     output wire       perf_fetchq_pop,
     output wire       perf_fetchq_full_cycle,
     output wire       perf_fetchq_empty_cycle,
@@ -69,6 +71,8 @@ localparam BHT_IDX_W   = 6;
 localparam FETCHQ_ENTRIES = 4;
 localparam FETCHQ_IDX_W   = 2;
 localparam [FETCHQ_IDX_W:0] FETCHQ_DEPTH = FETCHQ_ENTRIES;
+localparam [FETCHQ_IDX_W:0] FETCHQ_TWO_FREE_LIMIT =
+    FETCHQ_DEPTH - {{FETCHQ_IDX_W{1'b0}}, 1'b1} - {{FETCHQ_IDX_W{1'b0}}, 1'b1};
 localparam RAS_ENTRIES = 8;
 localparam RAS_IDX_W   = 3;
 localparam [RAS_IDX_W:0] RAS_DEPTH = RAS_ENTRIES;
@@ -130,6 +134,8 @@ reg  [31:0] fetch_fault_pc_r;
 // inst_req_pending：已经向指令SRAM发出请求，但对应data_ok还没回来。
 reg        redirect_pending;
 reg [31:0] redirect_target_r;
+reg        seq_override_pending;      // 双取已把pc+4入队后，下一次顺序取指强制从pc+8开始
+reg [31:0] seq_override_pc_r;
 reg  inst_req_pending;
 reg  stale_fetch_pending;       // 已取消旧取指，但旧data_ok还没回来；回来后只丢弃不用
 
@@ -259,7 +265,7 @@ end
 // ============================================================================
 // Fetch Queue entry直接复用IF->ID总线包。BPU v1训练只需要EX回传PC重新索引BTB/BHT，
 // 因此不需要在队列里额外保存BHT index。
-wire fs_to_ds_bus_t fs_to_ds_bus_pack = '{
+wire fs_to_ds_bus_t fs_to_ds_bus_slot0 = '{
     vaddr_ex    : fs_vaddr_ex,
     ecode       : fs_ecode,
     badv        : fs_badv,
@@ -270,6 +276,82 @@ wire fs_to_ds_bus_t fs_to_ds_bus_pack = '{
     br_pred_btb_hit: bpu_btb_hit,
     br_pred_target : bpu_pred_taken ? bpu_pred_target : (fs_pc + 32'h4)
 };
+wire fs_to_ds_bus_t fs_to_ds_bus_slot1 = '{
+    vaddr_ex    : 1'b0,
+    ecode       : 6'b0,
+    badv        : 32'b0,
+    error_faddr : 1'b0,
+    inst        : inst_sram_rdata_next,
+    pc          : fs_pc + 32'h4,
+    br_pred_taken  : 1'b0,
+    br_pred_btb_hit: 1'b0,
+    br_pred_target : fs_pc + 32'h8
+};
+decode_fields_t if_slot0_fields_unused;
+decode_inst_t   if_slot0_inst_dec;
+decode_ctrl_t   if_slot0_ctrl_unused;
+decode_info_t   if_slot0_dec;
+decode_fields_t if_slot1_fields_unused;
+decode_inst_t   if_slot1_inst_dec;
+decode_ctrl_t   if_slot1_ctrl_unused;
+decode_info_t   if_slot1_dec;
+
+decode_unit u_fetch_slot0_decode(
+    .inst      (inst_sram_rdata),
+    .fields    (if_slot0_fields_unused),
+    .inst_dec  (if_slot0_inst_dec),
+    .ctrl      (if_slot0_ctrl_unused),
+    .dec       (if_slot0_dec)
+);
+
+decode_unit u_fetch_slot1_decode(
+    .inst      (inst_sram_rdata_next),
+    .fields    (if_slot1_fields_unused),
+    .inst_dec  (if_slot1_inst_dec),
+    .ctrl      (if_slot1_ctrl_unused),
+    .dec       (if_slot1_dec)
+);
+
+wire if_slot0_muldiv = if_slot0_inst_dec.mul_w
+                     | if_slot0_inst_dec.mulh_w
+                     | if_slot0_inst_dec.mulh_wu
+                     | if_slot0_inst_dec.div_w
+                     | if_slot0_inst_dec.div_wu
+                     | if_slot0_inst_dec.mod_w
+                     | if_slot0_inst_dec.mod_wu;
+wire if_slot0_dual_fetch_safe = if_slot0_dec.valid_inst
+                              && if_slot0_dec.alu
+                              && !if_slot0_muldiv
+                              && !if_slot0_dec.branch
+                              && !if_slot0_dec.mem
+                              && !if_slot0_dec.csr
+                              && !if_slot0_dec.counter
+                              && !if_slot0_dec.tlb
+                              && !if_slot0_dec.exception
+                              && !if_slot0_dec.cache
+                              && !if_slot0_dec.barrier
+                              && !if_slot0_dec.misc
+                              && !if_slot0_inst_dec.cpucfg;
+wire if_slot1_muldiv = if_slot1_inst_dec.mul_w
+                     | if_slot1_inst_dec.mulh_w
+                     | if_slot1_inst_dec.mulh_wu
+                     | if_slot1_inst_dec.div_w
+                     | if_slot1_inst_dec.div_wu
+                     | if_slot1_inst_dec.mod_w
+                     | if_slot1_inst_dec.mod_wu;
+wire if_slot1_dual_fetch_safe = if_slot1_dec.valid_inst
+                              && if_slot1_dec.alu
+                              && !if_slot1_muldiv
+                              && !if_slot1_dec.branch
+                              && !if_slot1_dec.mem
+                              && !if_slot1_dec.csr
+                              && !if_slot1_dec.counter
+                              && !if_slot1_dec.tlb
+                              && !if_slot1_dec.exception
+                              && !if_slot1_dec.cache
+                              && !if_slot1_dec.barrier
+                              && !if_slot1_dec.misc
+                              && !if_slot1_inst_dec.cpucfg;
 fs_to_ds_bus_t fetchq_mem [0:FETCHQ_ENTRIES-1];
 reg [FETCHQ_IDX_W-1:0] fetchq_head;
 reg [FETCHQ_IDX_W-1:0] fetchq_tail;
@@ -278,11 +360,24 @@ reg [FETCHQ_IDX_W:0]   fetchq_count;
 wire                   fetchq_empty = (fetchq_count == {FETCHQ_IDX_W+1{1'b0}});
 wire                   fetchq_full  = (fetchq_count == FETCHQ_DEPTH);
 wire                   fetchq_pop   = ds_allowin && !fetchq_empty && !fetch_ctrl.cancel_req;
-wire                   fetchq_push  = inst_data_ok_valid && !fetch_ctrl.cancel_req;
 wire [FETCHQ_IDX_W:0]  fetchq_count_after_pop = fetchq_count - {{FETCHQ_IDX_W{1'b0}}, fetchq_pop};
 wire [FETCHQ_IDX_W:0]  fetchq_reserved_count = fetchq_count_after_pop
                                              + {{FETCHQ_IDX_W{1'b0}}, inst_req_pending};
 wire                   fetchq_has_req_slot = (fetchq_reserved_count < FETCHQ_DEPTH);
+wire                   fetchq_has_two_slots = (fetchq_count_after_pop <= FETCHQ_TWO_FREE_LIMIT);
+wire                   slot0_fetch_ex = fs_vaddr_ex | fs_error_faddr;
+wire                   fetchq_push0 = inst_data_ok_valid && !fetch_ctrl.cancel_req;
+wire                   fetchq_push1 = fetchq_push0
+                                   && inst_sram_rdata_next_valid
+                                   && fetchq_has_two_slots
+                                   && if_slot0_dual_fetch_safe
+                                   && if_slot1_dual_fetch_safe
+                                   && !slot0_fetch_ex
+                                   && !bpu_pred_taken;
+wire [FETCHQ_IDX_W:0]  fetchq_push_count = {{FETCHQ_IDX_W{1'b0}}, fetchq_push0}
+                                         + {{FETCHQ_IDX_W{1'b0}}, fetchq_push1};
+wire [FETCHQ_IDX_W-1:0] fetchq_tail_next = fetchq_tail + fetchq_push_count[FETCHQ_IDX_W-1:0];
+wire [FETCHQ_IDX_W-1:0] fetchq_tail_plus1 = fetchq_tail + {{FETCHQ_IDX_W-1{1'b0}}, 1'b1};
 
 always @(posedge clk) begin
     if (reset || fetch_ctrl.cancel_req) begin
@@ -291,20 +386,21 @@ always @(posedge clk) begin
         fetchq_count <= {FETCHQ_IDX_W+1{1'b0}};
     end
     else begin
-        if (fetchq_push) begin
-            fetchq_mem[fetchq_tail] <= fs_to_ds_bus_pack;
-            fetchq_tail <= fetchq_tail + {{FETCHQ_IDX_W-1{1'b0}}, 1'b1};
+        if (fetchq_push0) begin
+            fetchq_mem[fetchq_tail] <= fs_to_ds_bus_slot0;
+        end
+        if (fetchq_push1) begin
+            fetchq_mem[fetchq_tail_plus1] <= fs_to_ds_bus_slot1;
+        end
+        if (fetchq_push0 || fetchq_push1) begin
+            fetchq_tail <= fetchq_tail_next;
         end
 
         if (fetchq_pop) begin
             fetchq_head <= fetchq_head + {{FETCHQ_IDX_W-1{1'b0}}, 1'b1};
         end
 
-        case ({fetchq_push, fetchq_pop})
-            2'b10: fetchq_count <= fetchq_count + {{FETCHQ_IDX_W{1'b0}}, 1'b1};
-            2'b01: fetchq_count <= fetchq_count - {{FETCHQ_IDX_W{1'b0}}, 1'b1};
-            default: fetchq_count <= fetchq_count;
-        endcase
+        fetchq_count <= fetchq_count_after_pop + fetchq_push_count;
     end
 end
 
@@ -312,6 +408,20 @@ assign fs_to_ds_bus   = fetchq_mem[fetchq_head];
 assign fs_ready_go    = inst_data_ok_valid;
 assign fs_allowin     = fetchq_has_req_slot && ~stale_fetch_pending;
 assign fs_to_ds_valid = !fetchq_empty && !fetch_ctrl.cancel_req;
+
+always @(posedge clk) begin
+    if (reset || fetch_ctrl.cancel_req || fetch_ctrl.redirect_req) begin
+        seq_override_pending <= 1'b0;
+        seq_override_pc_r    <= 32'b0;
+    end
+    else if (fetchq_push1) begin
+        seq_override_pending <= 1'b1;
+        seq_override_pc_r    <= fs_pc + 32'h8;
+    end
+    else if (seq_override_pending && inst_fetch_accept) begin
+        seq_override_pending <= 1'b0;
+    end
+end
 
 // ============================================================================
 // 5. pre-IF：nextpc选择和取指地址异常预判
@@ -337,6 +447,7 @@ assign pre_ready_go = ~cancel_wait_data && inst_fetch_accept;//
 //   4. fs_pc + 4：普通顺序取指。
 assign nextpc = fetch_redirect_active ? fetch_redirect_pc
               : fetch_fault_pending ? fetch_fault_pc_r
+              : seq_override_pending ? seq_override_pc_r
               : bpu_pred_taken      ? bpu_pred_target
                                      : fs_pc + 32'h4;
 // LA32R r1p04已取消“非PLV0访问高半地址触发地址错误”的指令集限制。
@@ -412,7 +523,7 @@ assign inst_sram_addr  = next_paddr;
 assign perf_if_wait_data          = fs_valid && !inst_sram_data_ok && !fetch_ctrl.cancel_req;
 assign perf_if_backpressure       = fetchq_full && !fetchq_pop;
 assign perf_inst_req_fire         = inst_fetch_accept;
-assign perf_fetchq_push           = fetchq_push;
+assign perf_fetchq_push           = fetchq_push_count[1:0];
 assign perf_fetchq_pop            = fetchq_pop;
 assign perf_fetchq_full_cycle     = fetchq_full;
 assign perf_fetchq_empty_cycle    = fetchq_empty;

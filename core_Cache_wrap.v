@@ -124,7 +124,6 @@ always @(posedge clk) begin
     end
 end
 
-wire         data_mem_type;
 wire         data_mem_type_f; // fresh CPU数据请求的缓存属性：1=CC cached，0=SUC uncached
 reg  [ 1:0]  data_mem_type_r; // 已被addr_ok接收、正在等data_ok的请求类型：00空闲，01 cached，10 uncached
 
@@ -144,11 +143,17 @@ always @(posedge clk) begin
         data_mem_type_r <= 2'b00;
     end
 end
-// data_mem_type表示DCache路径当前是否应占用data口：
-// fresh请求是cached，或已有pending cached响应未返回；pending uncached时强制为0。
-wire not_uncached_state = ~data_mem_type_r[1];
-assign data_mem_type = (data_mem_type_f | data_mem_type_r[0]) & not_uncached_state;//那不就是cached或者空转吗
-wire data_mem_type_resp = data_mem_type_r[0];
+// data口没有真正排队，只记录一条已接收但未返回的请求类型。
+// 同类型切换允许“上一条data_ok”和“下一条addr_ok”同拍发生；cached/uncached互相切换时停一拍，
+// 等data_mem_type_r清空后再接收，避免fresh请求被送进错误路径。
+wire pending_data_cached   = data_mem_type_r[0];
+wire pending_data_uncached = data_mem_type_r[1];
+wire fresh_data_cached     = data_mem_type_f;
+wire fresh_data_uncached   = ~data_mem_type_f;
+wire fresh_cached_can_enter   = fresh_data_cached   & ~pending_data_uncached;
+wire fresh_uncached_can_enter = fresh_data_uncached & ~pending_data_cached;
+wire dcache_path_busy      = pending_data_cached | fresh_cached_can_enter;
+wire data_mem_type_resp    = pending_data_cached;
 
 wire         cache_inst_rd_req;
 wire         cache_inst_wr_req;
@@ -173,6 +178,8 @@ wire        cpu_inst_data_ok_c;       // ICache普通取指完成，不含CACOP�
 wire        cpu_inst_maint_data_ok_c; // ICache维护操作完成，只给CACOP响应使用
 wire        cpu_inst_any_data_ok_c;   // 兼容总完成信号，调试/对照用
 wire [31:0] cpu_inst_rdata  ;
+wire [31:0] cpu_inst_rdata_next;
+wire        cpu_inst_rdata_next_valid;
 
 
 //with ICache
@@ -180,6 +187,8 @@ wire [ 7:0]  cache_inst_index ;
 wire [19:0]  cache_inst_tag   ;
 wire [ 3:0]  cache_inst_offset;
 wire [31:0]  cache_inst_rdata ;
+wire [31:0]  cache_inst_rdata_next;
+wire         cache_inst_rdata_next_valid;
 
 // uncached/MMIO读返回后，先把目标数据放回MEM级按地址低位期望的字节lane。
 // 最终的符号/零扩展仍在MEM级统一完成。
@@ -216,6 +225,7 @@ assign cache_inst_index  = icache_cacop ? cpu_data_addr[11: 4] : cpu_inst_addr[1
 assign cache_inst_offset = icache_cacop ? cpu_data_addr[ 3: 0] : cpu_inst_addr[ 3: 0];
 
 assign cpu_inst_rdata = cache_inst_rdata;
+assign cpu_inst_rdata_next = cache_inst_rdata_next;
 
 // 多周期 CACOP 返回阶段使用addr_ok时锁存的请求类型。
 wire icache_cacop_resp = cacop_valid_r & icache_cacop_accepted;
@@ -229,6 +239,7 @@ assign cpu_inst_addr_ok = ~icache_cacop & cpu_inst_addr_ok_c;
 // 已接收的ICache CACOP还在等待维护完成时，普通IF不能收到取指data_ok；
 // CACOP自己的完成走data口的maint_data_ok路径。
 assign cpu_inst_data_ok = ~icache_cacop_resp & cpu_inst_data_ok_c;
+assign cpu_inst_rdata_next_valid = ~icache_cacop_resp & cache_inst_rdata_next_valid;
 
 
 // DCache普通lookup端口：只给DCache阵列使用，和输出到bridge的cache_data_*合并通道区分开。
@@ -236,8 +247,8 @@ wire [ 7:0]  dcache_index ;
 wire [19:0]  dcache_tag   ;
 wire [ 3:0]  dcache_offset;
 wire [31:0]  dcache_rdata ;
-// *_c是DCache实例侧信号：还没经过wrapper对CACOP/uncached路径的最终选择。
-wire        cpu_data_req_c;
+// DCache实例侧信号：还没经过wrapper对CACOP/uncached路径的最终选择。
+wire        cached_cpu_data_req;
 wire        cpu_data_addr_ok_c;
 wire        cpu_data_data_ok_c;       // DCache普通CPU访问完成，不含CACOP维护完成
 wire        cpu_data_maint_data_ok_c; // DCache维护操作完成，只给CACOP响应使用
@@ -253,67 +264,89 @@ wire dcache_cacop_any      = dcache_cacop;
 wire [1:0] dcache_cacop_op = cacop_op;
 // DCache内部发到AXI bridge的请求，包含miss refill读、脏行写回和CACOP写回。
 wire dcache_bus_req    = dcache_bus_rd_req | dcache_bus_wr_req;
-// data_mem_type 带有 bug16 的 stale cached 防护：上一拍 cached 刚完成、这一拍
-// fresh uncached 到来时，DCache 仍先占住 data 口一拍，避免 uncached 被错接进 DCache。
+// data口不是队列，而是在DCache、uncached直通、CACOP之间选择：
+// - 对CPU返回addr_ok/data_ok时，要选DCache还是AXI直通；
+// - 对AXI bridge发请求时，要选DCache refill/writeback还是uncached请求。
+// fresh_*_can_enter已经把“同路径可同拍、换路径停一拍”的规则做成对称判断。
 // CACOP 可能从 uncached 映射地址发出，但 DCache 产生的 dirty writeback
 // 仍必须走 cache_data_* 到 AXI bridge，不能被 CPU 访问属性挡掉。
-wire dcache_owns_data_port = data_mem_type | dcache_cacop_any | dcache_cacop_resp | dcache_bus_req;
+wire data_port_owned_by_dcache = dcache_path_busy | dcache_cacop_any | dcache_cacop_resp | dcache_bus_req;
 // CPU uncached 只有在 DCache/CACOP 不占用 data 口时才能直通 AXI bridge。
-wire cpu_uncached_req    = cpu_data_req & ~dcache_owns_data_port;
-wire cpu_uncached_rd_req = cpu_uncached_req & ~cpu_data_wr;
-wire cpu_uncached_wr_req = cpu_uncached_req &  cpu_data_wr;
-wire [31:0] cache_data_addr = cpu_data_addr;
+wire uncached_path_can_forward = fresh_uncached_can_enter & ~data_port_owned_by_dcache;
+wire uncached_bus_req    = cpu_data_req & uncached_path_can_forward;
+wire uncached_bus_rd_req = uncached_bus_req & ~cpu_data_wr;
+wire uncached_bus_wr_req = uncached_bus_req &  cpu_data_wr;
+wire [ 7:0] uncached_bus_rd_len   = 8'h00;
+wire [31:0] uncached_bus_rd_addr  = cpu_data_addr;        // 使用精确字节地址；ARSIZE按CPU访问宽度生成
+wire [ 2:0] uncached_bus_rd_size  = {1'b0, cpu_data_size}; // lb/lh/lw分别对应1/2/4字节
+wire [ 7:0] uncached_bus_wr_len   = 8'h00;
+wire [31:0] uncached_bus_wr_addr  = cpu_data_addr;
+wire [ 3:0] uncached_bus_wr_wstrb = cpu_data_wstrb;
+wire [127:0] uncached_bus_wr_data = {96'b0, cpu_data_wdata};
+wire [31:0] dcache_lookup_addr = cpu_data_addr;
 
-assign cache_data_tag    = cache_data_addr[31:12];
-assign cache_data_index  = cache_data_addr[11: 4];
-assign cache_data_offset = cache_data_addr[ 3: 0];
+assign dcache_tag    = dcache_lookup_addr[31:12];
+assign dcache_index  = dcache_lookup_addr[11: 4];
+assign dcache_offset = dcache_lookup_addr[ 3: 0];
 
-assign cache_data_req    = dcache_bus_req | cpu_uncached_rd_req | cpu_uncached_wr_req;
-assign cache_data_wr     = dcache_bus_wr_req | cpu_uncached_wr_req;
+// 目前不放开DCache和uncached并发：两类请求在这里合成原来的data侧bridge通道。
+assign cache_data_req    = dcache_bus_req | uncached_bus_req;
+assign cache_data_wr     = dcache_bus_wr_req | uncached_bus_wr_req;
 assign cache_data_rd_len = dcache_bus_rd_req ? 8'h03
-                                             : 8'h00;
-assign cache_data_rd_addr= dcache_bus_rd_req ? cache_data_rd_addr_c
-                                             : cpu_data_addr; // Bug17: 使用精确字节地址；ARSIZE 已按 CPU 访问宽度生成
+                                             : uncached_bus_rd_len;
+assign cache_data_rd_addr= dcache_bus_rd_req ? dcache_bus_rd_addr
+                                             : uncached_bus_rd_addr;
 assign cache_data_rd_size= dcache_bus_rd_req ? 3'b010              // cached burst 每拍 1 word
-                                             : {1'b0, cpu_data_size}; // uncached 使用 CPU 原始访问宽度
+                                             : uncached_bus_rd_size; // uncached使用CPU原始访问宽度
 
 assign cache_data_wr_len   = dcache_bus_wr_req ? 8'h03
-                                               : 8'h00;
-assign cache_data_wr_addr  = dcache_bus_wr_req ? cache_data_wr_addr_c
-                                               : cpu_data_addr;
-assign cache_data_wr_wstrb = dcache_bus_wr_req ? cache_data_wr_wstrb_c
-                                               : cpu_data_wstrb;
-assign cache_data_wr_data  = dcache_bus_wr_req ? cache_data_wr_data_c
-                                               : {96'b0, cpu_data_wdata};
+                                               : uncached_bus_wr_len;
+assign cache_data_wr_addr  = dcache_bus_wr_req ? dcache_bus_wr_addr
+                                               : uncached_bus_wr_addr;
+assign cache_data_wr_wstrb = dcache_bus_wr_req ? dcache_bus_wr_wstrb
+                                               : uncached_bus_wr_wstrb;
+assign cache_data_wr_data  = dcache_bus_wr_req ? dcache_bus_wr_data
+                                               : uncached_bus_wr_data;
 
-// Suppress dcache request during dcache cacop (cache handles it internally)
-// Bug 16 fix: Also require data_mem_type_f=1 (fresh cached type from CPU) to
-// prevent an uncached request from entering DCache when data_mem_type is stale.
-// Race condition: when a cached access completes (data_ok) and an uncached request
-// arrives in the same cycle, stale data_mem_type_r[0]=1 makes data_mem_type=1,
-// wrongly routing the uncached request into DCache.  Next cycle data_mem_type_r
-// flips to 2'b10 -> data_mem_type=0 -> bridge can't see DCache's rd_req -> deadlock.
-assign cpu_data_req_c   = dcache_cacop_any                  ? 1'b0
-                        : (data_mem_type & data_mem_type_f) ? cpu_data_req
-                                                            : 1'b0;
-// Icache cacop: redirect addr_ok from icache (cacop address goes through data port)
-// Bug 9 fix: dcache_cacop must route addr_ok from dcache regardless of data_mem_type,
-// otherwise cacop on uncached addresses (e.g. DMW0 0x80000000) never gets addr_ok.
-// Bug 16 fix: Suppress DCache addr_ok when data_mem_type_f=0 (fresh uncached) but
-// data_mem_type=1 (stale). This prevents the CPU from thinking an uncached request
-// was accepted by DCache. The CPU retries next cycle when data_mem_type is correct.
-assign cpu_data_addr_ok = unsupported_cacop                 ? 1'b1
-                        : (icache_cacop & ~cacop_stall) ? cpu_inst_addr_ok_c
-                        : icache_cacop                   ? 1'b0
-                        : dcache_cacop                   ? cpu_data_addr_ok_c
-                        : (data_mem_type & data_mem_type_f) ? cpu_data_addr_ok_c
-                        : ~data_mem_type                    ? data_sram_addr_ok
-                                                            : 1'b0;
-assign cpu_data_data_ok = unsupported_cacop_r              ? 1'b1
-                        : (icache_cacop_r & ~cacop_stall) ? cpu_inst_data_ok_c
-                        : dcache_cacop_r                   ? cpu_data_data_ok_c
-                        : data_mem_type_resp               ? cpu_data_data_ok_c
-                                                           : data_sram_data_ok;
+// DCache CACOP由cache内部消化，不把CPU数据请求送进普通DCache访问口。
+assign cached_cpu_data_req = dcache_cacop_any       ? 1'b0
+                           : fresh_cached_can_enter ? cpu_data_req
+                                                    : 1'b0;
+
+// data口addr_ok按请求来源仲裁。CACOP优先于普通CPU data访问；ICache CACOP
+// 被stall时保持阻塞，不允许后面的DCache/uncached请求插队。uncached只有在
+// 本拍真的送给bridge时才回addr_ok，避免把其它路径的ready误回给MMIO请求。
+assign cpu_data_addr_ok = unsupported_cacop ? 1'b1
+                        : icache_cacop      ? (~cacop_stall & cpu_inst_addr_ok_c)
+                        : dcache_cacop      ? cpu_data_addr_ok_c
+                        : fresh_cached_can_enter ? cpu_data_addr_ok_c
+                        : uncached_bus_req  ? data_sram_addr_ok
+                                            : 1'b0;
+
+wire select_unsupported_cacop_data = unsupported_cacop_resp;
+wire select_icache_cacop_data      = ~select_unsupported_cacop_data
+                                  && icache_cacop_resp
+                                  && ~cacop_stall;
+wire select_dcache_cacop_data      = ~select_unsupported_cacop_data
+                                  && ~select_icache_cacop_data
+                                  && dcache_cacop_resp;
+wire no_data_cacop_selected        = ~select_unsupported_cacop_data
+                                  && ~select_icache_cacop_data
+                                  && ~select_dcache_cacop_data;
+wire select_cached_cpu_data        = no_data_cacop_selected & data_mem_type_resp;
+wire select_uncached_cpu_data      = no_data_cacop_selected & ~data_mem_type_resp;
+
+wire unsupported_cacop_data_ok = select_unsupported_cacop_data;
+wire icache_cacop_data_ok      = select_icache_cacop_data & cpu_inst_maint_data_ok_c;
+wire dcache_cacop_data_ok      = select_dcache_cacop_data & cpu_data_maint_data_ok_c;
+wire cached_cpu_data_ok        = select_cached_cpu_data   & cpu_data_data_ok_c;
+wire uncached_cpu_data_ok      = select_uncached_cpu_data & data_sram_data_ok;
+
+assign cpu_data_data_ok = unsupported_cacop_data_ok
+                        | icache_cacop_data_ok
+                        | dcache_cacop_data_ok
+                        | cached_cpu_data_ok
+                        | uncached_cpu_data_ok;
 // Latch size and byte address when data request is accepted,
 // since EXE stage may advance to the next instruction before data_ok fires.
 reg [1:0] cpu_data_size_r;
@@ -332,7 +365,7 @@ end
 // lane, and MEM stage performs the final sub-word extraction/sign extension.
 // Only the uncached/MMIO path needs align_read_data() because the AXI bridge shifts
 // return data according to ARSIZE/address.
-assign cpu_data_rdata   = data_mem_type_resp ? cache_data_rdata
+assign cpu_data_rdata   = data_mem_type_resp ? dcache_rdata
                                              : align_read_data(cache_data_ret_data, cpu_data_size_r, cpu_data_addr_lo_r);
 
 
@@ -346,6 +379,8 @@ mycpu_core cpu_core(
     .inst_sram_addr_ok(cpu_inst_addr_ok),
     .inst_sram_data_ok(cpu_inst_data_ok),
     .inst_sram_rdata  (cpu_inst_rdata  ),
+    .inst_sram_rdata_next (cpu_inst_rdata_next),
+    .inst_sram_rdata_next_valid(cpu_inst_rdata_next_valid),
     
     .data_sram_req    (cpu_data_req    ),
     .data_sram_wr     (cpu_data_wr     ),
@@ -372,8 +407,11 @@ mycpu_core cpu_core(
     .debug_wb_rf_wdata(debug_wb_rf_wdata),
     .difftest_commit_bus(difftest_commit_bus),
     .difftest_csr_bus   (difftest_csr_bus   ),
-    .difftest_gpr_bus   (difftest_gpr_bus   ),
-    .dbg_has_int        (dbg_has_int        )
+    .difftest_gpr_bus   (difftest_gpr_bus   )
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+    ,
+    .perf_debug_bus     (perf_debug_bus     )
+`endif
 );
 
 cache #(.IS_ICACHE(1)) icache(
@@ -394,11 +432,14 @@ cache #(.IS_ICACHE(1)) icache(
     .ibar_flush (ibar_flush        ),
 
     .addr_ok  (cpu_inst_addr_ok_c  ),
-    .data_ok  (cpu_inst_data_ok_c  ),
+    .data_ok  (cpu_inst_any_data_ok_c),
+    .cpu_data_ok  (cpu_inst_data_ok_c),
+    .maint_data_ok(cpu_inst_maint_data_ok_c),
     .rdata    (cache_inst_rdata    ),
+    .rdata_next(cache_inst_rdata_next),
+    .rdata_next_valid(cache_inst_rdata_next_valid),
 
     .rd_req   (cache_inst_rd_req   ),
-    .rd_type  (cache_inst_rd_type  ),
     .rd_addr  (cache_inst_rd_addr  ),
     .rd_rdy   (cache_inst_rd_rdy   ),
     .ret_valid(cache_inst_ret_valid),
@@ -406,42 +447,21 @@ cache #(.IS_ICACHE(1)) icache(
     .ret_data (cache_inst_ret_data ),
 
     .wr_req   (cache_inst_wr_req   ),
-    .wr_type  (cache_inst_wr_type  ),
     .wr_addr  (cache_inst_wr_addr  ),
     .wr_wstrb (cache_inst_wr_wstrb ),
     .wr_data  (cache_inst_wr_data  ),
-    .wr_rdy   (cache_inst_wr_rdy   ),
-
-    .dbg_main_state    (),
-    .dbg_write_state   (),
-    .dbg_read_out      (),
-    .dbg_cacop_mode_r  (),
-    .dbg_addr_ok       (),
-    .dbg_data_ok       (),
-    .dbg_cacop_valid_in(),
-    .dbg_cache_hit     (),
-    .dbg_way0_hit      (),
-    .dbg_way1_hit      (),
-    .dbg_way0_dirty    (),
-    .dbg_way1_dirty    (),
-    .dbg_inv_needs_wr  (),
-    .dbg_wr_req_raw    (),
-    .dbg_wr_addr       (),
-    .dbg_cacop_tlb_inv_dirty(),
-    .dbg_cacop_dir_inv_dirty(),
-    .dbg_pending_way0_dirty (),
-    .dbg_pending_way1_dirty ()
+    .wr_rdy   (cache_inst_wr_rdy   )
 );
 
 cache dcache(
     .clk      (clk                 ),
     .resetn   (resetn              ),
     
-    .valid    (cpu_data_req_c      ),
+    .valid    (cached_cpu_data_req ),
     .op       (cpu_data_wr         ),
-    .index    (cache_data_index    ),
-    .tag      (cache_data_tag      ),
-    .offset   (cache_data_offset   ),
+    .index    (dcache_index        ),
+    .tag      (dcache_tag          ),
+    .offset   (dcache_offset       ),
     .wstrb    (cpu_data_wstrb      ),
     .wdata    (cpu_data_wdata      ),
 
@@ -451,51 +471,25 @@ cache dcache(
     .ibar_flush (1'b0              ),
 
     .addr_ok  (cpu_data_addr_ok_c  ),
-    .data_ok  (cpu_data_data_ok_c  ),
-    .rdata    (cache_data_rdata    ),
+    .data_ok  (cpu_data_any_data_ok_c),
+    .cpu_data_ok  (cpu_data_data_ok_c),
+    .maint_data_ok(cpu_data_maint_data_ok_c),
+    .rdata    (dcache_rdata        ),
+    .rdata_next(),
+    .rdata_next_valid(),
 
-    .rd_req   (cache_data_rd_req   ),
-    .rd_type  (cache_data_rd_type  ),
-    .rd_addr  (cache_data_rd_addr_c),
+    .rd_req   (dcache_bus_rd_req   ),
+    .rd_addr  (dcache_bus_rd_addr  ),
     .rd_rdy   (cache_data_rd_rdy   ),
     .ret_valid(cache_data_ret_valid),
     .ret_last (cache_data_ret_last ),
     .ret_data (cache_data_ret_data ),
 
-    .wr_req   (cache_data_wr_req   ),
-    .wr_type  (cache_data_wr_type  ),
-    .wr_addr  (cache_data_wr_addr_c),
-    .wr_wstrb (cache_data_wr_wstrb_c),
-    .wr_data  (cache_data_wr_data_c),
-    .wr_rdy   (cache_data_wr_rdy   ),
-
-    .dbg_main_state    (dcache_dbg_main_state    ),
-    .dbg_write_state   (dcache_dbg_write_state   ),
-    .dbg_read_out      (dcache_dbg_read_out      ),
-    .dbg_cacop_mode_r  (dcache_dbg_cacop_mode_r  ),
-    .dbg_addr_ok       (dcache_dbg_addr_ok       ),
-    .dbg_data_ok       (dcache_dbg_data_ok       ),
-    .dbg_cacop_valid_in(dcache_dbg_cacop_valid_in),
-    .dbg_cache_hit     (dcache_dbg_cache_hit     ),
-    .dbg_way0_hit      (dcache_dbg_way0_hit      ),
-    .dbg_way1_hit      (dcache_dbg_way1_hit      ),
-    .dbg_way0_dirty    (dcache_dbg_way0_dirty    ),
-    .dbg_way1_dirty    (dcache_dbg_way1_dirty    ),
-    .dbg_inv_needs_wr  (dcache_dbg_inv_needs_wr  ),
-    .dbg_wr_req_raw    (dcache_dbg_wr_req_raw    ),
-    .dbg_wr_addr       (dcache_dbg_wr_addr       ),
-    .dbg_cacop_tlb_inv_dirty(dcache_dbg_cacop_tlb_inv_dirty),
-    .dbg_cacop_dir_inv_dirty(dcache_dbg_cacop_dir_inv_dirty),
-    .dbg_pending_way0_dirty (dcache_dbg_pending_way0_dirty ),
-    .dbg_pending_way1_dirty (dcache_dbg_pending_way1_dirty )
+    .wr_req   (dcache_bus_wr_req   ),
+    .wr_addr  (dcache_bus_wr_addr  ),
+    .wr_wstrb (dcache_bus_wr_wstrb ),
+    .wr_data  (dcache_bus_wr_data  ),
+    .wr_rdy   (cache_data_wr_rdy   )
 );
-
-assign dbg_cpu_data_wr   = cpu_data_wr;
-assign dbg_cpu_data_req  = cpu_data_req;
-assign dbg_cpu_data_addr = cpu_data_addr;
-assign dbg_cpu_data_wdata = cpu_data_wdata;
-assign dbg_cpu_data_wstrb = cpu_data_wstrb;
-assign dbg_cpu_data_addr_ok = cpu_data_addr_ok;
-assign dbg_data_mem_type = data_mem_type;
 
 endmodule

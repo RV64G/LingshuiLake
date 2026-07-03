@@ -14,6 +14,8 @@ module mycpu_core #
     input  wire        inst_sram_addr_ok,
     input  wire        inst_sram_data_ok,
     input  wire [31:0] inst_sram_rdata  ,
+    input  wire [31:0] inst_sram_rdata_next,
+    input  wire        inst_sram_rdata_next_valid,
     
     // 数据SRAM/cache接口
     output wire        data_sram_req    ,
@@ -140,7 +142,7 @@ always @(posedge clk) begin
         if (wb_redirect_req)               perf_wb_redirect_cnt         <= perf_wb_redirect_cnt + 32'b1;
         if (perf_inst_req_fire)            perf_inst_req_fire_cnt       <= perf_inst_req_fire_cnt + 32'b1;
         if (perf_data_req_fire)            perf_data_req_fire_cnt       <= perf_data_req_fire_cnt + 32'b1;
-        if (perf_fetchq_push)              perf_fetchq_push_cnt         <= perf_fetchq_push_cnt + 32'b1;
+        if (perf_fetchq_push != 2'b00)     perf_fetchq_push_cnt         <= perf_fetchq_push_cnt + {30'b0, perf_fetchq_push};
         if (perf_fetchq_pop)               perf_fetchq_pop_cnt          <= perf_fetchq_pop_cnt + 32'b1;
         if (perf_fetchq_full_cycle)         perf_fetchq_full_cycle_cnt   <= perf_fetchq_full_cycle_cnt + 32'b1;
         if (perf_fetchq_empty_cycle)        perf_fetchq_empty_cycle_cnt  <= perf_fetchq_empty_cycle_cnt + 32'b1;
@@ -211,7 +213,7 @@ wire         es_to_ms_valid;
 wire         perf_if_wait_data;
 wire         perf_if_backpressure;
 wire         perf_inst_req_fire;
-wire         perf_fetchq_push;
+wire [ 1:0] perf_fetchq_push;
 wire         perf_fetchq_pop;
 wire         perf_fetchq_full_cycle;
 wire         perf_fetchq_empty_cycle;
@@ -544,6 +546,8 @@ if_stage if_stage(
     .inst_sram_req  (inst_sram_req  ),
     .inst_sram_addr (inst_sram_addr ),
     .inst_sram_rdata(inst_sram_rdata),
+    .inst_sram_rdata_next(inst_sram_rdata_next),
+    .inst_sram_rdata_next_valid(inst_sram_rdata_next_valid),
     .inst_sram_addr_ok(inst_sram_addr_ok),
     .inst_sram_data_ok(inst_sram_data_ok),
     // IF前端控制、取指地址翻译上下文、TLB search port 0

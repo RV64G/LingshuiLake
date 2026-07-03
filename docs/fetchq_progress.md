@@ -371,3 +371,189 @@ The next minimal step is not full dual issue. It is either:
 
 - sample `perf_debug_bus` through the existing FPGA/hierarchical debug path to get `pair_dual_eligible_rate` and blocker distribution; or
 - write the Stage 3 2-wide fetch feasibility analysis, including ICache return width, PC alignment, branch-in-first-slot handling, exception handling, and whether Fetch Queue entries should remain single-instruction or become packets.
+
+## Stage 3: 2-wide fetch feasibility analysis
+
+Base commit: `26546d2 perf: add conservative dual-issue opportunity counters`.
+
+This stage only analyzes whether the frontend can provide two adjacent instructions. It does not propose changing the backend to dual issue yet. ID still accepts one instruction per cycle, and WB/Difftest still commit one instruction per cycle.
+
+### Current frontend facts
+
+- The CPU instruction SRAM/cache interface is single-word: `inst_sram_addr[31:0]`, `inst_sram_rdata[31:0]`, one `addr_ok`, and one `data_ok`.
+- IF currently keeps only one outstanding instruction request. `inst_req_pending` and `stale_fetch_pending` are 1-bit state, so the current control cannot naturally track multiple in-flight fetches.
+- IF generates one PC, performs one BPU lookup, and builds one `fs_to_ds_bus_t` per returned instruction.
+- `fs_to_ds_bus_t` is a single-instruction entry: one `pc`, one `inst`, one set of fetch-exception fields, and one set of branch-prediction metadata.
+- Fetch Queue entries are single-instruction entries. Stage 1 pushes at most one entry on each ICache return and pops at most one entry into ID.
+- ID has a single `fs_to_ds_valid` / `fs_to_ds_bus` input and therefore remains single-pop without a larger decode/pipeline redesign.
+
+### Current ICache facts
+
+The ICache line is 16 bytes:
+
+- `core_Cache_wrap.v` uses `cache_inst_offset = cpu_inst_addr[3:0]`.
+- The cache refill length is `8'h03`, meaning four 32-bit AXI beats.
+- `cache.v` has four 32-bit data banks per way, selected by `rq_offset[3:2]`.
+
+The current CPU-side hit return is still only 32 bits. Internally, the cache already reads all four banks for the selected index/way, but `rdata` selects exactly one bank:
+
+```verilog
+assign rdata = way1_hit ? way1_data_eff : way0_data_eff;
+```
+
+Therefore IF cannot currently receive two consecutive instructions without changing the CPU-side ICache wrapper/cache interface inside `IP/myCPU`.
+
+### Alignment and cache-line boundary
+
+LA32 instructions are 4 bytes and the existing IF already raises fetch ADEF when `nextpc[1:0] != 2'b00`.
+
+For a 16-byte ICache line, two adjacent instructions at `pc` and `pc + 4` are in the same line only when `pc[3:2] != 2'b11`:
+
+| `pc[3:2]` | slot0 offset | slot1 offset | Same ICache line |
+| --- | ---: | ---: | --- |
+| `2'b00` | 0 | 4 | yes |
+| `2'b01` | 4 | 8 | yes |
+| `2'b10` | 8 | 12 | yes |
+| `2'b11` | 12 | next line offset 0 | no |
+
+Checking only `pc[2]` is not enough. Offset 4 and offset 12 both have `pc[2] == 1`, but only offset 12 crosses the 16-byte line.
+
+The first 2-wide fetch implementation should not support cross-line dual fetch. When `pc[3:2] == 2'b11`, it should push only slot0 and let the next normal fetch request handle `pc + 4`.
+
+### Branch and prediction handling
+
+The current BPU predicts only the instruction at `fs_pc`. There is no second same-cycle BPU lookup for `fs_pc + 4`.
+
+The minimal correct policy is:
+
+- push slot0 with the existing BPU metadata;
+- if slot0 is predicted taken, do not push slot1;
+- if slot0 is not predicted taken and slot1 is same-line, slot1 may be pushed as an independent Fetch Queue entry with conservative prediction metadata: `pred_taken = 0`, `pred_btb_hit = 0`, and fall-through target `pc + 8`;
+- if slot1 later turns out to be a taken branch, the existing EX redirect/flush path will clear younger Fetch Queue entries and refetch from the correct target.
+
+This policy preserves correctness but does not predict a branch in slot1 at fetch time. A later improvement could add a second BPU lookup, but that would increase predictor ports and update bookkeeping and should not be part of the first 2-wide fetch step.
+
+### Fetch exception handling
+
+If slot0 has a fetch exception, only slot0 should be pushed. Slot1 must not be pushed behind a known older exception.
+
+For the first same-line-only implementation, slot1 is on the same 16-byte cache line as slot0 and therefore cannot cross a page boundary. The page-boundary case `pc[11:0] == 12'hffc` also has `pc[3:2] == 2'b11`, so it is already handled by single-fetch fallback. If slot0 translation fails, slot1 should not be generated. If slot0 translation succeeds and slot1 is same-line, slot1 can reuse the same translated cache line result for instruction delivery.
+
+### Difftest and trace impact
+
+Keeping Fetch Queue entries as one instruction and keeping ID/WB single issue means architectural commit order does not change. Difftest and trace should remain single-commit and should not require `CPU_2CMT` support for this stage.
+
+The only externally visible timing change should be that the Fetch Queue can accumulate the next sequential instruction earlier on ICache hits. The commit stream remains identical.
+
+### Fetch Queue entry shape
+
+The first 2-wide fetch preparation should keep the existing single-instruction Fetch Queue entry. On a dual-word ICache return, IF can perform up to two queue pushes:
+
+1. slot0 entry for `pc`;
+2. optional slot1 entry for `pc + 4`.
+
+This is simpler than packet entries because:
+
+- ID already consumes one instruction;
+- exception, flush, and branch metadata stay per instruction;
+- Difftest and trace stay naturally single-commit;
+- the existing queue can continue to pop one entry per cycle.
+
+The queue must either have two free entries before accepting a two-slot return, or degrade to pushing only slot0 when only one entry is free. Pushing slot0 only is the lower-risk first implementation because it avoids adding backpressure to a response that has already returned.
+
+### Minimal implementation plan
+
+The smallest useful 2-wide fetch frontend change appears feasible within `IP/myCPU`, but it is not a one-file change:
+
+1. Extend the CPU-side ICache path in `cache.v` / `core_Cache_wrap.v` to expose an optional adjacent same-line word, such as `inst_rdata1` plus `inst_rdata1_valid`.
+2. Keep AXI refill, external SRAM-like ports, and configured IP unchanged. This only uses the existing 16-byte cache line already present inside `myCPU`.
+3. In `if_stage.sv`, build two independent `fs_to_ds_bus_t` entries when the ICache return contains a same-line slot1.
+4. Push slot1 only when slot0 has no fetch exception, slot0 is not predicted taken, the fetch does not cross the 16-byte line, and the Fetch Queue has space.
+5. Keep one outstanding request at first. This improves hit-return bandwidth into the Fetch Queue but does not add miss concurrency.
+
+### Current judgment
+
+2-wide fetch preparation is possible without changing external IP or the testbench, but the current structure does not naturally provide two instructions today. The blocking points are the 32-bit CPU-side ICache return, single BPU lookup, single outstanding fetch request state, and one-entry-per-cycle Fetch Queue push logic.
+
+The recommended next step is a narrow same-line 2-word ICache return plus Fetch Queue two-push path, still with ID single-pop. Full dual issue should wait until pair-counter values are sampled or until this frontend change shows that Fetch Queue empty cycles are still a meaningful bottleneck.
+
+### Implementation update
+
+This stage implements the narrow same-line 2-word frontend path described above, while keeping ID/WB single-issue and keeping all external interfaces unchanged.
+
+- `cache.v` exposes an optional adjacent same-line ICache hit word through `rdata_next` and `rdata_next_valid`. It is valid only for ICache lookup hits with `rq_offset[3:2] != 2'b11`; refill/miss responses still behave as a single word.
+- `core_Cache_wrap.v` passes the optional adjacent ICache word into `mycpu_core` and masks it during ICache CACOP responses. DCache ties the new cache ports off.
+- `if_stage.sv` can push slot0 plus an optional slot1 as two independent Fetch Queue entries. Slot1 uses `pc + 4`, conservative not-taken prediction metadata, and a sequential override to skip refetching the already-queued word.
+- Slot1 is deliberately conservative: it is pushed only when slot0 has no fetch exception, slot0 is not predicted taken, the queue has two free entries, the ICache says the next word is same-line valid, and both slot0/slot1 decode as simple ALU instructions. This avoids early prefetching of CSR/ERTN/TLB/cache/barrier/memory/branch/muldiv/exception-like instructions.
+- `fetchq_push` performance accounting now counts pushed entries, so a two-entry push increments the counter by two.
+
+No divider IP, debug interface, testbench, or files outside `IP/myCPU` were changed.
+
+### Functional simulation
+
+Command:
+
+```sh
+./configure.sh --run func/func_lab3,func/func_lab4,func/func_lab6,func/func_lab7,func/func_lab8,func/func_lab9,func/func_lab14,func/func_lab15,func/func_lab19,func/func_advance --disable-simu-trace
+make -B testbench VFLAGS='--top-module simu_top -DDIFFTEST_EN -I/home/raychane/Desktop/chiplab/IP/myCPU/compat_include'
+make soft run TIME_LIMIT=10000000
+```
+
+Result: pass. The selected functional tests reached end PC with Difftest enabled. Exception-heavy labs were rerun after tightening the slot1 safety policy and passed.
+
+### Performance simulation
+
+Command:
+
+```sh
+./configure.sh --run dhrystone,coremark --disable-simu-trace
+make -B testbench VFLAGS='--top-module simu_top -DDIFFTEST_EN -I/home/raychane/Desktop/chiplab/IP/myCPU/compat_include'
+make soft run TIME_LIMIT=200000000
+```
+
+Results:
+
+| Benchmark | Version | Score | Cycle | Instruction | IPC | Delta vs Stage 2 |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| Dhrystone | Pair counters | 43725 | 16032557 | 5362002 | 0.334445 | - |
+| Dhrystone | 2-wide fetch prep | 45475 | 16029215 | 5366038 | 0.334766 | score +4.00%, cycles -0.02%, IPC +0.10% |
+| CoreMark/MHz | Pair counters | 1.667450 | 10255762 | 3499530 | 0.341226 | - |
+| CoreMark/MHz | 2-wide fetch prep | 1.892728 | 10170340 | 3501088 | 0.344245 | score +13.51%, cycles -0.83%, IPC +0.88% |
+
+The score deltas are larger than the raw cycle deltas, especially for Dhrystone. The stable architectural signal is that both benchmark cycles improved or stayed nearly flat, and CoreMark shows a measurable cycle/IPC gain.
+
+### Linux boot
+
+Command:
+
+```sh
+./configure.sh --run linux --disable-simu-trace --disable-trace-comp --output-uart-info
+make -B testbench VFLAGS='--top-module simu_top -I/home/raychane/Desktop/chiplab/IP/myCPU/compat_include'
+timeout 300s make soft run TIME_LIMIT=500000000
+```
+
+Result: the run timed out at 300 seconds, but Linux printed kernel boot logs without a design error before timeout. The log progressed through UART, CPU/cache probing, memory setup, RCU/devtmpfs, NETLINK/PF_ROUTE, PPS/clocksource/FS-Cache, PF_INET/TCP/UDP setup, and IPMI initialization.
+
+### Vivado implementation
+
+Command: opened the existing `fpga/nscscc-team/run_vivado/project/loongson.xpr`, reset `synth_1` and `impl_1`, then launched `impl_1 -to_step write_bitstream`. A temporary Tcl file under `/tmp` was used only to issue the reset/run commands.
+
+Result: pass. Bitstream generated at `fpga/nscscc-team/run_vivado/project/loongson.runs/impl_1/soc_top.bit`.
+
+Timing summary:
+
+- WNS: `0.841 ns`
+- TNS: `0.000 ns`
+- WHS: `0.051 ns`
+- THS: `0.000 ns`
+- Failing setup endpoints: `0`
+- Failing hold endpoints: `0`
+
+Placed utilization:
+
+- Slice LUTs: `26782` / `133800` (`20.02%`)
+- Slice Registers: `26129` / `269200` (`9.71%`)
+- Block RAM Tile: `4.5` / `365` (`1.23%`)
+- DSPs: `8` / `740` (`1.08%`)
+
+All user specified timing constraints are met. The flow still reports existing implementation warnings around DDR/JTAG/debug IP, DSP multiplier pipelining, RAMB async-control checks, bus-skew reporting, and timing methodology. No new timing violation was introduced by this stage.

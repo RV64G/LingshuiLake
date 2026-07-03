@@ -48,7 +48,11 @@ module cache #(
     input  wire [31:0]  wdata,
     output wire         addr_ok,
     output wire         data_ok,
+    output wire         cpu_data_ok,
+    output wire         maint_data_ok,
     output wire [31:0]  rdata,
+    output wire [31:0]  rdata_next,
+    output wire         rdata_next_valid,
     //CACOP
     input  wire         cacop_valid,
     input  wire [ 1:0]  cacop_op,
@@ -58,14 +62,12 @@ module cache #(
 
     //to AXI
     output wire         rd_req,
-    output wire [ 2:0]  rd_type,
     output wire [31:0]  rd_addr,
     input  wire         rd_rdy,
     input  wire         ret_valid,
     input  wire         ret_last,
     input  wire [31:0]  ret_data,
     output wire         wr_req,
-    output wire [ 2:0]  wr_type,
     output wire [31:0]  wr_addr,
     output wire [ 3:0]  wr_wstrb,
     output wire[127:0]  wr_data,
@@ -81,7 +83,9 @@ reg         data_ok_w;
 reg         rd_req_r;
 
 assign addr_ok = addr_ok_r;
-// data_ok from three sources: main FSM hit (r), refill/cacop complete (f), write hit (w)
+// data_ok保留为兼容输出：普通CPU请求完成或cache维护完成都会拉高。
+// wrapper内部优先使用下面拆开的cpu_data_ok/maint_data_ok，避免普通load/fetch
+// 被迫串进CACOP dirty/INV等维护专用逻辑。
 assign data_ok = data_ok_r | data_ok_f | data_ok_w;
 
 // cache status
@@ -100,13 +104,15 @@ parameter       WR_WRT  = 1'b1;
 wire        way0_hit;
 wire        way1_hit;
 wire        cache_hit;
+wire        lookup_data_ready;
+wire        lookup_read_data_ok;
+wire        store_hit_ready;
 reg  [ 3:0] main_state;
 reg  [ 3:0] main_next_state;
 reg         write_state;
 reg         write_next_state;
 wire        write_stall;
 
-wire [ 3:0] cacop_mode; // 0001:init; 0010:index inv/wb; 0100:hit inv/wb
 wire [ 3:0] cacop_mode_f;
 reg  [ 3:0] cacop_mode_r;
 wire        cacop_req_f;
@@ -119,7 +125,6 @@ assign cacop_mode_f = cacop_valid ? ((cacop_op == 2'b00) ? 4'b0001
                                   : 4'b0000;
 assign cacop_req_f        = |cacop_mode_f;
 assign cacop_write_stall  = cacop_req_f && (write_state == WR_WRT);
-assign cacop_mode   = cacop_mode_f | cacop_mode_r;
 assign cacop_stall  = ~(main_state == IDLE || main_state == INIT || main_state == INV
                         || main_state == IFLUSH);
 
@@ -135,16 +140,9 @@ reg  [19:0] rq_tag;
 reg  [ 3:0] rq_offset;
 reg  [ 3:0] rq_wstrb;
 reg  [31:0] rq_wdata;
-reg         read_out; //stall one clk in LOOKUP, to read new data to ways
-
-assign dbg_main_state     = main_state;
-assign dbg_write_state    = write_state;
-assign dbg_read_out       = read_out;
-assign dbg_cacop_mode_r   = cacop_mode_r;
-assign dbg_addr_ok        = addr_ok;
-assign dbg_data_ok        = data_ok;
-assign dbg_cacop_valid_in = cacop_valid;
-assign dbg_cache_hit      = cache_hit;
+// RAM为同步读。addr_ok当拍把新请求index送进RAM，下一拍LOOKUP时
+// crt_index_r==rq_index表示tag/data输出已经对应当前请求。
+assign lookup_data_ready = (main_state == LOOKUP) && (crt_index_r == rq_index);
 
 // cache output data
 reg  [19:0] way0_tag;
@@ -167,40 +165,24 @@ reg  [31:0] wb_wdata;
 wire [ 7:0] crt_index;
 reg  [ 7:0] crt_index_r;
 
-wire [20:0] crt_tagv0_in;
-wire [20:0] crt_tagv0_out;
-wire        crt_tagv0_we;
+localparam integer CACHE_WAYS  = 2;
+localparam integer CACHE_BANKS = 4;
+localparam integer TAGV_WIDTH  = 21;
+localparam integer DATA_WIDTH  = 32;
+localparam integer WSTRB_WIDTH = 4;
 
-wire [20:0] crt_tagv1_in;
-wire [20:0] crt_tagv1_out;
-wire        crt_tagv1_we;
-
-wire        crt_d0_in;
-wire        crt_d0_out;
-wire        crt_d0_we;
-
-wire        crt_d1_in;
-wire        crt_d1_out;
-wire        crt_d1_we;
-
-wire        w_d0_b0;
-wire        w_d0_b1;
-wire        w_d0_b2;
-wire        w_d0_b3;
-wire        w_d1_b0;
-wire        w_d1_b1;
-wire        w_d1_b2;
-wire        w_d1_b3;
-
-wire [31:0] crt_data0_b0_in;
-wire [31:0] crt_data0_b1_in;
-wire [31:0] crt_data0_b2_in;
-wire [31:0] crt_data0_b3_in;
-
-wire [31:0] crt_data1_b0_in;
-wire [31:0] crt_data1_b1_in;
-wire [31:0] crt_data1_b2_in;
-wire [31:0] crt_data1_b3_in;
+// way/bank规则接线统一收成向量，后面用generate实例化RAM，避免手写8个data bank端口。
+wire [CACHE_WAYS*TAGV_WIDTH-1:0]                  crt_tagv_in;
+wire [CACHE_WAYS*TAGV_WIDTH-1:0]                  crt_tagv_out;
+wire [CACHE_WAYS-1:0]                             crt_tagv_we;
+wire [CACHE_WAYS-1:0]                             crt_d_in;
+wire [CACHE_WAYS-1:0]                             crt_d_out;
+wire [CACHE_WAYS-1:0]                             crt_d_we;
+wire [CACHE_WAYS*CACHE_BANKS*DATA_WIDTH-1:0]      crt_data_in;
+wire [CACHE_WAYS*CACHE_BANKS*DATA_WIDTH-1:0]      crt_data_out;
+wire [CACHE_WAYS*CACHE_BANKS*WSTRB_WIDTH-1:0]     crt_data_wstrb;
+wire [CACHE_WAYS*CACHE_BANKS-1:0]                 hit_write_bank_we;
+wire [CACHE_WAYS*CACHE_BANKS-1:0]                 refill_bank_we_expand;
 
 wire [31:0] crt_data0_b0_out;
 wire [31:0] crt_data0_b1_out;
@@ -212,24 +194,10 @@ wire [31:0] crt_data1_b1_out;
 wire [31:0] crt_data1_b2_out;
 wire [31:0] crt_data1_b3_out;
 
-wire [ 3:0] crt_data0_b0_wstrb;
-wire [ 3:0] crt_data0_b1_wstrb;
-wire [ 3:0] crt_data0_b2_wstrb;
-wire [ 3:0] crt_data0_b3_wstrb;
-
-wire [ 3:0] crt_data1_b0_wstrb;
-wire [ 3:0] crt_data1_b1_wstrb;
-wire [ 3:0] crt_data1_b2_wstrb;
-wire [ 3:0] crt_data1_b3_wstrb;
-
-wire        f_d0_b0;
-wire        f_d0_b1;
-wire        f_d0_b2;
-wire        f_d0_b3;
-wire        f_d1_b0;
-wire        f_d1_b1;
-wire        f_d1_b2;
-wire        f_d1_b3;
+wire [20:0] crt_tagv0_out;
+wire [20:0] crt_tagv1_out;
+wire        crt_d0_out;
+wire        crt_d1_out;
 
 wire        need_write_back;
 wire        lfsr_en;
@@ -242,6 +210,20 @@ reg  [31:0] refill_wdata;
 
 reg         init_tagv0_we;
 reg         init_tagv1_we;
+
+// 控制逻辑仍用way0/way1、bank0..3这些语义名读数据；底层RAM接线已经收进向量。
+assign crt_tagv0_out     = crt_tagv_out[0*TAGV_WIDTH +: TAGV_WIDTH];
+assign crt_tagv1_out     = crt_tagv_out[1*TAGV_WIDTH +: TAGV_WIDTH];
+assign crt_d0_out        = crt_d_out[0];
+assign crt_d1_out        = crt_d_out[1];
+assign crt_data0_b0_out  = crt_data_out[(0*CACHE_BANKS + 0)*DATA_WIDTH +: DATA_WIDTH];
+assign crt_data0_b1_out  = crt_data_out[(0*CACHE_BANKS + 1)*DATA_WIDTH +: DATA_WIDTH];
+assign crt_data0_b2_out  = crt_data_out[(0*CACHE_BANKS + 2)*DATA_WIDTH +: DATA_WIDTH];
+assign crt_data0_b3_out  = crt_data_out[(0*CACHE_BANKS + 3)*DATA_WIDTH +: DATA_WIDTH];
+assign crt_data1_b0_out  = crt_data_out[(1*CACHE_BANKS + 0)*DATA_WIDTH +: DATA_WIDTH];
+assign crt_data1_b1_out  = crt_data_out[(1*CACHE_BANKS + 1)*DATA_WIDTH +: DATA_WIDTH];
+assign crt_data1_b2_out  = crt_data_out[(1*CACHE_BANKS + 2)*DATA_WIDTH +: DATA_WIDTH];
+assign crt_data1_b3_out  = crt_data_out[(1*CACHE_BANKS + 3)*DATA_WIDTH +: DATA_WIDTH];
 
 // hazard: addr_ok must NOT depend on valid (breaks combinational loop);
 // write_stall is computed purely from address/op, independent of valid.
@@ -288,15 +270,15 @@ always @(*) begin
             end
         end
         LOOKUP: begin
-            //cache miss
-            if(read_out && (cacop_mode_r[1] | cacop_mode_r[2])) begin
+            // RAM输出已对齐后才能判断命中、缺失或CACOP维护动作。
+            if(lookup_data_ready && (cacop_mode_r[1] | cacop_mode_r[2])) begin
                 main_next_state = PREINV;
             end
-            else if(read_out & ~cache_hit) begin
+            else if(lookup_data_ready & ~cache_hit) begin
                 main_next_state = MISS;
             end
-            //this is not write & next comes & has read out
-            else if(read_out & cache_hit & ~rq_op & ~write_stall & ~cacop_valid) begin
+            // 读命中时可以当拍返回，并在下一个请求有效时直接继续LOOKUP。
+            else if(lookup_data_ready & cache_hit & ~rq_op & ~write_stall & ~cacop_valid) begin
                 addr_ok_r       = 1'b1;  // ready regardless of valid
                 if(valid) begin
                     main_next_state = LOOKUP;  // stay in LOOKUP only if new req arrives
@@ -304,16 +286,16 @@ always @(*) begin
                     main_next_state = IDLE;    // no new request, return to IDLE
                 end
             end
-            //everything done
-            else if(read_out) begin
+            // 写命中或本拍没有后续请求时，本次LOOKUP结束。
+            else if(lookup_data_ready) begin
                 main_next_state = IDLE;
             end
-            //not read out yet
+            // RAM输出还没对齐当前请求，继续等待。
             else begin
                 main_next_state = LOOKUP;
             end
             
-            if(read_out & cache_hit & ~rq_op & ~(cacop_mode_r[1] | cacop_mode_r[2]))begin
+            if(lookup_data_ready & cache_hit & ~rq_op & ~(cacop_mode_r[1] | cacop_mode_r[2]))begin
                 data_ok_r = 1'b1;
             end
         end
@@ -332,6 +314,8 @@ always @(*) begin
             end
         end
         MISS:   begin
+            // wr_rdy在bridge里表示写通道完全空闲；需要写回脏行时先等它为1，
+            // 下一拍REPLACE再拉wr_req，避免和旧写响应/写缓冲重叠。
             if(wr_rdy | ~need_write_back) begin
                 main_next_state = REPLACE;
             end
@@ -353,6 +337,7 @@ always @(*) begin
             end
         end
         REPLACE:begin
+            // REPLACE拍真正发出脏行写回请求；rd_req_r在时序块里拉起，下一拍读缺失行。
             // Bug6 fix: removed "|| ret_valid" — phantom ret_valid from duplicate
             // AXI requests (caused by rd_req_r persisting across REPLACE→REFILL)
             // could trigger premature REFILL without sending a real read request.
@@ -361,6 +346,7 @@ always @(*) begin
             end
         end
         INV:    begin
+            // CACOP失效脏行时先发写回请求；wr_rdy为1说明bridge此刻可接收新写。
             if(inv_needs_wr) begin
                 if(wr_rdy) begin
                     main_next_state = WBWAIT;
@@ -372,6 +358,7 @@ always @(*) begin
             end
         end
         WBWAIT: begin
+            // 写回发出后bridge会把wr_rdy拉低；再次为1表示B响应已排空，可以向CPU报完成。
             if(wr_rdy) begin
                 main_next_state = IDLE;
                 data_ok_r       = 1'b1;
@@ -434,7 +421,6 @@ always @(posedge clk) begin
                 // in the same clock edge, clearing data set by REFILL
                 // before it is consumed. LOOKUP always overwrites these
                 // from bank RAM output, so stale values are harmless.
-                read_out  <=  1'b0;
                 refill_bank_we <=  4'b0000;
                 refill_wdata   <= 32'h0000;
                 cacop_mode_r   <= cacop_mode_f;
@@ -443,43 +429,31 @@ always @(posedge clk) begin
                     ibar_flush_cnt <= 9'd0;
             end
             LOOKUP: begin
-                if(~read_out) begin
-                    if(crt_index_r == rq_index) begin
-                        read_out  <= 1'b1;
-                        way0_tag  <= crt_tagv0_out[19:0];
-                        way0_v    <= crt_tagv0_out[  20];
-                        way0_data <= (rq_offset[3:2] == 2'b00) ? crt_data0_b0_out
-                                   : (rq_offset[3:2] == 2'b01) ? crt_data0_b1_out
-                                   : (rq_offset[3:2] == 2'b10) ? crt_data0_b2_out
-                                 /*(rq_offset[3:2] == 2'b11)*/ : crt_data0_b3_out;
-                        way0_d    <= crt_d0_out;
-                        
-                        way1_tag  <= crt_tagv1_out[19:0];
-                        way1_v    <= crt_tagv1_out[  20];
-                        way1_data <= (rq_offset[3:2] == 2'b00) ? crt_data1_b0_out
-                                   : (rq_offset[3:2] == 2'b01) ? crt_data1_b1_out
-                                   : (rq_offset[3:2] == 2'b10) ? crt_data1_b2_out
-                                 /*(rq_offset[3:2] == 2'b11)*/ : crt_data1_b3_out;
-                        way1_d    <= crt_d1_out;
-                    end
+                if(lookup_data_ready) begin
+                    way0_tag  <= crt_tagv0_out[19:0];
+                    way0_v    <= crt_tagv0_out[  20];
+                    way0_data <= (rq_offset[3:2] == 2'b00) ? crt_data0_b0_out
+                               : (rq_offset[3:2] == 2'b01) ? crt_data0_b1_out
+                               : (rq_offset[3:2] == 2'b10) ? crt_data0_b2_out
+                             /*(rq_offset[3:2] == 2'b11)*/ : crt_data0_b3_out;
+                    way0_d    <= crt_d0_out;
+
+                    way1_tag  <= crt_tagv1_out[19:0];
+                    way1_v    <= crt_tagv1_out[  20];
+                    way1_data <= (rq_offset[3:2] == 2'b00) ? crt_data1_b0_out
+                               : (rq_offset[3:2] == 2'b01) ? crt_data1_b1_out
+                               : (rq_offset[3:2] == 2'b10) ? crt_data1_b2_out
+                             /*(rq_offset[3:2] == 2'b11)*/ : crt_data1_b3_out;
+                    way1_d    <= crt_d1_out;
                 end
-                // next is LOOKUP & this is not write & this is not cacop
-                else if(read_out & cache_hit & valid && ~write_stall & ~rq_op & ~(cacop_mode_r[1] | cacop_mode_r[2])) begin 
+                // 读命中可连续接收下一条请求；写命中先进入写缓冲，暂不连续接收。
+                if(lookup_data_ready & cache_hit & valid && ~write_stall & ~rq_op & ~(cacop_mode_r[1] | cacop_mode_r[2])) begin
                     rq_op     <= op;
                     rq_index  <= index;
                     rq_tag    <= tag;
                     rq_offset <= offset;
                     rq_wstrb  <= wstrb;
                     rq_wdata  <= wdata;
-                    way0_tag  <= 20'b0;
-                    way0_v    <=  1'b0;
-                    way0_data <= 32'b0;
-                    way0_d    <=  1'b0;
-                    way1_tag  <= 20'b0;
-                    way1_v    <=  1'b0;
-                    way1_data <= 32'b0;
-                    way1_d    <=  1'b0;
-                    read_out  <=  1'b0;
                 end
             end
             INIT:   begin
@@ -643,14 +617,14 @@ always @(*) begin
     else begin
         case(write_state)
             WR_IDLE: begin
-                data_ok_w = 1'b0;
-                if(rq_op & cache_hit & read_out & (main_state == LOOKUP)) begin
+                data_ok_w = store_hit_ready;
+                if(store_hit_ready) begin
                     write_next_state = WR_WRT;
                 end
             end
             WR_WRT:  begin
-                data_ok_w = 1'b1;
-                if(rq_op & cache_hit & read_out & (main_state == LOOKUP)) begin
+                data_ok_w = store_hit_ready;
+                if(store_hit_ready) begin
                     write_next_state = WR_WRT;
                 end
                 else begin
@@ -675,7 +649,7 @@ always @(posedge clk) begin
             WR_WRT:  begin
                 //data_ok_w <= 1'b1;
                 //next WR_WRT reset
-                if(rq_op & cache_hit & (main_state == LOOKUP)) begin
+                if(store_hit_ready) begin
                     wb_way   <= way1_hit; // 1: way1; 0: way0
                     wb_bank  <= rq_offset[3:2];
                     wb_index <= rq_index;
@@ -687,14 +661,45 @@ always @(posedge clk) begin
     end
 end
 
-//lookup
+// lookup命中判断：LOOKUP当拍直接使用RAM同步读出的tag/data，减少命中返回等待；
+// 离开LOOKUP后使用保存副本，供MISS/REPLACE/CACOP继续引用被查到的cache行。
+wire        use_lookup_ram_out = lookup_data_ready;
+wire [19:0] way0_tag_eff  = use_lookup_ram_out ? crt_tagv0_out[19:0] : way0_tag;
+wire        way0_v_eff    = use_lookup_ram_out ? crt_tagv0_out[  20] : way0_v;
+wire [31:0] way0_data_eff = use_lookup_ram_out ? ((rq_offset[3:2] == 2'b00) ? crt_data0_b0_out
+                                                 : (rq_offset[3:2] == 2'b01) ? crt_data0_b1_out
+                                                 : (rq_offset[3:2] == 2'b10) ? crt_data0_b2_out
+                                               /*(rq_offset[3:2] == 2'b11)*/ : crt_data0_b3_out)
+                                               : way0_data;
+wire [31:0] way0_data_next_eff = use_lookup_ram_out ? ((rq_offset[3:2] == 2'b00) ? crt_data0_b1_out
+                                                       : (rq_offset[3:2] == 2'b01) ? crt_data0_b2_out
+                                                       : (rq_offset[3:2] == 2'b10) ? crt_data0_b3_out
+                                                     /*(rq_offset[3:2] == 2'b11)*/ : 32'b0)
+                                                     : 32'b0;
+wire [19:0] way1_tag_eff  = use_lookup_ram_out ? crt_tagv1_out[19:0] : way1_tag;
+wire        way1_v_eff    = use_lookup_ram_out ? crt_tagv1_out[  20] : way1_v;
+wire [31:0] way1_data_eff = use_lookup_ram_out ? ((rq_offset[3:2] == 2'b00) ? crt_data1_b0_out
+                                                 : (rq_offset[3:2] == 2'b01) ? crt_data1_b1_out
+                                                 : (rq_offset[3:2] == 2'b10) ? crt_data1_b2_out
+                                               /*(rq_offset[3:2] == 2'b11)*/ : crt_data1_b3_out)
+                                               : way1_data;
+wire [31:0] way1_data_next_eff = use_lookup_ram_out ? ((rq_offset[3:2] == 2'b00) ? crt_data1_b1_out
+                                                       : (rq_offset[3:2] == 2'b01) ? crt_data1_b2_out
+                                                       : (rq_offset[3:2] == 2'b10) ? crt_data1_b3_out
+                                                     /*(rq_offset[3:2] == 2'b11)*/ : 32'b0)
+                                                     : 32'b0;
+
 assign cache_hit = (way0_hit | way1_hit);
-assign way0_hit  = way0_v && (way0_tag == rq_tag);
-assign way1_hit  = way1_v && (way1_tag == rq_tag);
-assign rdata = way1_hit ? way1_data : way0_data;
+assign way0_hit  = way0_v_eff && (way0_tag_eff == rq_tag);
+assign way1_hit  = way1_v_eff && (way1_tag_eff == rq_tag);
+assign store_hit_ready = rq_op & cache_hit & lookup_data_ready;
+assign rdata = way1_hit ? way1_data_eff : way0_data_eff;
+assign rdata_next = way1_hit ? way1_data_next_eff : way0_data_next_eff;
+assign rdata_next_valid = IS_ICACHE && lookup_read_data_ok && (rq_offset[3:2] != 2'b11);
 
 assign crt_index = ibar_flushing             ? ibar_flush_cnt[7:0]
                  : (write_state == WR_WRT)    ? wb_index
+                 : addr_ok_r                  ? index
                                               : rq_index;
 always @(posedge clk) begin
     if(reset) begin
@@ -717,9 +722,9 @@ random_index #(.WIDTH       (1),
     .random_index   (random_way )
 );
 
-assign replace_way = ~way0_v ? 1'b0
-                   : ~way1_v ? 1'b1
-                             : random_way;
+assign replace_way = ~way0_v_eff ? 1'b0
+                   : ~way1_v_eff ? 1'b1
+                                 : random_way;
 
 // Dirty way detection.  Match theirCPU's behavior by considering a hit write
 // still resident in the write buffer as dirty for a following CACOP lookup.
@@ -749,7 +754,21 @@ wire replace_way_r_dirty = replace_way_r ? way1_dirty : way0_dirty;
 wire replace_needs_wr = (main_state == REPLACE) & replace_way_r_dirty;
 wire inv_needs_wr     = (main_state == INV) && (cacop_tlb_inv_dirty || cacop_dir_inv_dirty);
 assign wr_req  = replace_needs_wr || inv_needs_wr;
-assign wr_type = 3'b100; // cache line burst
+
+// 完成信号按用途拆开：
+// - cpu_data_ok：普通CPU读/写命中、refill完成；给流水线load/fetch使用。
+// - maint_data_ok：CACOP INIT/INV/WBWAIT完成；给CACOP提交等待使用。
+// data_ok_f是跨拍保持用的完成脉冲，用cacop_mode_r判断它属于CPU refill还是维护操作。
+wire cache_maint_active      = |cacop_mode_r;
+assign lookup_read_data_ok = lookup_data_ready & cache_hit & ~rq_op
+                           & ~(cacop_mode_r[1] | cacop_mode_r[2]);
+wire init_maint_data_ok      = (main_state == INIT);
+wire inv_maint_data_ok       = (main_state == INV) && ~inv_needs_wr;
+wire wbwait_maint_data_ok    = (main_state == WBWAIT) && wr_rdy;
+
+assign cpu_data_ok   = lookup_read_data_ok | (data_ok_f & ~cache_maint_active) | data_ok_w;
+assign maint_data_ok = init_maint_data_ok | inv_maint_data_ok | wbwait_maint_data_ok
+                     | (data_ok_f & cache_maint_active);
 
 // Writeback address: {tag, index, 4'b0} of evicted/invalidated way
 wire [31:0] replace_wb_addr = replace_way_r ? way1_line_addr : way0_line_addr;
@@ -770,21 +789,8 @@ assign wr_data = (main_state == REPLACE) ? replace_wb_data
                : (main_state == INV)     ? cacop_wb_data
                                          : 128'b0;
 
-assign dbg_way0_hit              = way0_hit;
-assign dbg_way1_hit              = way1_hit;
-assign dbg_way0_dirty            = way0_dirty;
-assign dbg_way1_dirty            = way1_dirty;
-assign dbg_inv_needs_wr          = inv_needs_wr;
-assign dbg_wr_req_raw            = wr_req;
-assign dbg_wr_addr               = wr_addr;
-assign dbg_cacop_tlb_inv_dirty   = cacop_tlb_inv_dirty;
-assign dbg_cacop_dir_inv_dirty   = cacop_dir_inv_dirty;
-assign dbg_pending_way0_dirty    = pending_way0_dirty;
-assign dbg_pending_way1_dirty    = pending_way1_dirty;
-
 //refill
 assign rd_req  = rd_req_r;
-assign rd_type = 3'b100; // cache line burst
 assign rd_addr = {rq_tag, rq_index, 4'b0};
 
 // Byte-enable merge: blend CPU write data with AXI refill data per wstrb bits
@@ -793,176 +799,73 @@ assign refill_wdata_wr = {(({8{rq_wstrb[3]}} & rq_wdata[31:24]) | ({8{~rq_wstrb[
                           (({8{rq_wstrb[1]}} & rq_wdata[15: 8]) | ({8{~rq_wstrb[1]}} & ret_data[15: 8])),
                           (({8{rq_wstrb[0]}} & rq_wdata[ 7: 0]) | ({8{~rq_wstrb[0]}} & ret_data[ 7: 0]))};
 
-assign f_d0_b0 = (~replace_way_r & refill_bank_we[0]);
-assign f_d0_b1 = (~replace_way_r & refill_bank_we[1]);
-assign f_d0_b2 = (~replace_way_r & refill_bank_we[2]);
-assign f_d0_b3 = (~replace_way_r & refill_bank_we[3]);
-assign f_d1_b0 = ( replace_way_r & refill_bank_we[0]);
-assign f_d1_b1 = ( replace_way_r & refill_bank_we[1]);
-assign f_d1_b2 = ( replace_way_r & refill_bank_we[2]);
-assign f_d1_b3 = ( replace_way_r & refill_bank_we[3]);
-
-assign crt_tagv0_in = init_tagv0_we ? 21'b0
-                                    : {1'b1, rq_tag};
-assign crt_tagv1_in = init_tagv1_we ? 21'b0
-                                    : {1'b1, rq_tag};
-assign crt_tagv0_we = (main_state  == REFILL) &~replace_way_r
-                   || init_tagv0_we;
-assign crt_tagv1_we = (main_state  == REFILL) & replace_way_r
-                   || init_tagv1_we;
-
-//wr
-assign crt_d0_in = (write_state == WR_WRT) || (main_state == REFILL) & rq_op;
-assign crt_d0_we = (write_state == WR_WRT) & ~wb_way
-                || (main_state  == REFILL) & ~replace_way_r;
-assign crt_d1_in = (write_state == WR_WRT) || (main_state == REFILL) & rq_op;
-assign crt_d1_we = (write_state == WR_WRT) & wb_way
-                || (main_state  == REFILL) & replace_way_r;
-assign crt_data1_b0_in = (write_state == WR_WRT) ? wb_wdata
-                                                 : refill_wdata;
-assign crt_data1_b1_in = (write_state == WR_WRT) ? wb_wdata
-                                                 : refill_wdata;
-assign crt_data1_b2_in = (write_state == WR_WRT) ? wb_wdata
-                                                 : refill_wdata;
-assign crt_data1_b3_in = (write_state == WR_WRT) ? wb_wdata
-                                                 : refill_wdata;
-assign crt_data0_b0_in = (write_state == WR_WRT) ? wb_wdata
-                                                 : refill_wdata;
-assign crt_data0_b1_in = (write_state == WR_WRT) ? wb_wdata
-                                                 : refill_wdata;
-assign crt_data0_b2_in = (write_state == WR_WRT) ? wb_wdata
-                                                 : refill_wdata;
-assign crt_data0_b3_in = (write_state == WR_WRT) ? wb_wdata
-                                                 : refill_wdata;
-
-assign w_d0_b0 = ((write_state == WR_WRT) &~wb_way & (wb_bank == 2'b00));
-assign w_d0_b1 = ((write_state == WR_WRT) &~wb_way & (wb_bank == 2'b01));
-assign w_d0_b2 = ((write_state == WR_WRT) &~wb_way & (wb_bank == 2'b10));
-assign w_d0_b3 = ((write_state == WR_WRT) &~wb_way & (wb_bank == 2'b11));
-assign w_d1_b0 = ((write_state == WR_WRT) & wb_way & (wb_bank == 2'b00));
-assign w_d1_b1 = ((write_state == WR_WRT) & wb_way & (wb_bank == 2'b01));
-assign w_d1_b2 = ((write_state == WR_WRT) & wb_way & (wb_bank == 2'b10));
-assign w_d1_b3 = ((write_state == WR_WRT) & wb_way & (wb_bank == 2'b11));
-
-assign crt_data0_b0_wstrb = w_d0_b0 ? wb_wstrb
-                          : f_d0_b0 ? 4'b1111
-                                    : 4'b0;
-assign crt_data0_b1_wstrb = w_d0_b1 ? wb_wstrb
-                          : f_d0_b1 ? 4'b1111
-                                    : 4'b0;
-assign crt_data0_b2_wstrb = w_d0_b2 ? wb_wstrb
-                          : f_d0_b2 ? 4'b1111
-                                    : 4'b0;
-assign crt_data0_b3_wstrb = w_d0_b3 ? wb_wstrb
-                          : f_d0_b3 ? 4'b1111
-                                    : 4'b0;
-assign crt_data1_b0_wstrb = w_d1_b0 ? wb_wstrb
-                          : f_d1_b0 ? 4'b1111
-                                    : 4'b0;
-assign crt_data1_b1_wstrb = w_d1_b1 ? wb_wstrb
-                          : f_d1_b1 ? 4'b1111
-                                    : 4'b0;
-assign crt_data1_b2_wstrb = w_d1_b2 ? wb_wstrb
-                          : f_d1_b2 ? 4'b1111
-                                    : 4'b0;
-assign crt_data1_b3_wstrb = w_d1_b3 ? wb_wstrb
-                          : f_d1_b3 ? 4'b1111
-                                    : 4'b0;
-
 // storage module
-//tag[19:0]/v[20]
-TAGV_RAM cache_TAGV0(
-    .clka   (clk            ),
-    .addra  (crt_index      ),
-    .dina   (crt_tagv0_in   ),
-    .douta  (crt_tagv0_out  ),
-    .wea    (crt_tagv0_we   )
-);
-TAGV_RAM cache_TAGV1(
-    .clka   (clk            ),
-    .addra  (crt_index      ),
-    .dina   (crt_tagv1_in   ),
-    .douta  (crt_tagv1_out  ),
-    .wea    (crt_tagv1_we   )
-);
+// 每路way包含1份tagv、1份dirty和4个32-bit data bank。这里用generate生成，
+// 避免手写way0/way1、bank0..3时接错端口。
+genvar ram_way;
+genvar ram_bank;
+generate
+    for(ram_way = 0; ram_way < CACHE_WAYS; ram_way = ram_way + 1) begin : gen_cache_way
+        wire way_selected_by_wb      = (ram_way == 0) ? ~wb_way        : wb_way;
+        wire way_selected_by_refill  = (ram_way == 0) ? ~replace_way_r : replace_way_r;
+        wire init_tagv_we_for_way    = (ram_way == 0) ? init_tagv0_we  : init_tagv1_we;
 
-// cache dirty bit array
-cache_dirty_array cache_D0(
-    .clk    (clk            ),
-    .reset  (reset          ),
-    .addr   (crt_index      ),
-    .din    (crt_d0_in      ),
-    .dout   (crt_d0_out     ),
-    .we     (crt_d0_we      )
-);
-cache_dirty_array cache_D1(
-    .clk    (clk            ),
-    .reset  (reset          ),
-    .addr   (crt_index      ),
-    .din    (crt_d1_in      ),
-    .dout   (crt_d1_out     ),
-    .we     (crt_d1_we      )
-);
+        assign crt_tagv_in[ram_way*TAGV_WIDTH +: TAGV_WIDTH] =
+            init_tagv_we_for_way ? {TAGV_WIDTH{1'b0}} : {1'b1, rq_tag};
+        assign crt_tagv_we[ram_way] = ((main_state == REFILL) && way_selected_by_refill)
+                                    || init_tagv_we_for_way;
 
-//data bank
-DATA_BANK_RAM cache_DATA0_B0(
-    .clka   (clk                ),
-    .addra  (crt_index          ),
-    .dina   (crt_data0_b0_in    ),
-    .douta  (crt_data0_b0_out   ),
-    .wea    (crt_data0_b0_wstrb )
-    
-);
-DATA_BANK_RAM cache_DATA0_B1(
-    .clka   (clk                ),
-    .addra  (crt_index          ),
-    .dina   (crt_data0_b1_in    ),
-    .douta  (crt_data0_b1_out   ),
-    .wea    (crt_data0_b1_wstrb )
-);
-DATA_BANK_RAM cache_DATA0_B2(
-    .clka   (clk                ),
-    .addra  (crt_index          ),
-    .dina   (crt_data0_b2_in    ),
-    .douta  (crt_data0_b2_out   ),
-    .wea    (crt_data0_b2_wstrb )
-);
-DATA_BANK_RAM cache_DATA0_B3(
-    .clka   (clk                ),
-    .addra  (crt_index          ),
-    .dina   (crt_data0_b3_in    ),
-    .douta  (crt_data0_b3_out   ),
-    .wea    (crt_data0_b3_wstrb )
-);
+        assign crt_d_in[ram_way] = (write_state == WR_WRT)
+                                || ((main_state == REFILL) && rq_op);
+        assign crt_d_we[ram_way] = ((write_state == WR_WRT) && way_selected_by_wb)
+                                || ((main_state == REFILL) && way_selected_by_refill);
 
-DATA_BANK_RAM cache_DATA1_B0(
-    .clka   (clk                ),
-    .addra  (crt_index          ),
-    .dina   (crt_data1_b0_in    ),
-    .douta  (crt_data1_b0_out   ),
-    .wea    (crt_data1_b0_wstrb )
-);
-DATA_BANK_RAM cache_DATA1_B1(
-    .clka   (clk                ),
-    .addra  (crt_index          ),
-    .dina   (crt_data1_b1_in    ),
-    .douta  (crt_data1_b1_out   ),
-    .wea    (crt_data1_b1_wstrb )
-);
-DATA_BANK_RAM cache_DATA1_B2(
-    .clka   (clk                ),
-    .addra  (crt_index          ),
-    .dina   (crt_data1_b2_in    ),
-    .douta  (crt_data1_b2_out   ),
-    .wea    (crt_data1_b2_wstrb )
-);
-DATA_BANK_RAM cache_DATA1_B3(
-    .clka   (clk                ),
-    .addra  (crt_index          ),
-    .dina   (crt_data1_b3_in    ),
-    .douta  (crt_data1_b3_out   ),
-    .wea    (crt_data1_b3_wstrb )
-);
+        // tag[19:0]/v[20]
+        TAGV_RAM cache_TAGV(
+            .clka   (clk                                            ),
+            .addra  (crt_index                                      ),
+            .dina   (crt_tagv_in[ram_way*TAGV_WIDTH +: TAGV_WIDTH]  ),
+            .douta  (crt_tagv_out[ram_way*TAGV_WIDTH +: TAGV_WIDTH] ),
+            .wea    (crt_tagv_we[ram_way]                           )
+        );
+
+        cache_dirty_array cache_D(
+            .clk    (clk                  ),
+            .reset  (reset                ),
+            .addr   (crt_index            ),
+            .din    (crt_d_in[ram_way]    ),
+            .dout   (crt_d_out[ram_way]   ),
+            .we     (crt_d_we[ram_way]    )
+        );
+
+        for(ram_bank = 0; ram_bank < CACHE_BANKS; ram_bank = ram_bank + 1) begin : gen_data_bank
+            wire bank_selected_by_wb = (ram_bank == 0) ? (wb_bank == 2'b00)
+                                      : (ram_bank == 1) ? (wb_bank == 2'b01)
+                                      : (ram_bank == 2) ? (wb_bank == 2'b10)
+                                                        : (wb_bank == 2'b11);
+            wire bank_selected_by_refill = refill_bank_we[ram_bank];
+
+            assign hit_write_bank_we[ram_way*CACHE_BANKS + ram_bank] =
+                (write_state == WR_WRT) && way_selected_by_wb && bank_selected_by_wb;
+            assign refill_bank_we_expand[ram_way*CACHE_BANKS + ram_bank] =
+                way_selected_by_refill && bank_selected_by_refill;
+            assign crt_data_in[(ram_way*CACHE_BANKS + ram_bank)*DATA_WIDTH +: DATA_WIDTH] =
+                (write_state == WR_WRT) ? wb_wdata : refill_wdata;
+            assign crt_data_wstrb[(ram_way*CACHE_BANKS + ram_bank)*WSTRB_WIDTH +: WSTRB_WIDTH] =
+                hit_write_bank_we[ram_way*CACHE_BANKS + ram_bank]     ? wb_wstrb :
+                refill_bank_we_expand[ram_way*CACHE_BANKS + ram_bank] ? 4'b1111  :
+                                                                         4'b0000;
+
+            DATA_BANK_RAM cache_DATA(
+                .clka   (clk                                                                 ),
+                .addra  (crt_index                                                           ),
+                .dina   (crt_data_in[(ram_way*CACHE_BANKS + ram_bank)*DATA_WIDTH +: DATA_WIDTH]     ),
+                .douta  (crt_data_out[(ram_way*CACHE_BANKS + ram_bank)*DATA_WIDTH +: DATA_WIDTH]    ),
+                .wea    (crt_data_wstrb[(ram_way*CACHE_BANKS + ram_bank)*WSTRB_WIDTH +: WSTRB_WIDTH])
+            );
+        end
+    end
+endgenerate
 
 endmodule
 
