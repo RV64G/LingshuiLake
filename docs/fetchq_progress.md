@@ -253,7 +253,7 @@ New pair counters:
 - `pair_block_by_slot1_type`
 - `pair_block_by_other`
 
-Enable `MYCPU_ENABLE_PERF_COUNTER` and read `perf_debug_bus` as 32-bit slices. The lower 22 counters keep the Stage 1 positions; the 11 pair counters are appended above them:
+Enable `MYCPU_ENABLE_PERF_COUNTER` and read `perf_debug_bus` as 32-bit slices. Stage 5 extends the bus to 38 counters by inserting branch and cache-miss counters before the existing flush/request/Fetch Queue/pair counters:
 
 | Bits | Counter |
 | ---: | --- |
@@ -269,29 +269,34 @@ Enable `MYCPU_ENABLE_PERF_COUNTER` and read `perf_debug_bus` as 32-bit slices. T
 | `[319:288]` | `ex_wait_addr_ok` |
 | `[351:320]` | `ex_wait_md` |
 | `[383:352]` | `mem_wait_data_ok` |
-| `[415:384]` | `branch_flush` |
-| `[447:416]` | `wb_redirect` |
-| `[479:448]` | `inst_req_fire` |
-| `[511:480]` | `data_req_fire` |
-| `[543:512]` | `fetchq_push` |
-| `[575:544]` | `fetchq_pop` |
-| `[607:576]` | `fetchq_full_cycle` |
-| `[639:608]` | `fetchq_empty_cycle` |
-| `[671:640]` | `fetchq_flush` |
-| `[703:672]` | `fetchq_old_resp_drop` |
-| `[735:704]` | `pair_total` |
-| `[767:736]` | `pair_dual_eligible` |
-| `[799:768]` | `pair_block_by_raw` |
-| `[831:800]` | `pair_block_by_waw` |
-| `[863:832]` | `pair_block_by_branch` |
-| `[895:864]` | `pair_block_by_mem` |
-| `[927:896]` | `pair_block_by_csr_tlb` |
-| `[959:928]` | `pair_block_by_muldiv` |
-| `[991:960]` | `pair_block_by_exception_like` |
-| `[1023:992]` | `pair_block_by_slot1_type` |
-| `[1055:1024]` | `pair_block_by_other` |
+| `[415:384]` | `branch_count` |
+| `[447:416]` | `branch_mispredict_count` |
+| `[479:448]` | `icache_miss` |
+| `[511:480]` | `dcache_load_miss` |
+| `[543:512]` | `dcache_store_miss` |
+| `[575:544]` | `branch_flush` |
+| `[607:576]` | `wb_redirect` |
+| `[639:608]` | `inst_req_fire` |
+| `[671:640]` | `data_req_fire` |
+| `[703:672]` | `fetchq_push` |
+| `[735:704]` | `fetchq_pop` |
+| `[767:736]` | `fetchq_full_cycle` |
+| `[799:768]` | `fetchq_empty_cycle` |
+| `[831:800]` | `fetchq_flush` |
+| `[863:832]` | `fetchq_old_resp_drop` |
+| `[895:864]` | `pair_total` |
+| `[927:896]` | `pair_dual_eligible` |
+| `[959:928]` | `pair_block_by_raw` |
+| `[991:960]` | `pair_block_by_waw` |
+| `[1023:992]` | `pair_block_by_branch` |
+| `[1055:1024]` | `pair_block_by_mem` |
+| `[1087:1056]` | `pair_block_by_csr_tlb` |
+| `[1119:1088]` | `pair_block_by_muldiv` |
+| `[1151:1120]` | `pair_block_by_exception_like` |
+| `[1183:1152]` | `pair_block_by_slot1_type` |
+| `[1215:1184]` | `pair_block_by_other` |
 
-The current chiplab simulation top does not print `perf_debug_bus`, and `core_top` keeps it internal. To read these values without changing files outside `IP/myCPU`, use an ILA/debug probe on FPGA or a hierarchical simulator probe with `MYCPU_ENABLE_PERF_COUNTER` enabled. The default benchmark run keeps the macro off, so it proves no behavior regression but does not print pair-counter values.
+In simulation, compile with `-DMYCPU_ENABLE_PERF_COUNTER` and pass `+MYCPU_DUMP_PERF` to print `MYCPU_PERF key=value` lines from a non-synthesizable final block. The default benchmark run keeps the macro off, so it proves no behavior regression but does not print pair-counter values. On FPGA, the same bus can be sampled through an ILA/debug probe.
 
 ### Functional simulation
 
@@ -574,3 +579,116 @@ Conclusion: do not implement full dual issue yet. The only RTL path that stays i
 - full two-commit, dual memory issue, predictor multi-porting, and external Difftest/testbench changes are explicitly out of scope.
 
 The next implementation stage, if taken, should be limited to the Fetch Queue two-pop plus ID pair legality skeleton before adding a slot1 execute/writeback path.
+
+## Stage 5: performance feedback and next direction
+
+Base commit: `dba0288 docs: outline conservative dual-issue plan`.
+
+This stage adds the missing measurement path before choosing the next RTL direction:
+
+- branch count and branch mispredict count;
+- ICache miss count;
+- DCache load/store miss count;
+- `+MYCPU_DUMP_PERF` simulation printing for `MYCPU_ENABLE_PERF_COUNTER` builds.
+
+The print path is guarded by `MYCPU_ENABLE_PERF_COUNTER` and `ifndef SYNTHESIS`, so default synthesis/FPGA behavior is unchanged.
+
+Command:
+
+```sh
+./configure.sh --run dhrystone,coremark --disable-simu-trace
+make -B testbench VFLAGS='--top-module simu_top -DDIFFTEST_EN -DMYCPU_ENABLE_PERF_COUNTER -I/home/raychane/Desktop/chiplab/IP/myCPU/compat_include'
+make soft run TIME_LIMIT=200000000 RUN_FLAG='+MYCPU_DUMP_PERF'
+```
+
+Result: pass with Difftest enabled.
+
+Counter results:
+
+| Metric | Dhrystone | CoreMark |
+| --- | ---: | ---: |
+| cycle | 16016741 | 10148031 |
+| commit | 6019786 | 3891560 |
+| IPC | 0.375843 | 0.383479 |
+| branch_count | 2012648 | 1260719 |
+| branch_mispredict_count | 9461 | 15427 |
+| branch_mispredict_rate | 0.47% | 1.22% |
+| fetchq_empty_cycle | 138665 | 356792 |
+| fetchq_empty_rate | 0.87% | 3.52% |
+| fetchq_full_cycle | 5892550 | 3520017 |
+| fetchq_full_rate | 36.79% | 34.69% |
+| icache_miss | 2366 | 4981 |
+| dcache_load_miss | 394 | 340 |
+| dcache_store_miss | 1086 | 562 |
+| mem_stall_cycle (`mem_wait_data_ok`) | 3955983 | 2363279 |
+| mem_stall_rate | 24.70% | 23.29% |
+| if_stall_cycle (`if_wait_data + if_backpressure`) | 3951027 | 2396759 |
+| if_stall_rate | 24.67% | 23.62% |
+| pair_total | 6013083 | 3878358 |
+| pair_dual_eligible | 11313 | 64169 |
+| pair_dual_eligible_rate | 0.19% | 1.65% |
+| top pair blocker | memory / branch / RAW | memory / branch / RAW |
+
+Pair blocker counts:
+
+| Blocker | Dhrystone | CoreMark |
+| --- | ---: | ---: |
+| raw | 1974799 | 1203715 |
+| waw | 0 | 0 |
+| branch | 1997654 | 1242022 |
+| mem | 2017238 | 1318032 |
+| csr_tlb | 1286 | 1286 |
+| muldiv | 1186 | 18169 |
+| exception_like | 1 | 1 |
+| slot1_type | 9606 | 30964 |
+| other | 0 | 0 |
+
+### Default verification
+
+The default macro-off build was rerun after adding the counter ports and simulation-only dump path.
+
+Functional simulation:
+
+- command: `./configure.sh --run func/func_lab3,func/func_lab4,func/func_lab6,func/func_lab7,func/func_lab8,func/func_lab9,func/func_lab14,func/func_lab15,func/func_lab19,func/func_advance --disable-simu-trace`
+- build: `make -B testbench VFLAGS='--top-module simu_top -DDIFFTEST_EN -I/home/raychane/Desktop/chiplab/IP/myCPU/compat_include'`
+- run: `make soft run TIME_LIMIT=10000000`
+- result: pass with Difftest enabled.
+
+Default performance, macro off:
+
+| Benchmark | Score | Cycle | Instruction | IPC |
+| --- | ---: | ---: | ---: | ---: |
+| Dhrystone | 45475 Dhrystones/s | 16029215 | 5366038 | 0.334766 |
+| CoreMark | 1.892728 CoreMark/MHz | 10170340 | 3501088 | 0.344245 |
+
+These default results match Stage 3. The perf-counter build above is for diagnosis only and is not used as the macro-off performance comparison.
+
+Linux system simulation:
+
+- command: `./configure.sh --run linux --disable-simu-trace --disable-trace-comp --output-uart-info`
+- build: `make -B testbench VFLAGS='--top-module simu_top -I/home/raychane/Desktop/chiplab/IP/myCPU/compat_include'`
+- run: `timeout 300s make soft run TIME_LIMIT=500000000`
+- result: boot-progress pass. The 300 s window reached kernel logs through IPMI initialization (`ipmi_si: Unable to find any System Interface(s)`) and ended by timeout, with no early simulation error.
+
+Vivado implementation:
+
+- command: opened `fpga/nscscc-team/run_vivado/project/loongson.xpr`, reset `synth_1` and `impl_1`, then launched `impl_1 -to_step write_bitstream`.
+- result: pass. Bitstream generated at `fpga/nscscc-team/run_vivado/project/loongson.runs/impl_1/soc_top.bit`.
+- final timing: WNS `0.221 ns`, TNS `0.000 ns`, WHS `0.051 ns`, THS `0.000 ns`, setup failing endpoints `0`, hold failing endpoints `0`.
+- timing summary: all user specified timing constraints are met.
+
+### Judgment
+
+Do not proceed to full dual issue next.
+
+The conservative dual-issue opportunity rate is low: only `0.19%` on Dhrystone and `1.65%` on CoreMark. The main blockers are memory instructions, branches, and RAW dependencies. This means the current dynamic stream does not justify adding a second ALU, 4R register-file bandwidth, wider bypassing, and ordered slot1 writeback yet.
+
+The frontend is not the primary bottleneck now. Fetch Queue empty cycles are low to moderate, while Fetch Queue full cycles are high, so the frontend often has instructions ready and is waiting for the backend. ICache miss counts are also small relative to instruction requests.
+
+The strongest measured bottleneck is backend/memory dependence: `mem_wait_data_ok` is about `23%` to `25%` of cycles, and ID load-use stalls dominate `id_stall_total`. DCache miss counts are low, so this is more likely hit/handshake/load-use latency and memory-instruction density than raw cache miss rate.
+
+Fmax is not the immediate limiter for this stage: the latest routed implementation met timing with WNS `0.221 ns` and WHS `0.051 ns`.
+
+Recommended next direction: pause full dual issue and first split the memory/load-use bottleneck more precisely. The smallest useful next PR is a memory-stall breakdown counter set: load hit wait, load miss wait, store wait, CACOP wait, uncached wait, and load-use stall by producer stage. After that, optimize the dominant case, likely load-use forwarding/latency or DCache hit/handshake behavior.
+
+If dual issue must continue anyway, the minimum safe next PR is only the Fetch Queue two-peek plus ID pair-legality skeleton. It should still forbid slot1 execution and should only prove that the control boundary can decide one-pop vs two-pop cleanly.

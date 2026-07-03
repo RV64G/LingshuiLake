@@ -71,7 +71,10 @@ module cache #(
     output wire [31:0]  wr_addr,
     output wire [ 3:0]  wr_wstrb,
     output wire[127:0]  wr_data,
-    input  wire         wr_rdy
+    input  wire         wr_rdy,
+    output wire         perf_miss,
+    output wire         perf_load_miss,
+    output wire         perf_store_miss
     );
 wire        reset;
 assign reset = ~resetn;
@@ -760,6 +763,7 @@ assign wr_req  = replace_needs_wr || inv_needs_wr;
 // - maint_data_ok：CACOP INIT/INV/WBWAIT完成；给CACOP提交等待使用。
 // data_ok_f是跨拍保持用的完成脉冲，用cacop_mode_r判断它属于CPU refill还是维护操作。
 wire cache_maint_active      = |cacop_mode_r;
+wire lookup_miss             = lookup_data_ready & ~cache_hit & ~cache_maint_active;
 assign lookup_read_data_ok = lookup_data_ready & cache_hit & ~rq_op
                            & ~(cacop_mode_r[1] | cacop_mode_r[2]);
 wire init_maint_data_ok      = (main_state == INIT);
@@ -769,6 +773,9 @@ wire wbwait_maint_data_ok    = (main_state == WBWAIT) && wr_rdy;
 assign cpu_data_ok   = lookup_read_data_ok | (data_ok_f & ~cache_maint_active) | data_ok_w;
 assign maint_data_ok = init_maint_data_ok | inv_maint_data_ok | wbwait_maint_data_ok
                      | (data_ok_f & cache_maint_active);
+assign perf_miss       = lookup_miss;
+assign perf_load_miss  = lookup_miss & ~rq_op;
+assign perf_store_miss = lookup_miss &  rq_op;
 
 // Writeback address: {tag, index, 4'b0} of evicted/invalidated way
 wire [31:0] replace_wb_addr = replace_way_r ? way1_line_addr : way0_line_addr;

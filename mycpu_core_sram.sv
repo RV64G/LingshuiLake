@@ -16,6 +16,9 @@ module mycpu_core #
     input  wire [31:0] inst_sram_rdata  ,
     input  wire [31:0] inst_sram_rdata_next,
     input  wire        inst_sram_rdata_next_valid,
+    input  wire        perf_icache_miss,
+    input  wire        perf_dcache_load_miss,
+    input  wire        perf_dcache_store_miss,
     
     // 数据SRAM/cache接口
     output wire        data_sram_req    ,
@@ -64,6 +67,11 @@ reg [31:0] perf_id_stall_tlb_cnt;
 reg [31:0] perf_ex_wait_addr_ok_cnt;
 reg [31:0] perf_ex_wait_md_cnt;
 reg [31:0] perf_mem_wait_data_ok_cnt;
+reg [31:0] perf_branch_count_cnt;
+reg [31:0] perf_branch_mispredict_cnt;
+reg [31:0] perf_icache_miss_cnt;
+reg [31:0] perf_dcache_load_miss_cnt;
+reg [31:0] perf_dcache_store_miss_cnt;
 reg [31:0] perf_branch_flush_cnt;
 reg [31:0] perf_wb_redirect_cnt;
 reg [31:0] perf_inst_req_fire_cnt;
@@ -102,6 +110,11 @@ always @(posedge clk) begin
         perf_ex_wait_addr_ok_cnt     <= 32'b0;
         perf_ex_wait_md_cnt          <= 32'b0;
         perf_mem_wait_data_ok_cnt    <= 32'b0;
+        perf_branch_count_cnt        <= 32'b0;
+        perf_branch_mispredict_cnt   <= 32'b0;
+        perf_icache_miss_cnt         <= 32'b0;
+        perf_dcache_load_miss_cnt    <= 32'b0;
+        perf_dcache_store_miss_cnt   <= 32'b0;
         perf_branch_flush_cnt        <= 32'b0;
         perf_wb_redirect_cnt         <= 32'b0;
         perf_inst_req_fire_cnt       <= 32'b0;
@@ -138,6 +151,11 @@ always @(posedge clk) begin
         if (perf_ex_wait_addr_ok)          perf_ex_wait_addr_ok_cnt     <= perf_ex_wait_addr_ok_cnt + 32'b1;
         if (perf_ex_wait_md)               perf_ex_wait_md_cnt          <= perf_ex_wait_md_cnt + 32'b1;
         if (perf_mem_wait_data_ok)         perf_mem_wait_data_ok_cnt    <= perf_mem_wait_data_ok_cnt + 32'b1;
+        if (bpu_update.valid && bpu_update.is_branch) perf_branch_count_cnt <= perf_branch_count_cnt + 32'b1;
+        if (es_br_flush)                   perf_branch_mispredict_cnt   <= perf_branch_mispredict_cnt + 32'b1;
+        if (perf_icache_miss)              perf_icache_miss_cnt         <= perf_icache_miss_cnt + 32'b1;
+        if (perf_dcache_load_miss)         perf_dcache_load_miss_cnt    <= perf_dcache_load_miss_cnt + 32'b1;
+        if (perf_dcache_store_miss)        perf_dcache_store_miss_cnt   <= perf_dcache_store_miss_cnt + 32'b1;
         if (es_br_flush)                   perf_branch_flush_cnt        <= perf_branch_flush_cnt + 32'b1;
         if (wb_redirect_req)               perf_wb_redirect_cnt         <= perf_wb_redirect_cnt + 32'b1;
         if (perf_inst_req_fire)            perf_inst_req_fire_cnt       <= perf_inst_req_fire_cnt + 32'b1;
@@ -163,7 +181,7 @@ always @(posedge clk) begin
 end
 
 // perf_debug_bus按32位切片从低到高排列：
-// [ 31:  0] cycle，[63:32] commit，后续依次为IF/ID/EX/MEM/flush/请求/Fetch Queue/pair事件。
+// [ 31:  0] cycle，[63:32] commit，后续依次为IF/ID/EX/MEM/branch/cache/flush/请求/Fetch Queue/pair事件。
 assign perf_debug_bus = {
     perf_pair_block_by_other_cnt,
     perf_pair_block_by_slot1_type_cnt,
@@ -186,6 +204,11 @@ assign perf_debug_bus = {
     perf_inst_req_fire_cnt,
     perf_wb_redirect_cnt,
     perf_branch_flush_cnt,
+    perf_dcache_store_miss_cnt,
+    perf_dcache_load_miss_cnt,
+    perf_icache_miss_cnt,
+    perf_branch_mispredict_cnt,
+    perf_branch_count_cnt,
     perf_mem_wait_data_ok_cnt,
     perf_ex_wait_md_cnt,
     perf_ex_wait_addr_ok_cnt,
@@ -199,6 +222,58 @@ assign perf_debug_bus = {
     perf_commit_cnt,
     perf_cycle_cnt
 };
+
+`ifndef SYNTHESIS
+reg perf_dump_enabled;
+initial begin
+    perf_dump_enabled = $test$plusargs("MYCPU_DUMP_PERF");
+end
+
+final begin
+    if (perf_dump_enabled) begin
+        $display("MYCPU_PERF_BEGIN");
+        $display("MYCPU_PERF cycle=%0d", perf_cycle_cnt);
+        $display("MYCPU_PERF commit=%0d", perf_commit_cnt);
+        $display("MYCPU_PERF if_wait_data=%0d", perf_if_wait_data_cnt);
+        $display("MYCPU_PERF if_backpressure=%0d", perf_if_backpressure_cnt);
+        $display("MYCPU_PERF id_stall_total=%0d", perf_id_stall_total_cnt);
+        $display("MYCPU_PERF id_stall_load_use=%0d", perf_id_stall_load_use_cnt);
+        $display("MYCPU_PERF id_stall_ex_forward=%0d", perf_id_stall_ex_forward_cnt);
+        $display("MYCPU_PERF id_stall_csr=%0d", perf_id_stall_csr_cnt);
+        $display("MYCPU_PERF id_stall_tlb=%0d", perf_id_stall_tlb_cnt);
+        $display("MYCPU_PERF ex_wait_addr_ok=%0d", perf_ex_wait_addr_ok_cnt);
+        $display("MYCPU_PERF ex_wait_md=%0d", perf_ex_wait_md_cnt);
+        $display("MYCPU_PERF mem_wait_data_ok=%0d", perf_mem_wait_data_ok_cnt);
+        $display("MYCPU_PERF branch_count=%0d", perf_branch_count_cnt);
+        $display("MYCPU_PERF branch_mispredict_count=%0d", perf_branch_mispredict_cnt);
+        $display("MYCPU_PERF icache_miss=%0d", perf_icache_miss_cnt);
+        $display("MYCPU_PERF dcache_load_miss=%0d", perf_dcache_load_miss_cnt);
+        $display("MYCPU_PERF dcache_store_miss=%0d", perf_dcache_store_miss_cnt);
+        $display("MYCPU_PERF branch_flush=%0d", perf_branch_flush_cnt);
+        $display("MYCPU_PERF wb_redirect=%0d", perf_wb_redirect_cnt);
+        $display("MYCPU_PERF inst_req_fire=%0d", perf_inst_req_fire_cnt);
+        $display("MYCPU_PERF data_req_fire=%0d", perf_data_req_fire_cnt);
+        $display("MYCPU_PERF fetchq_push=%0d", perf_fetchq_push_cnt);
+        $display("MYCPU_PERF fetchq_pop=%0d", perf_fetchq_pop_cnt);
+        $display("MYCPU_PERF fetchq_full_cycle=%0d", perf_fetchq_full_cycle_cnt);
+        $display("MYCPU_PERF fetchq_empty_cycle=%0d", perf_fetchq_empty_cycle_cnt);
+        $display("MYCPU_PERF fetchq_flush=%0d", perf_fetchq_flush_cnt);
+        $display("MYCPU_PERF fetchq_old_resp_drop=%0d", perf_fetchq_old_resp_drop_cnt);
+        $display("MYCPU_PERF pair_total=%0d", perf_pair_total_cnt);
+        $display("MYCPU_PERF pair_dual_eligible=%0d", perf_pair_dual_eligible_cnt);
+        $display("MYCPU_PERF pair_block_by_raw=%0d", perf_pair_block_by_raw_cnt);
+        $display("MYCPU_PERF pair_block_by_waw=%0d", perf_pair_block_by_waw_cnt);
+        $display("MYCPU_PERF pair_block_by_branch=%0d", perf_pair_block_by_branch_cnt);
+        $display("MYCPU_PERF pair_block_by_mem=%0d", perf_pair_block_by_mem_cnt);
+        $display("MYCPU_PERF pair_block_by_csr_tlb=%0d", perf_pair_block_by_csr_tlb_cnt);
+        $display("MYCPU_PERF pair_block_by_muldiv=%0d", perf_pair_block_by_muldiv_cnt);
+        $display("MYCPU_PERF pair_block_by_exception_like=%0d", perf_pair_block_by_exception_like_cnt);
+        $display("MYCPU_PERF pair_block_by_slot1_type=%0d", perf_pair_block_by_slot1_type_cnt);
+        $display("MYCPU_PERF pair_block_by_other=%0d", perf_pair_block_by_other_cnt);
+        $display("MYCPU_PERF_END");
+    end
+end
+`endif
 `endif
 
 wire         ds_allowin;

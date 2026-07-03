@@ -189,6 +189,12 @@ wire [ 3:0]  cache_inst_offset;
 wire [31:0]  cache_inst_rdata ;
 wire [31:0]  cache_inst_rdata_next;
 wire         cache_inst_rdata_next_valid;
+wire         perf_icache_miss;
+wire         perf_icache_load_miss_unused;
+wire         perf_icache_store_miss_unused;
+wire         perf_dcache_miss_unused;
+wire         perf_dcache_load_miss;
+wire         perf_dcache_store_miss;
 
 // uncached/MMIO读返回后，先把目标数据放回MEM级按地址低位期望的字节lane。
 // 最终的符号/零扩展仍在MEM级统一完成。
@@ -381,6 +387,9 @@ mycpu_core cpu_core(
     .inst_sram_rdata  (cpu_inst_rdata  ),
     .inst_sram_rdata_next (cpu_inst_rdata_next),
     .inst_sram_rdata_next_valid(cpu_inst_rdata_next_valid),
+    .perf_icache_miss (perf_icache_miss),
+    .perf_dcache_load_miss (perf_dcache_load_miss),
+    .perf_dcache_store_miss(perf_dcache_store_miss),
     
     .data_sram_req    (cpu_data_req    ),
     .data_sram_wr     (cpu_data_wr     ),
@@ -450,7 +459,10 @@ cache #(.IS_ICACHE(1)) icache(
     .wr_addr  (cache_inst_wr_addr  ),
     .wr_wstrb (cache_inst_wr_wstrb ),
     .wr_data  (cache_inst_wr_data  ),
-    .wr_rdy   (cache_inst_wr_rdy   )
+    .wr_rdy   (cache_inst_wr_rdy   ),
+    .perf_miss(perf_icache_miss),
+    .perf_load_miss(perf_icache_load_miss_unused),
+    .perf_store_miss(perf_icache_store_miss_unused)
 );
 
 cache dcache(
@@ -489,7 +501,10 @@ cache dcache(
     .wr_addr  (dcache_bus_wr_addr  ),
     .wr_wstrb (dcache_bus_wr_wstrb ),
     .wr_data  (dcache_bus_wr_data  ),
-    .wr_rdy   (cache_data_wr_rdy   )
+    .wr_rdy   (cache_data_wr_rdy   ),
+    .perf_miss(perf_dcache_miss_unused),
+    .perf_load_miss(perf_dcache_load_miss),
+    .perf_store_miss(perf_dcache_store_miss)
 );
 
 endmodule
