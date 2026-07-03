@@ -188,3 +188,186 @@ Result: the run timed out at 300 seconds, but Linux printed kernel boot logs wit
 Fetch Queue v1 is functionally correct and timing-clean, but it does not improve Dhrystone/CoreMark. The likely reason is that this frontend still has only one outstanding ICache request and ID remains single-issue, so the queue mainly absorbs short ID backpressure instead of increasing steady-state supply.
 
 Next minimal stage should be conservative dual-issue opportunity counters near the Fetch Queue / ID input. Do not implement real dual issue yet. First count adjacent dynamic instruction pairs, classify block reasons, and decide whether dual issue, frontend supply, DCache/memory, or Fmax is the next real bottleneck.
+
+## Stage 2: Conservative dual-issue opportunity counters
+
+- Base commit: `ba01645` (`perf: add fetch queue after BPU v1 frontend`)
+- Branch: `perf/fetchq-after-bpu-v1`
+- Implementation scope:
+  - `id_stage.sv`: observe adjacent accepted instructions near the Fetch Queue -> ID boundary and classify conservative dual-issue blockers.
+  - `mycpu_core_sram.sv`: add pair counters and append them to `perf_debug_bus`.
+  - `mycpu_profile.vh`: expand `perf_debug_bus` to 33 32-bit counters.
+  - `docs/fetchq_progress.md`: record the counter definitions, bit mapping, and validation results.
+
+### Statistic placement
+
+The pair observer is in ID under `MYCPU_ENABLE_PERF_COUNTER`. It records the previous instruction accepted from `fs_to_ds_bus`, then compares it with the next instruction accepted by ID:
+
+```text
+pair_accept = fs_to_ds_valid && ds_allowin && !ds_flush_req
+pair_event  = pair_accept && pair_prev_valid
+```
+
+This counts adjacent dynamic instructions after frontend flush gating. It is intentionally observability-only: it does not make ID, EX, MEM, WB, Difftest, or commit wider. On reset or ID flush the saved previous slot is cleared, so wrong-path queue contents do not become counted pairs.
+
+This placement avoids a wider Fetch Queue data-path change just to observe the next entry. The limitation is that it samples adjacent instructions accepted by ID, not every pair that may temporarily coexist in the queue, and it does not count instructions that are flushed before ID accepts them.
+
+### Conservative legality rules
+
+A pair is counted as `pair_dual_eligible` only if:
+
+- slot0 is a simple integer ALU instruction;
+- slot1 is a simple integer ALU instruction;
+- slot0 and slot1 PCs are sequential;
+- slot0 is not branch/jump;
+- neither slot is load/store;
+- neither slot is CSR/TLB/CACOP/IBAR/DBAR;
+- neither slot is mul/div/mod;
+- neither slot is syscall/break/ertn/idle/invalid/fetch-exception;
+- there is no slot0 -> slot1 RAW;
+- there is no WAW.
+
+The simple ALU definition uses the existing decode result: `dec.alu`, excluding mul/div/mod, counter reads, CPUCFG, and invalid instructions.
+
+If a pair has multiple blockers, only one blocking counter is incremented. The priority is:
+
+```text
+branch > exception_like > csr_tlb > mem > muldiv > raw > waw > slot1_type > other
+```
+
+`branch` only checks slot0, matching the conservative rule that slot0 branch/jump prevents issuing slot1. A branch in slot1 is classified later as `slot1_type` unless a higher-priority blocker also applies. `other` currently covers cases such as non-sequential PCs or slot0 not being simple ALU after the higher-priority blockers are removed.
+
+### Added counters
+
+New pair counters:
+
+- `pair_total`
+- `pair_dual_eligible`
+- `pair_block_by_raw`
+- `pair_block_by_waw`
+- `pair_block_by_branch`
+- `pair_block_by_mem`
+- `pair_block_by_csr_tlb`
+- `pair_block_by_muldiv`
+- `pair_block_by_exception_like`
+- `pair_block_by_slot1_type`
+- `pair_block_by_other`
+
+Enable `MYCPU_ENABLE_PERF_COUNTER` and read `perf_debug_bus` as 32-bit slices. The lower 22 counters keep the Stage 1 positions; the 11 pair counters are appended above them:
+
+| Bits | Counter |
+| ---: | --- |
+| `[31:0]` | `cycle` |
+| `[63:32]` | `commit` |
+| `[95:64]` | `if_wait_data` |
+| `[127:96]` | `if_backpressure` |
+| `[159:128]` | `id_stall_total` |
+| `[191:160]` | `id_stall_load_use` |
+| `[223:192]` | `id_stall_ex_forward` |
+| `[255:224]` | `id_stall_csr` |
+| `[287:256]` | `id_stall_tlb` |
+| `[319:288]` | `ex_wait_addr_ok` |
+| `[351:320]` | `ex_wait_md` |
+| `[383:352]` | `mem_wait_data_ok` |
+| `[415:384]` | `branch_flush` |
+| `[447:416]` | `wb_redirect` |
+| `[479:448]` | `inst_req_fire` |
+| `[511:480]` | `data_req_fire` |
+| `[543:512]` | `fetchq_push` |
+| `[575:544]` | `fetchq_pop` |
+| `[607:576]` | `fetchq_full_cycle` |
+| `[639:608]` | `fetchq_empty_cycle` |
+| `[671:640]` | `fetchq_flush` |
+| `[703:672]` | `fetchq_old_resp_drop` |
+| `[735:704]` | `pair_total` |
+| `[767:736]` | `pair_dual_eligible` |
+| `[799:768]` | `pair_block_by_raw` |
+| `[831:800]` | `pair_block_by_waw` |
+| `[863:832]` | `pair_block_by_branch` |
+| `[895:864]` | `pair_block_by_mem` |
+| `[927:896]` | `pair_block_by_csr_tlb` |
+| `[959:928]` | `pair_block_by_muldiv` |
+| `[991:960]` | `pair_block_by_exception_like` |
+| `[1023:992]` | `pair_block_by_slot1_type` |
+| `[1055:1024]` | `pair_block_by_other` |
+
+The current chiplab simulation top does not print `perf_debug_bus`, and `core_top` keeps it internal. To read these values without changing files outside `IP/myCPU`, use an ILA/debug probe on FPGA or a hierarchical simulator probe with `MYCPU_ENABLE_PERF_COUNTER` enabled. The default benchmark run keeps the macro off, so it proves no behavior regression but does not print pair-counter values.
+
+### Functional simulation
+
+Command:
+
+```sh
+./configure.sh --run func/func_lab3,func/func_lab4,func/func_lab6,func/func_lab7,func/func_lab8,func/func_lab9,func/func_lab14,func/func_lab15,func/func_lab19,func/func_advance --disable-simu-trace
+make -B testbench VFLAGS='--top-module simu_top -DDIFFTEST_EN -I/home/raychane/Desktop/chiplab/IP/myCPU/compat_include'
+make soft run TIME_LIMIT=10000000
+```
+
+Result: pass. The selected functional tests reached end PC with Difftest enabled.
+
+The perf-counter configuration also compiles with:
+
+```sh
+make -B testbench VFLAGS='--top-module simu_top -DDIFFTEST_EN -DMYCPU_ENABLE_PERF_COUNTER -I/home/raychane/Desktop/chiplab/IP/myCPU/compat_include'
+```
+
+Result: pass. Verilator reports non-fatal warnings from existing sources plus unused decode fields in the pair-observer decode instances.
+
+### Performance simulation
+
+Command:
+
+```sh
+./configure.sh --run dhrystone,coremark --disable-simu-trace
+make -B testbench VFLAGS='--top-module simu_top -DDIFFTEST_EN -I/home/raychane/Desktop/chiplab/IP/myCPU/compat_include'
+make soft run TIME_LIMIT=200000000
+```
+
+Results:
+
+| Benchmark | Version | Score | Cycle | Instruction | IPC | Delta vs Stage 1 |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| Dhrystone | Fetch Queue | 43725 | 16032557 | 5362002 | 0.334445 | - |
+| Dhrystone | Pair counters | 43725 | 16032557 | 5362002 | 0.334445 | unchanged |
+| CoreMark/MHz | Fetch Queue | 1.667450 | 10255762 | 3499530 | 0.341226 | - |
+| CoreMark/MHz | Pair counters | 1.667450 | 10255762 | 3499530 | 0.341226 | unchanged |
+
+This stage is observability-only under a disabled-by-default macro, so no benchmark-speed improvement is expected in the default configuration.
+
+### Linux boot
+
+Command:
+
+```sh
+./configure.sh --run linux --disable-simu-trace --disable-trace-comp --output-uart-info
+make -B testbench VFLAGS='--top-module simu_top -I/home/raychane/Desktop/chiplab/IP/myCPU/compat_include'
+timeout 300s make soft run TIME_LIMIT=500000000
+```
+
+Result: the run timed out at 300 seconds, but Linux printed kernel boot logs without a design error before timeout. The log progressed through UART, CPU/cache probing, memory setup, RCU/devtmpfs, NETLINK/PF_ROUTE, PPS, clocksource switch, FS-Cache, PF_INET setup, and TCP/UDP protocol initialization.
+
+### Vivado implementation
+
+Command: reset `synth_1` and `impl_1`, then run `impl_1 -to_step write_bitstream` in `fpga/nscscc-team/run_vivado`. After implementation, run routed timing and utilization reports.
+
+Result: pass. Bitstream generated at `fpga/nscscc-team/run_vivado/project/loongson.runs/impl_1/soc_top.bit`.
+
+Timing summary:
+
+- WNS: `0.164 ns`
+- TNS: `0.000 ns`
+- WHS: `0.050 ns`
+- THS: `0.000 ns`
+- CPU clock WNS: `0.164 ns`
+- CPU clock WHS: `0.052 ns`
+
+All user specified timing constraints are met. The flow still reports existing implementation warnings around DDR/JTAG/debug IP, DSP multiplier pipelining, RAMB async-control checks, and cache TAGV high-fanout optimization. These are not introduced by the disabled-by-default pair counter logic.
+
+### Initial judgment
+
+This stage adds the counters needed to decide whether conservative dual issue is worth implementing, but the current default logs do not expose the pair values. Until those values are sampled from `perf_debug_bus`, the only proven conclusion is that the counter logic compiles and does not regress default functional or performance behavior.
+
+The next minimal step is not full dual issue. It is either:
+
+- sample `perf_debug_bus` through the existing FPGA/hierarchical debug path to get `pair_dual_eligible_rate` and blocker distribution; or
+- write the Stage 3 2-wide fetch feasibility analysis, including ICache return width, PC alignment, branch-in-first-slot handling, exception handling, and whether Fetch Queue entries should remain single-instruction or become packets.

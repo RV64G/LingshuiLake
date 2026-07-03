@@ -72,6 +72,17 @@ reg [31:0] perf_fetchq_full_cycle_cnt;
 reg [31:0] perf_fetchq_empty_cycle_cnt;
 reg [31:0] perf_fetchq_flush_cnt;
 reg [31:0] perf_fetchq_old_resp_drop_cnt;
+reg [31:0] perf_pair_total_cnt;
+reg [31:0] perf_pair_dual_eligible_cnt;
+reg [31:0] perf_pair_block_by_raw_cnt;
+reg [31:0] perf_pair_block_by_waw_cnt;
+reg [31:0] perf_pair_block_by_branch_cnt;
+reg [31:0] perf_pair_block_by_mem_cnt;
+reg [31:0] perf_pair_block_by_csr_tlb_cnt;
+reg [31:0] perf_pair_block_by_muldiv_cnt;
+reg [31:0] perf_pair_block_by_exception_like_cnt;
+reg [31:0] perf_pair_block_by_slot1_type_cnt;
+reg [31:0] perf_pair_block_by_other_cnt;
 
 wire perf_data_req_fire = data_sram_req && data_sram_addr_ok;
 
@@ -99,6 +110,17 @@ always @(posedge clk) begin
         perf_fetchq_empty_cycle_cnt  <= 32'b0;
         perf_fetchq_flush_cnt        <= 32'b0;
         perf_fetchq_old_resp_drop_cnt <= 32'b0;
+        perf_pair_total_cnt          <= 32'b0;
+        perf_pair_dual_eligible_cnt  <= 32'b0;
+        perf_pair_block_by_raw_cnt   <= 32'b0;
+        perf_pair_block_by_waw_cnt   <= 32'b0;
+        perf_pair_block_by_branch_cnt <= 32'b0;
+        perf_pair_block_by_mem_cnt   <= 32'b0;
+        perf_pair_block_by_csr_tlb_cnt <= 32'b0;
+        perf_pair_block_by_muldiv_cnt <= 32'b0;
+        perf_pair_block_by_exception_like_cnt <= 32'b0;
+        perf_pair_block_by_slot1_type_cnt <= 32'b0;
+        perf_pair_block_by_other_cnt <= 32'b0;
     end
     else begin
         perf_cycle_cnt <= perf_cycle_cnt + 32'b1;
@@ -124,12 +146,34 @@ always @(posedge clk) begin
         if (perf_fetchq_empty_cycle)        perf_fetchq_empty_cycle_cnt  <= perf_fetchq_empty_cycle_cnt + 32'b1;
         if (perf_fetchq_flush)              perf_fetchq_flush_cnt        <= perf_fetchq_flush_cnt + 32'b1;
         if (perf_fetchq_old_resp_drop)      perf_fetchq_old_resp_drop_cnt <= perf_fetchq_old_resp_drop_cnt + 32'b1;
+        if (perf_pair_total)                perf_pair_total_cnt          <= perf_pair_total_cnt + 32'b1;
+        if (perf_pair_dual_eligible)        perf_pair_dual_eligible_cnt  <= perf_pair_dual_eligible_cnt + 32'b1;
+        if (perf_pair_block_by_raw)         perf_pair_block_by_raw_cnt   <= perf_pair_block_by_raw_cnt + 32'b1;
+        if (perf_pair_block_by_waw)         perf_pair_block_by_waw_cnt   <= perf_pair_block_by_waw_cnt + 32'b1;
+        if (perf_pair_block_by_branch)      perf_pair_block_by_branch_cnt <= perf_pair_block_by_branch_cnt + 32'b1;
+        if (perf_pair_block_by_mem)         perf_pair_block_by_mem_cnt   <= perf_pair_block_by_mem_cnt + 32'b1;
+        if (perf_pair_block_by_csr_tlb)     perf_pair_block_by_csr_tlb_cnt <= perf_pair_block_by_csr_tlb_cnt + 32'b1;
+        if (perf_pair_block_by_muldiv)      perf_pair_block_by_muldiv_cnt <= perf_pair_block_by_muldiv_cnt + 32'b1;
+        if (perf_pair_block_by_exception_like) perf_pair_block_by_exception_like_cnt <= perf_pair_block_by_exception_like_cnt + 32'b1;
+        if (perf_pair_block_by_slot1_type)  perf_pair_block_by_slot1_type_cnt <= perf_pair_block_by_slot1_type_cnt + 32'b1;
+        if (perf_pair_block_by_other)       perf_pair_block_by_other_cnt <= perf_pair_block_by_other_cnt + 32'b1;
     end
 end
 
 // perf_debug_bus按32位切片从低到高排列：
-// [ 31:  0] cycle，[63:32] commit，后续依次为IF/ID/EX/MEM/flush/请求/Fetch Queue事件。
+// [ 31:  0] cycle，[63:32] commit，后续依次为IF/ID/EX/MEM/flush/请求/Fetch Queue/pair事件。
 assign perf_debug_bus = {
+    perf_pair_block_by_other_cnt,
+    perf_pair_block_by_slot1_type_cnt,
+    perf_pair_block_by_exception_like_cnt,
+    perf_pair_block_by_muldiv_cnt,
+    perf_pair_block_by_csr_tlb_cnt,
+    perf_pair_block_by_mem_cnt,
+    perf_pair_block_by_branch_cnt,
+    perf_pair_block_by_waw_cnt,
+    perf_pair_block_by_raw_cnt,
+    perf_pair_dual_eligible_cnt,
+    perf_pair_total_cnt,
     perf_fetchq_old_resp_drop_cnt,
     perf_fetchq_flush_cnt,
     perf_fetchq_empty_cycle_cnt,
@@ -173,6 +217,17 @@ wire         perf_fetchq_full_cycle;
 wire         perf_fetchq_empty_cycle;
 wire         perf_fetchq_flush;
 wire         perf_fetchq_old_resp_drop;
+wire         perf_pair_total;
+wire         perf_pair_dual_eligible;
+wire         perf_pair_block_by_raw;
+wire         perf_pair_block_by_waw;
+wire         perf_pair_block_by_branch;
+wire         perf_pair_block_by_mem;
+wire         perf_pair_block_by_csr_tlb;
+wire         perf_pair_block_by_muldiv;
+wire         perf_pair_block_by_exception_like;
+wire         perf_pair_block_by_slot1_type;
+wire         perf_pair_block_by_other;
 wire         perf_id_stall_total;
 wire         perf_id_stall_load_use;
 wire         perf_id_stall_ex_forward;
@@ -602,7 +657,18 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
 	    .perf_id_stall_load_use  (perf_id_stall_load_use  ),
 	    .perf_id_stall_ex_forward(perf_id_stall_ex_forward),
 	    .perf_id_stall_csr       (perf_id_stall_csr       ),
-	    .perf_id_stall_tlb       (perf_id_stall_tlb       )
+	    .perf_id_stall_tlb       (perf_id_stall_tlb       ),
+	    .perf_pair_total         (perf_pair_total         ),
+	    .perf_pair_dual_eligible (perf_pair_dual_eligible ),
+	    .perf_pair_block_by_raw  (perf_pair_block_by_raw  ),
+	    .perf_pair_block_by_waw  (perf_pair_block_by_waw  ),
+	    .perf_pair_block_by_branch(perf_pair_block_by_branch),
+	    .perf_pair_block_by_mem  (perf_pair_block_by_mem  ),
+	    .perf_pair_block_by_csr_tlb(perf_pair_block_by_csr_tlb),
+	    .perf_pair_block_by_muldiv(perf_pair_block_by_muldiv),
+	    .perf_pair_block_by_exception_like(perf_pair_block_by_exception_like),
+	    .perf_pair_block_by_slot1_type(perf_pair_block_by_slot1_type),
+	    .perf_pair_block_by_other(perf_pair_block_by_other)
 `endif
 	);
 // EX级

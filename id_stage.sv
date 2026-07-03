@@ -104,7 +104,18 @@ module id_stage #
     output wire         perf_id_stall_load_use,
     output wire         perf_id_stall_ex_forward,
     output wire         perf_id_stall_csr,
-    output wire         perf_id_stall_tlb
+    output wire         perf_id_stall_tlb,
+    output wire         perf_pair_total,
+    output wire         perf_pair_dual_eligible,
+    output wire         perf_pair_block_by_raw,
+    output wire         perf_pair_block_by_waw,
+    output wire         perf_pair_block_by_branch,
+    output wire         perf_pair_block_by_mem,
+    output wire         perf_pair_block_by_csr_tlb,
+    output wire         perf_pair_block_by_muldiv,
+    output wire         perf_pair_block_by_exception_like,
+    output wire         perf_pair_block_by_slot1_type,
+    output wire         perf_pair_block_by_other
 `endif
 );
 
@@ -411,6 +422,183 @@ assign perf_id_stall_tlb        = ds_valid && !ds_flush_req && !load_use_data_wa
                                 && !mem_addr_or_store_data_wait_ex_forward && !csr_stall
                                 && tlb_stall;
 assign perf_id_stall_total      = ds_valid && !ds_ready_go && !ds_flush_req;
+
+// Conservative dual-issue opportunity observation at the Fetch Queue -> ID boundary.
+// It only counts adjacent instructions that are accepted by ID after frontend flush gating.
+fs_to_ds_bus_t pair_prev_bus;
+reg            pair_prev_valid;
+
+wire pair_accept = fs_to_ds_valid && ds_allowin && !ds_flush_req;
+wire pair_event  = pair_accept && pair_prev_valid;
+
+decode_fields_t pair_slot0_fields;
+decode_inst_t   pair_slot0_inst_dec;
+decode_ctrl_t   pair_slot0_ctrl;
+decode_info_t   pair_slot0_dec;
+decode_fields_t pair_slot1_fields;
+decode_inst_t   pair_slot1_inst_dec;
+decode_ctrl_t   pair_slot1_ctrl;
+decode_info_t   pair_slot1_dec;
+
+decode_unit u_pair_slot0_decode(
+    .inst     (pair_prev_bus.inst),
+    .fields   (pair_slot0_fields),
+    .inst_dec (pair_slot0_inst_dec),
+    .ctrl     (pair_slot0_ctrl),
+    .dec      (pair_slot0_dec)
+);
+
+decode_unit u_pair_slot1_decode(
+    .inst     (fs_to_ds_bus.inst),
+    .fields   (pair_slot1_fields),
+    .inst_dec (pair_slot1_inst_dec),
+    .ctrl     (pair_slot1_ctrl),
+    .dec      (pair_slot1_dec)
+);
+
+wire pair_slot0_fetch_ex = pair_prev_bus.error_faddr | pair_prev_bus.vaddr_ex;
+wire pair_slot1_fetch_ex = fs_to_ds_bus.error_faddr | fs_to_ds_bus.vaddr_ex;
+wire pair_pc_sequential  = (fs_to_ds_bus.pc == (pair_prev_bus.pc + 32'h4));
+
+wire pair_slot0_muldiv = pair_slot0_inst_dec.mul_w | pair_slot0_inst_dec.mulh_w
+                       | pair_slot0_inst_dec.mulh_wu | pair_slot0_inst_dec.div_w
+                       | pair_slot0_inst_dec.mod_w | pair_slot0_inst_dec.div_wu
+                       | pair_slot0_inst_dec.mod_wu;
+wire pair_slot1_muldiv = pair_slot1_inst_dec.mul_w | pair_slot1_inst_dec.mulh_w
+                       | pair_slot1_inst_dec.mulh_wu | pair_slot1_inst_dec.div_w
+                       | pair_slot1_inst_dec.mod_w | pair_slot1_inst_dec.div_wu
+                       | pair_slot1_inst_dec.mod_wu;
+
+wire pair_slot0_simple_alu = pair_slot0_dec.alu && !pair_slot0_muldiv
+                           && !pair_slot0_dec.counter && !pair_slot0_inst_dec.cpucfg
+                           && pair_slot0_dec.valid_inst;
+wire pair_slot1_simple_alu = pair_slot1_dec.alu && !pair_slot1_muldiv
+                           && !pair_slot1_dec.counter && !pair_slot1_inst_dec.cpucfg
+                           && pair_slot1_dec.valid_inst;
+
+wire pair_slot0_exception_like = pair_slot0_dec.exception | pair_slot0_inst_dec.idle
+                               | !pair_slot0_dec.valid_inst | pair_slot0_fetch_ex;
+wire pair_slot1_exception_like = pair_slot1_dec.exception | pair_slot1_inst_dec.idle
+                               | !pair_slot1_dec.valid_inst | pair_slot1_fetch_ex;
+wire pair_slot0_csr_tlb = pair_slot0_dec.csr | pair_slot0_dec.tlb
+                        | pair_slot0_dec.cache | pair_slot0_dec.barrier;
+wire pair_slot1_csr_tlb = pair_slot1_dec.csr | pair_slot1_dec.tlb
+                        | pair_slot1_dec.cache | pair_slot1_dec.barrier;
+
+wire pair_slot0_gr_we = !pair_slot0_dec.store_no_result
+                      && !(pair_slot0_inst_dec.b | pair_slot0_dec.branch_cmp)
+                      && !(pair_slot0_inst_dec.syscall | pair_slot0_inst_dec.break_op
+                         | pair_slot0_inst_dec.ertn | pair_slot0_inst_dec.idle
+                         | !pair_slot0_dec.valid_inst | pair_slot0_fetch_ex)
+                      && !(pair_slot0_dec.tlb | pair_slot0_inst_dec.cacop
+                         | pair_slot0_dec.barrier | pair_slot0_inst_dec.preld);
+wire pair_slot1_gr_we = !pair_slot1_dec.store_no_result
+                      && !(pair_slot1_inst_dec.b | pair_slot1_dec.branch_cmp)
+                      && !(pair_slot1_inst_dec.syscall | pair_slot1_inst_dec.break_op
+                         | pair_slot1_inst_dec.ertn | pair_slot1_inst_dec.idle
+                         | !pair_slot1_dec.valid_inst | pair_slot1_fetch_ex)
+                      && !(pair_slot1_dec.tlb | pair_slot1_inst_dec.cacop
+                         | pair_slot1_dec.barrier | pair_slot1_inst_dec.preld);
+
+wire [4:0] pair_slot0_dest = pair_slot0_inst_dec.bl ? 5'd1
+                           : pair_slot0_gr_we ? (pair_slot0_inst_dec.rdcntid
+                                                ? pair_slot0_fields.rj
+                                                : pair_slot0_fields.rd)
+                                               : 5'd0;
+wire [4:0] pair_slot1_dest = pair_slot1_inst_dec.bl ? 5'd1
+                           : pair_slot1_gr_we ? (pair_slot1_inst_dec.rdcntid
+                                                ? pair_slot1_fields.rj
+                                                : pair_slot1_fields.rd)
+                                               : 5'd0;
+
+wire pair_slot1_uses_rj = pair_slot1_dec.alu_reg | pair_slot1_dec.alu_imm_rj
+                        | pair_slot1_dec.mem | pair_slot1_dec.cache
+                        | pair_slot1_dec.branch_cmp | pair_slot1_inst_dec.jirl
+                        | pair_slot1_inst_dec.csrxchg | pair_slot1_inst_dec.invtlb;
+wire pair_slot1_uses_rk = pair_slot1_dec.alu_reg | pair_slot1_inst_dec.invtlb;
+wire pair_slot1_uses_rd = pair_slot1_dec.rd_source;
+
+wire pair_raw = pair_slot0_gr_we && (pair_slot0_dest != 5'd0)
+              && ((pair_slot1_uses_rj && (pair_slot1_fields.rj == pair_slot0_dest))
+               || (pair_slot1_uses_rk && (pair_slot1_fields.rk == pair_slot0_dest))
+               || (pair_slot1_uses_rd && (pair_slot1_fields.rd == pair_slot0_dest)));
+wire pair_waw = pair_slot0_gr_we && pair_slot1_gr_we && (pair_slot0_dest != 5'd0)
+              && (pair_slot0_dest == pair_slot1_dest);
+
+wire pair_block_branch = pair_event && pair_slot0_dec.branch;
+wire pair_block_exception_like = pair_event && !pair_slot0_dec.branch
+                               && (pair_slot0_exception_like | pair_slot1_exception_like);
+wire pair_block_csr_tlb = pair_event && !pair_slot0_dec.branch
+                        && !(pair_slot0_exception_like | pair_slot1_exception_like)
+                        && (pair_slot0_csr_tlb | pair_slot1_csr_tlb);
+wire pair_block_mem = pair_event && !pair_slot0_dec.branch
+                    && !(pair_slot0_exception_like | pair_slot1_exception_like)
+                    && !(pair_slot0_csr_tlb | pair_slot1_csr_tlb)
+                    && (pair_slot0_dec.mem | pair_slot1_dec.mem);
+wire pair_block_muldiv = pair_event && !pair_slot0_dec.branch
+                       && !(pair_slot0_exception_like | pair_slot1_exception_like)
+                       && !(pair_slot0_csr_tlb | pair_slot1_csr_tlb)
+                       && !(pair_slot0_dec.mem | pair_slot1_dec.mem)
+                       && (pair_slot0_muldiv | pair_slot1_muldiv);
+wire pair_block_raw = pair_event && !pair_slot0_dec.branch
+                    && !(pair_slot0_exception_like | pair_slot1_exception_like)
+                    && !(pair_slot0_csr_tlb | pair_slot1_csr_tlb)
+                    && !(pair_slot0_dec.mem | pair_slot1_dec.mem)
+                    && !(pair_slot0_muldiv | pair_slot1_muldiv)
+                    && pair_raw;
+wire pair_block_waw = pair_event && !pair_slot0_dec.branch
+                    && !(pair_slot0_exception_like | pair_slot1_exception_like)
+                    && !(pair_slot0_csr_tlb | pair_slot1_csr_tlb)
+                    && !(pair_slot0_dec.mem | pair_slot1_dec.mem)
+                    && !(pair_slot0_muldiv | pair_slot1_muldiv)
+                    && !pair_raw && pair_waw;
+wire pair_block_slot1_type = pair_event && !pair_slot0_dec.branch
+                           && !(pair_slot0_exception_like | pair_slot1_exception_like)
+                           && !(pair_slot0_csr_tlb | pair_slot1_csr_tlb)
+                           && !(pair_slot0_dec.mem | pair_slot1_dec.mem)
+                           && !(pair_slot0_muldiv | pair_slot1_muldiv)
+                           && !pair_raw && !pair_waw
+                           && !pair_slot1_simple_alu;
+wire pair_block_other = pair_event && !pair_slot0_dec.branch
+                      && !(pair_slot0_exception_like | pair_slot1_exception_like)
+                      && !(pair_slot0_csr_tlb | pair_slot1_csr_tlb)
+                      && !(pair_slot0_dec.mem | pair_slot1_dec.mem)
+                      && !(pair_slot0_muldiv | pair_slot1_muldiv)
+                      && !pair_raw && !pair_waw
+                      && pair_slot1_simple_alu
+                      && (!pair_slot0_simple_alu || !pair_pc_sequential);
+
+assign perf_pair_total                   = pair_event;
+assign perf_pair_block_by_branch         = pair_block_branch;
+assign perf_pair_block_by_exception_like = pair_block_exception_like;
+assign perf_pair_block_by_csr_tlb        = pair_block_csr_tlb;
+assign perf_pair_block_by_mem            = pair_block_mem;
+assign perf_pair_block_by_muldiv         = pair_block_muldiv;
+assign perf_pair_block_by_raw            = pair_block_raw;
+assign perf_pair_block_by_waw            = pair_block_waw;
+assign perf_pair_block_by_slot1_type     = pair_block_slot1_type;
+assign perf_pair_block_by_other          = pair_block_other;
+assign perf_pair_dual_eligible           = pair_event
+                                         && pair_slot0_simple_alu
+                                         && pair_slot1_simple_alu
+                                         && pair_pc_sequential
+                                         && !pair_slot0_dec.branch
+                                         && !(pair_slot0_exception_like | pair_slot1_exception_like)
+                                         && !(pair_slot0_csr_tlb | pair_slot1_csr_tlb)
+                                         && !(pair_slot0_dec.mem | pair_slot1_dec.mem)
+                                         && !(pair_slot0_muldiv | pair_slot1_muldiv)
+                                         && !pair_raw && !pair_waw;
+
+always @(posedge clk) begin
+    if (reset || ds_flush_req) begin
+        pair_prev_valid <= 1'b0;
+        pair_prev_bus   <= '{default: '0};
+    end
+    else if (pair_accept) begin
+        pair_prev_valid <= 1'b1;
+        pair_prev_bus   <= fs_to_ds_bus;
+    end
+end
 `endif
 
 // 写回/CSR控制依赖异常优先级，必须放在ds_ex/error_inst/inst_priv_err之后生成。
