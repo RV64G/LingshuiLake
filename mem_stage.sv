@@ -41,7 +41,11 @@ module mem_stage(
     output wire                        perf_uncached_wait_data_ok,
     output wire                        perf_store_wait_total,
     output wire                        perf_ms_load_cached,
-    output wire                        perf_ms_load_uncached
+    output wire                        perf_ms_load_uncached,
+    output wire                        perf_io_confreg_wait,
+    output wire                        perf_io_timer_wait,
+    output wire                        perf_io_uart_wait,
+    output wire                        perf_io_other_wait
 `endif
 );
 
@@ -175,6 +179,14 @@ assign perf_mem_wait_data_ok = ms_valid && (ms_sram_req | cacop_valid)
 wire perf_mem_data_wait = perf_mem_wait_data_ok;
 wire perf_mem_load_wait = perf_mem_data_wait && ms_sram_req && ms_res_from_mem;
 wire perf_mem_store_wait = perf_mem_data_wait && ms_sram_req && !ms_res_from_mem;
+wire perf_ms_addr_timer = ms_st_vaddr[31:12] == 20'hbfafe;
+wire perf_ms_addr_uart = (ms_st_vaddr[31:4] == 28'hbfe001e)
+                      || (ms_st_vaddr[31:4] == 28'hbfafff1);
+wire perf_ms_addr_confreg = (ms_st_vaddr[31:16] == 16'hbfaf)
+                         && !perf_ms_addr_timer && !perf_ms_addr_uart;
+wire perf_ms_addr_io = ms_st_vaddr[31:24] == 8'hbf;
+wire perf_ms_addr_io_other = perf_ms_addr_io
+                          && !perf_ms_addr_confreg && !perf_ms_addr_timer && !perf_ms_addr_uart;
 assign perf_data_req_wait_data_ok = perf_mem_data_wait && ms_sram_req;
 assign perf_load_wait_data_ok     = perf_mem_load_wait;
 assign perf_store_wait_data_ok    = perf_mem_store_wait;
@@ -182,6 +194,10 @@ assign perf_uncached_wait_data_ok = perf_mem_data_wait && ms_sram_req && !ms_dat
 assign perf_store_wait_total      = perf_mem_store_wait;
 assign perf_ms_load_cached        = ms_valid && ms_sram_req && ms_res_from_mem && ms_data_mem_type;
 assign perf_ms_load_uncached      = ms_valid && ms_sram_req && ms_res_from_mem && !ms_data_mem_type;
+assign perf_io_confreg_wait       = perf_mem_data_wait && ms_sram_req && perf_ms_addr_confreg;
+assign perf_io_timer_wait         = perf_mem_data_wait && ms_sram_req && perf_ms_addr_timer;
+assign perf_io_uart_wait          = perf_mem_data_wait && ms_sram_req && perf_ms_addr_uart;
+assign perf_io_other_wait         = perf_mem_data_wait && ms_sram_req && perf_ms_addr_io_other;
 `endif
 
 always @(posedge clk) begin

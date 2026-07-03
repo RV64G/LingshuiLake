@@ -111,7 +111,16 @@ module exe_stage #
     output wire         perf_load_uncached_other,
     output wire         perf_load_cached_direct,
     output wire         perf_load_cached_dmw,
-    output wire         perf_load_cached_tlb
+    output wire         perf_load_cached_tlb,
+    output wire         perf_timer_load_req,
+    output wire         perf_io_confreg_load_req,
+    output wire         perf_io_confreg_store_req,
+    output wire         perf_io_timer_load_req,
+    output wire         perf_io_timer_store_req,
+    output wire         perf_io_uart_load_req,
+    output wire         perf_io_uart_store_req,
+    output wire         perf_io_other_load_req,
+    output wire         perf_io_other_store_req
 `endif
 );
 reg         es_valid      ;
@@ -381,6 +390,13 @@ wire perf_lsu_store_accept         = perf_lsu_accept && data_store_active && !ca
 wire perf_data_trans_dmw           = data_trans_dmw0 | data_trans_dmw1;
 wire perf_data_trans_other         = ~(data_trans_direct | perf_data_trans_dmw | data_trans_tlb);
 wire [15:0] perf_data_addr_bucket  = 16'h0001 << data_access_vaddr[31:28];
+wire perf_addr_timer               = data_access_vaddr[31:12] == 20'hbfafe;
+wire perf_addr_uart                = (data_access_vaddr[31:4] == 28'hbfe001e)
+                                  || (data_access_vaddr[31:4] == 28'hbfafff1);
+wire perf_addr_confreg             = (data_access_vaddr[31:16] == 16'hbfaf)
+                                  && !perf_addr_timer && !perf_addr_uart;
+wire perf_addr_io                  = data_access_vaddr[31:24] == 8'hbf;
+wire perf_addr_io_other            = perf_addr_io && !perf_addr_confreg && !perf_addr_timer && !perf_addr_uart;
 assign perf_load_cached_bucket     = {16{perf_lsu_load_accept &&  data_mem_type}} & perf_data_addr_bucket;
 assign perf_load_uncached_bucket   = {16{perf_lsu_load_accept && !data_mem_type}} & perf_data_addr_bucket;
 assign perf_store_cached_bucket    = {16{perf_lsu_store_accept &&  data_mem_type}} & perf_data_addr_bucket;
@@ -392,6 +408,15 @@ assign perf_load_uncached_other    = perf_lsu_load_accept && !data_mem_type && p
 assign perf_load_cached_direct     = perf_lsu_load_accept &&  data_mem_type && data_trans_direct;
 assign perf_load_cached_dmw        = perf_lsu_load_accept &&  data_mem_type && perf_data_trans_dmw;
 assign perf_load_cached_tlb        = perf_lsu_load_accept &&  data_mem_type && data_trans_tlb;
+assign perf_timer_load_req         = perf_lsu_load_accept && perf_addr_timer;
+assign perf_io_confreg_load_req    = perf_lsu_load_accept && perf_addr_confreg;
+assign perf_io_confreg_store_req   = perf_lsu_store_accept && perf_addr_confreg;
+assign perf_io_timer_load_req      = perf_lsu_load_accept && perf_addr_timer;
+assign perf_io_timer_store_req     = perf_lsu_store_accept && perf_addr_timer;
+assign perf_io_uart_load_req       = perf_lsu_load_accept && perf_addr_uart;
+assign perf_io_uart_store_req      = perf_lsu_store_accept && perf_addr_uart;
+assign perf_io_other_load_req      = perf_lsu_load_accept && perf_addr_io_other;
+assign perf_io_other_store_req     = perf_lsu_store_accept && perf_addr_io_other;
 `endif
 
 always @(posedge clk) begin
