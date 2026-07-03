@@ -149,6 +149,18 @@ reg [31:0] perf_store_cached_miss_wait_cnt;
 reg [31:0] perf_store_uncached_wait_cnt;
 reg [31:0] perf_store_blocked_by_cache_busy_cnt;
 reg [31:0] perf_store_blocked_by_writeback_cnt;
+reg [31:0] perf_load_uncached_direct_cnt;
+reg [31:0] perf_load_uncached_dmw_cnt;
+reg [31:0] perf_load_uncached_tlb_cnt;
+reg [31:0] perf_load_uncached_other_cnt;
+reg [31:0] perf_load_cached_direct_cnt;
+reg [31:0] perf_load_cached_dmw_cnt;
+reg [31:0] perf_load_cached_tlb_cnt;
+reg [31:0] perf_load_cached_bucket_cnt [0:15];
+reg [31:0] perf_load_uncached_bucket_cnt [0:15];
+reg [31:0] perf_store_cached_bucket_cnt [0:15];
+reg [31:0] perf_store_uncached_bucket_cnt [0:15];
+integer perf_bucket_i;
 
 wire perf_data_req_fire = data_sram_req && data_sram_addr_ok;
 
@@ -234,6 +246,19 @@ always @(posedge clk) begin
         perf_store_uncached_wait_cnt <= 32'b0;
         perf_store_blocked_by_cache_busy_cnt <= 32'b0;
         perf_store_blocked_by_writeback_cnt <= 32'b0;
+        perf_load_uncached_direct_cnt <= 32'b0;
+        perf_load_uncached_dmw_cnt    <= 32'b0;
+        perf_load_uncached_tlb_cnt    <= 32'b0;
+        perf_load_uncached_other_cnt  <= 32'b0;
+        perf_load_cached_direct_cnt   <= 32'b0;
+        perf_load_cached_dmw_cnt      <= 32'b0;
+        perf_load_cached_tlb_cnt      <= 32'b0;
+        for (perf_bucket_i = 0; perf_bucket_i < 16; perf_bucket_i = perf_bucket_i + 1) begin
+            perf_load_cached_bucket_cnt[perf_bucket_i] <= 32'b0;
+            perf_load_uncached_bucket_cnt[perf_bucket_i] <= 32'b0;
+            perf_store_cached_bucket_cnt[perf_bucket_i] <= 32'b0;
+            perf_store_uncached_bucket_cnt[perf_bucket_i] <= 32'b0;
+        end
     end
     else begin
         perf_cycle_cnt <= perf_cycle_cnt + 32'b1;
@@ -317,6 +342,27 @@ always @(posedge clk) begin
         if (perf_dcache_uncached_store_wait) perf_store_uncached_wait_cnt <= perf_store_uncached_wait_cnt + 32'b1;
         if (perf_store_blocked_by_cache_busy) perf_store_blocked_by_cache_busy_cnt <= perf_store_blocked_by_cache_busy_cnt + 32'b1;
         if (perf_store_blocked_by_writeback) perf_store_blocked_by_writeback_cnt <= perf_store_blocked_by_writeback_cnt + 32'b1;
+        if (perf_load_uncached_direct)     perf_load_uncached_direct_cnt <= perf_load_uncached_direct_cnt + 32'b1;
+        if (perf_load_uncached_dmw)        perf_load_uncached_dmw_cnt    <= perf_load_uncached_dmw_cnt + 32'b1;
+        if (perf_load_uncached_tlb)        perf_load_uncached_tlb_cnt    <= perf_load_uncached_tlb_cnt + 32'b1;
+        if (perf_load_uncached_other)      perf_load_uncached_other_cnt  <= perf_load_uncached_other_cnt + 32'b1;
+        if (perf_load_cached_direct)       perf_load_cached_direct_cnt   <= perf_load_cached_direct_cnt + 32'b1;
+        if (perf_load_cached_dmw)          perf_load_cached_dmw_cnt      <= perf_load_cached_dmw_cnt + 32'b1;
+        if (perf_load_cached_tlb)          perf_load_cached_tlb_cnt      <= perf_load_cached_tlb_cnt + 32'b1;
+        for (perf_bucket_i = 0; perf_bucket_i < 16; perf_bucket_i = perf_bucket_i + 1) begin
+            if (perf_load_cached_bucket[perf_bucket_i]) begin
+                perf_load_cached_bucket_cnt[perf_bucket_i] <= perf_load_cached_bucket_cnt[perf_bucket_i] + 32'b1;
+            end
+            if (perf_load_uncached_bucket[perf_bucket_i]) begin
+                perf_load_uncached_bucket_cnt[perf_bucket_i] <= perf_load_uncached_bucket_cnt[perf_bucket_i] + 32'b1;
+            end
+            if (perf_store_cached_bucket[perf_bucket_i]) begin
+                perf_store_cached_bucket_cnt[perf_bucket_i] <= perf_store_cached_bucket_cnt[perf_bucket_i] + 32'b1;
+            end
+            if (perf_store_uncached_bucket[perf_bucket_i]) begin
+                perf_store_uncached_bucket_cnt[perf_bucket_i] <= perf_store_uncached_bucket_cnt[perf_bucket_i] + 32'b1;
+            end
+        end
     end
 end
 
@@ -494,6 +540,27 @@ final begin
         $display("MYCPU_PERF store_uncached_wait=%0d", perf_store_uncached_wait_cnt);
         $display("MYCPU_PERF store_blocked_by_cache_busy=%0d", perf_store_blocked_by_cache_busy_cnt);
         $display("MYCPU_PERF store_blocked_by_writeback=%0d", perf_store_blocked_by_writeback_cnt);
+        $display("MYCPU_PERF load_cached_count=%0d", perf_lsu_cached_load_req_cnt);
+        $display("MYCPU_PERF load_uncached_count=%0d", perf_lsu_uncached_load_req_cnt);
+        $display("MYCPU_PERF store_cached_count=%0d", perf_lsu_cached_store_req_cnt);
+        $display("MYCPU_PERF store_uncached_count=%0d", perf_lsu_uncached_store_req_cnt);
+        $display("MYCPU_PERF load_uncached_kseg_or_direct_count=%0d", perf_load_uncached_direct_cnt);
+        $display("MYCPU_PERF load_uncached_dmw_count=%0d", perf_load_uncached_dmw_cnt);
+        $display("MYCPU_PERF load_uncached_tlb_count=%0d", perf_load_uncached_tlb_cnt);
+        $display("MYCPU_PERF load_uncached_other_count=%0d", perf_load_uncached_other_cnt);
+        $display("MYCPU_PERF load_cached_direct_count=%0d", perf_load_cached_direct_cnt);
+        $display("MYCPU_PERF load_cached_dmw_count=%0d", perf_load_cached_dmw_cnt);
+        $display("MYCPU_PERF load_cached_tlb_count=%0d", perf_load_cached_tlb_cnt);
+        $display("MYCPU_PERF uncached_load_addr_high_0=%0d", perf_load_uncached_bucket_cnt[0]);
+        $display("MYCPU_PERF uncached_load_addr_high_1=%0d", perf_load_uncached_bucket_cnt[1]);
+        $display("MYCPU_PERF uncached_load_addr_high_2=%0d", perf_load_uncached_bucket_cnt[2]);
+        $display("MYCPU_PERF uncached_load_addr_high_3=%0d", perf_load_uncached_bucket_cnt[3]);
+        for (perf_bucket_i = 0; perf_bucket_i < 16; perf_bucket_i = perf_bucket_i + 1) begin
+            $display("MYCPU_PERF load_cached_bucket_%0d=%0d", perf_bucket_i, perf_load_cached_bucket_cnt[perf_bucket_i]);
+            $display("MYCPU_PERF load_uncached_bucket_%0d=%0d", perf_bucket_i, perf_load_uncached_bucket_cnt[perf_bucket_i]);
+            $display("MYCPU_PERF store_cached_bucket_%0d=%0d", perf_bucket_i, perf_store_cached_bucket_cnt[perf_bucket_i]);
+            $display("MYCPU_PERF store_uncached_bucket_%0d=%0d", perf_bucket_i, perf_store_uncached_bucket_cnt[perf_bucket_i]);
+        end
         $display("MYCPU_PERF_END");
     end
 end
@@ -570,6 +637,17 @@ wire         perf_load_use_from_wb;
 wire         perf_load_use_cached_hit;
 wire         perf_load_use_cached_miss;
 wire         perf_load_use_uncached;
+wire [15:0]  perf_load_cached_bucket;
+wire [15:0]  perf_load_uncached_bucket;
+wire [15:0]  perf_store_cached_bucket;
+wire [15:0]  perf_store_uncached_bucket;
+wire         perf_load_uncached_direct;
+wire         perf_load_uncached_dmw;
+wire         perf_load_uncached_tlb;
+wire         perf_load_uncached_other;
+wire         perf_load_cached_direct;
+wire         perf_load_cached_dmw;
+wire         perf_load_cached_tlb;
 `endif
 	wire fs_to_ds_bus_t fs_to_ds_bus;
 wire ds_to_es_bus_t ds_to_es_bus;
@@ -1116,7 +1194,18 @@ exe_stage #(.TLBNUM(TLBNUM)) exe_stage(
 	    .perf_data_req_wait_addr_ok(perf_data_req_wait_addr_ok),
 	    .perf_load_wait_addr_ok(perf_load_wait_addr_ok),
 	    .perf_store_wait_addr_ok(perf_store_wait_addr_ok),
-	    .perf_uncached_wait_addr_ok(perf_uncached_wait_addr_ok)
+	    .perf_uncached_wait_addr_ok(perf_uncached_wait_addr_ok),
+	    .perf_load_cached_bucket(perf_load_cached_bucket),
+	    .perf_load_uncached_bucket(perf_load_uncached_bucket),
+	    .perf_store_cached_bucket(perf_store_cached_bucket),
+	    .perf_store_uncached_bucket(perf_store_uncached_bucket),
+	    .perf_load_uncached_direct(perf_load_uncached_direct),
+	    .perf_load_uncached_dmw(perf_load_uncached_dmw),
+	    .perf_load_uncached_tlb(perf_load_uncached_tlb),
+	    .perf_load_uncached_other(perf_load_uncached_other),
+	    .perf_load_cached_direct(perf_load_cached_direct),
+	    .perf_load_cached_dmw(perf_load_cached_dmw),
+	    .perf_load_cached_tlb(perf_load_cached_tlb)
 `endif
 	);
 // MEM级

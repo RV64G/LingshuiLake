@@ -100,7 +100,18 @@ module exe_stage #
     output wire         perf_data_req_wait_addr_ok,
     output wire         perf_load_wait_addr_ok,
     output wire         perf_store_wait_addr_ok,
-    output wire         perf_uncached_wait_addr_ok
+    output wire         perf_uncached_wait_addr_ok,
+    output wire [15:0]  perf_load_cached_bucket,
+    output wire [15:0]  perf_load_uncached_bucket,
+    output wire [15:0]  perf_store_cached_bucket,
+    output wire [15:0]  perf_store_uncached_bucket,
+    output wire         perf_load_uncached_direct,
+    output wire         perf_load_uncached_dmw,
+    output wire         perf_load_uncached_tlb,
+    output wire         perf_load_uncached_other,
+    output wire         perf_load_cached_direct,
+    output wire         perf_load_cached_dmw,
+    output wire         perf_load_cached_tlb
 `endif
 );
 reg         es_valid      ;
@@ -188,6 +199,10 @@ wire        data_trans_ex_allowed;
 wire        data_addr_handshake_needed;
 wire        cacop_hit_needs_trans;
 wire        data_mem_type;
+wire        data_trans_direct;
+wire        data_trans_dmw0;
+wire        data_trans_dmw1;
+wire        data_trans_tlb;
 wire        data_trans_priv_fault;
 wire        data_trans_dirty_fault;
 wire        data_trans_page_invalid;
@@ -361,6 +376,22 @@ assign perf_data_req_wait_addr_ok  = perf_ex_wait_addr_ok;
 assign perf_load_wait_addr_ok      = perf_ex_wait_addr_ok && data_load_active;
 assign perf_store_wait_addr_ok     = perf_ex_wait_addr_ok && data_store_active && !cacop_valid_raw;
 assign perf_uncached_wait_addr_ok  = perf_ex_wait_addr_ok && data_access_active && !data_mem_type;
+wire perf_lsu_load_accept          = perf_lsu_accept && data_load_active;
+wire perf_lsu_store_accept         = perf_lsu_accept && data_store_active && !cacop_valid;
+wire perf_data_trans_dmw           = data_trans_dmw0 | data_trans_dmw1;
+wire perf_data_trans_other         = ~(data_trans_direct | perf_data_trans_dmw | data_trans_tlb);
+wire [15:0] perf_data_addr_bucket  = 16'h0001 << data_access_vaddr[31:28];
+assign perf_load_cached_bucket     = {16{perf_lsu_load_accept &&  data_mem_type}} & perf_data_addr_bucket;
+assign perf_load_uncached_bucket   = {16{perf_lsu_load_accept && !data_mem_type}} & perf_data_addr_bucket;
+assign perf_store_cached_bucket    = {16{perf_lsu_store_accept &&  data_mem_type}} & perf_data_addr_bucket;
+assign perf_store_uncached_bucket  = {16{perf_lsu_store_accept && !data_mem_type}} & perf_data_addr_bucket;
+assign perf_load_uncached_direct   = perf_lsu_load_accept && !data_mem_type && data_trans_direct;
+assign perf_load_uncached_dmw      = perf_lsu_load_accept && !data_mem_type && perf_data_trans_dmw;
+assign perf_load_uncached_tlb      = perf_lsu_load_accept && !data_mem_type && data_trans_tlb;
+assign perf_load_uncached_other    = perf_lsu_load_accept && !data_mem_type && perf_data_trans_other;
+assign perf_load_cached_direct     = perf_lsu_load_accept &&  data_mem_type && data_trans_direct;
+assign perf_load_cached_dmw        = perf_lsu_load_accept &&  data_mem_type && perf_data_trans_dmw;
+assign perf_load_cached_tlb        = perf_lsu_load_accept &&  data_mem_type && data_trans_tlb;
 `endif
 
 always @(posedge clk) begin
@@ -570,6 +601,10 @@ assign es_to_ms_bus.is_tlbfill      = es_is_tlbfill;
 `ifdef MYCPU_DISABLE_TLB_MMU
 assign data_access_paddr = data_access_vaddr;
 assign data_mem_type = crmd_datm[0];
+assign data_trans_direct = 1'b1;
+assign data_trans_dmw0 = 1'b0;
+assign data_trans_dmw1 = 1'b0;
+assign data_trans_tlb = 1'b0;
 assign data_trans_priv_fault   = 1'b0;
 assign data_trans_page_invalid = 1'b0;
 assign data_trans_dirty_fault  = 1'b0;
@@ -604,6 +639,10 @@ vaddr_trans data_vaddr_ex(
     .vaddr        (data_access_vaddr),
     .paddr        (data_access_paddr ),
     .mem_type     (data_mem_type     ),
+    .trans_direct (data_trans_direct ),
+    .trans_dmw0   (data_trans_dmw0   ),
+    .trans_dmw1   (data_trans_dmw1   ),
+    .trans_tlb    (data_trans_tlb    ),
     .ex_plv       (data_trans_priv_fault  ),
     .ex_v         (data_trans_page_invalid),
     .ex_d         (data_trans_dirty_fault ),

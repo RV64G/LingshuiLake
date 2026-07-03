@@ -31,6 +31,10 @@ module vaddr_trans(
     input  wire [31:0]  vaddr     ,
     output wire [31:0]  paddr     ,
     output wire         mem_type  ,
+    output wire         trans_direct,
+    output wire         trans_dmw0 ,
+    output wire         trans_dmw1 ,
+    output wire         trans_tlb  ,
     output wire         ex_plv    ,//wrong plv
     output wire         ex_d      ,//dirty
     output wire         ex_v      ,//invalid
@@ -89,5 +93,10 @@ assign mem_type = is_drct ? crmd_datm[0]
                 : is_dmw1 ? dmw1_mat[0]
                 : is_tlb  ? s_mat[0]
                           : 1'b0;
+
+assign trans_direct = is_drct;
+assign trans_dmw0   = is_dmw0;
+assign trans_dmw1   = is_dmw1;
+assign trans_tlb    = is_tlb;
 
 endmodule
