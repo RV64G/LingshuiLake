@@ -557,3 +557,20 @@ Placed utilization:
 - DSPs: `8` / `740` (`1.08%`)
 
 All user specified timing constraints are met. The flow still reports existing implementation warnings around DDR/JTAG/debug IP, DSP multiplier pipelining, RAMB async-control checks, bus-skew reporting, and timing methodology. No new timing violation was introduced by this stage.
+
+## Stage 4: dual-issue design checkpoint
+
+Base commit: `146c628 perf: add conservative same-line two-word fetch`.
+
+Design document: [`docs/dual_issue_plan.md`](dual_issue_plan.md).
+
+Conclusion: do not implement full dual issue yet. The only RTL path that stays inside the current constraints is an asymmetric, in-order, conservative design:
+
+- slot0 keeps the existing full pipeline;
+- slot1 starts as simple ALU only;
+- Fetch Queue exposes two-entry peek and one-or-two pop;
+- ID performs pair legality and hazard checks;
+- external debug/Difftest remains one architectural commit per cycle;
+- full two-commit, dual memory issue, predictor multi-porting, and external Difftest/testbench changes are explicitly out of scope.
+
+The next implementation stage, if taken, should be limited to the Fetch Queue two-pop plus ID pair legality skeleton before adding a slot1 execute/writeback path.
