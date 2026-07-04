@@ -37,7 +37,32 @@ module if_stage(
     output wire       perf_fetchq_full_cycle,
     output wire       perf_fetchq_empty_cycle,
     output wire       perf_fetchq_flush,
-    output wire       perf_fetchq_old_resp_drop
+    output wire       perf_fetchq_old_resp_drop,
+    output wire       perf_btb_lookup,
+    output wire       perf_btb_hit,
+    output wire       perf_btb_miss,
+    output wire       perf_bht_lookup,
+    output wire       perf_bht_taken_pred,
+    output wire       perf_bht_not_taken_pred,
+    output wire       perf_ras_push,
+    output wire       perf_ras_pop,
+    output wire       perf_ras_empty_pop,
+    output wire       perf_ras_overflow,
+    output wire       perf_fetchq_empty_by_icache_wait,
+    output wire       perf_fetchq_empty_by_old_resp_drop,
+    output wire       perf_fetchq_empty_by_no_inst_req,
+    output wire       perf_fetchq_empty_by_if_cancel_or_refetch,
+    output wire       perf_fetchq_empty_by_other,
+    output wire       perf_inst_addr_ok_wait,
+    output wire       perf_inst_data_ok_wait,
+    output wire       perf_inst_data_ok_valid,
+    output wire       perf_same_line_slot1_valid,
+    output wire       perf_same_line_slot1_pushed,
+    output wire       perf_same_line_slot1_blocked_by_queue_space,
+    output wire       perf_same_line_slot1_blocked_by_pred_taken,
+    output wire       perf_same_line_slot1_blocked_by_not_simple,
+    output wire       perf_same_line_slot1_blocked_by_line_cross,
+    output wire       perf_same_line_slot1_blocked_by_exception
 `endif
     // 其他冲刷/重定向原因不要直接接进IF；请先在core内合成上面的前端控制信号
 );
@@ -273,7 +298,9 @@ wire fs_to_ds_bus_t fs_to_ds_bus_slot0 = '{
     inst        : fs_inst,
     pc          : fs_pc,
     br_pred_taken  : bpu_pred_taken,
+`ifdef MYCPU_ENABLE_PERF_COUNTER
     br_pred_btb_hit: bpu_btb_hit,
+`endif
     br_pred_target : bpu_pred_taken ? bpu_pred_target : (fs_pc + 32'h4)
 };
 wire fs_to_ds_bus_t fs_to_ds_bus_slot1 = '{
@@ -284,7 +311,9 @@ wire fs_to_ds_bus_t fs_to_ds_bus_slot1 = '{
     inst        : inst_sram_rdata_next,
     pc          : fs_pc + 32'h4,
     br_pred_taken  : 1'b0,
+`ifdef MYCPU_ENABLE_PERF_COUNTER
     br_pred_btb_hit: 1'b0,
+`endif
     br_pred_target : fs_pc + 32'h8
 };
 decode_fields_t if_slot0_fields_unused;
@@ -374,6 +403,23 @@ wire                   fetchq_push1 = fetchq_push0
                                    && if_slot1_dual_fetch_safe
                                    && !slot0_fetch_ex
                                    && !bpu_pred_taken;
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+wire                   perf_slot1_line_cross = fetchq_push0 && !inst_sram_rdata_next_valid;
+wire                   perf_slot1_candidate = fetchq_push0 && inst_sram_rdata_next_valid;
+wire                   perf_slot1_block_queue = perf_slot1_candidate && !fetchq_has_two_slots;
+wire                   perf_slot1_block_pred_taken = perf_slot1_candidate
+                                                   && fetchq_has_two_slots
+                                                   && bpu_pred_taken;
+wire                   perf_slot1_block_exception = perf_slot1_candidate
+                                                  && fetchq_has_two_slots
+                                                  && !bpu_pred_taken
+                                                  && slot0_fetch_ex;
+wire                   perf_slot1_block_not_simple = perf_slot1_candidate
+                                                   && fetchq_has_two_slots
+                                                   && !bpu_pred_taken
+                                                   && !slot0_fetch_ex
+                                                   && !(if_slot0_dual_fetch_safe && if_slot1_dual_fetch_safe);
+`endif
 wire [FETCHQ_IDX_W:0]  fetchq_push_count = {{FETCHQ_IDX_W{1'b0}}, fetchq_push0}
                                          + {{FETCHQ_IDX_W{1'b0}}, fetchq_push1};
 wire [FETCHQ_IDX_W-1:0] fetchq_tail_next = fetchq_tail + fetchq_push_count[FETCHQ_IDX_W-1:0];
@@ -520,6 +566,21 @@ assign inst_sram_req   = fs_allowin && ~fetch_ctrl.cancel_req && ~fetch_ctrl.hol
 assign inst_sram_addr  = next_paddr;
 
 `ifdef MYCPU_ENABLE_PERF_COUNTER
+wire perf_fetchq_empty_reason_old_resp = fetchq_empty && fetchq_old_resp_drop;
+wire perf_fetchq_empty_reason_cancel = fetchq_empty
+                                     && !perf_fetchq_empty_reason_old_resp
+                                     && fetch_ctrl.cancel_req;
+wire perf_fetchq_empty_reason_icache_wait = fetchq_empty
+                                          && !perf_fetchq_empty_reason_old_resp
+                                          && !perf_fetchq_empty_reason_cancel
+                                          && inst_req_pending
+                                          && !inst_sram_data_ok;
+wire perf_fetchq_empty_reason_no_req = fetchq_empty
+                                     && !perf_fetchq_empty_reason_old_resp
+                                     && !perf_fetchq_empty_reason_cancel
+                                     && !perf_fetchq_empty_reason_icache_wait
+                                     && !inst_sram_req
+                                     && !inst_req_pending;
 assign perf_if_wait_data          = fs_valid && !inst_sram_data_ok && !fetch_ctrl.cancel_req;
 assign perf_if_backpressure       = fetchq_full && !fetchq_pop;
 assign perf_inst_req_fire         = inst_fetch_accept;
@@ -529,6 +590,43 @@ assign perf_fetchq_full_cycle     = fetchq_full;
 assign perf_fetchq_empty_cycle    = fetchq_empty;
 assign perf_fetchq_flush          = fetch_ctrl.cancel_req;
 assign perf_fetchq_old_resp_drop  = fetchq_old_resp_drop;
+assign perf_btb_lookup            = inst_fetch_accept;
+assign perf_btb_hit               = inst_fetch_accept && bpu_btb_hit;
+assign perf_btb_miss              = inst_fetch_accept && !bpu_btb_hit;
+assign perf_bht_lookup            = inst_fetch_accept && bpu_btb_hit && btb_is_cond[bpu_lookup_idx];
+assign perf_bht_taken_pred        = perf_bht_lookup && bpu_bht_taken;
+assign perf_bht_not_taken_pred    = perf_bht_lookup && !bpu_bht_taken;
+assign perf_ras_push              = bpu_update.valid && bpu_update.is_branch
+                                  && bpu_update.taken && bpu_update.is_call
+                                  && (ras_sp < RAS_DEPTH);
+assign perf_ras_pop               = bpu_update.valid && bpu_update.is_branch
+                                  && bpu_update.taken && bpu_update.is_return
+                                  && ras_has_entry;
+assign perf_ras_empty_pop         = bpu_update.valid && bpu_update.is_branch
+                                  && bpu_update.taken && bpu_update.is_return
+                                  && !ras_has_entry;
+assign perf_ras_overflow          = bpu_update.valid && bpu_update.is_branch
+                                  && bpu_update.taken && bpu_update.is_call
+                                  && !(ras_sp < RAS_DEPTH);
+assign perf_fetchq_empty_by_icache_wait = perf_fetchq_empty_reason_icache_wait;
+assign perf_fetchq_empty_by_old_resp_drop = perf_fetchq_empty_reason_old_resp;
+assign perf_fetchq_empty_by_no_inst_req = perf_fetchq_empty_reason_no_req;
+assign perf_fetchq_empty_by_if_cancel_or_refetch = perf_fetchq_empty_reason_cancel;
+assign perf_fetchq_empty_by_other = fetchq_empty
+                                  && !perf_fetchq_empty_reason_old_resp
+                                  && !perf_fetchq_empty_reason_cancel
+                                  && !perf_fetchq_empty_reason_icache_wait
+                                  && !perf_fetchq_empty_reason_no_req;
+assign perf_inst_addr_ok_wait     = inst_sram_req && !inst_sram_addr_ok;
+assign perf_inst_data_ok_wait     = inst_req_pending && !inst_sram_data_ok;
+assign perf_inst_data_ok_valid    = inst_data_ok_valid;
+assign perf_same_line_slot1_valid = perf_slot1_candidate;
+assign perf_same_line_slot1_pushed = fetchq_push1;
+assign perf_same_line_slot1_blocked_by_queue_space = perf_slot1_block_queue;
+assign perf_same_line_slot1_blocked_by_pred_taken = perf_slot1_block_pred_taken;
+assign perf_same_line_slot1_blocked_by_not_simple = perf_slot1_block_not_simple;
+assign perf_same_line_slot1_blocked_by_line_cross = perf_slot1_line_cross;
+assign perf_same_line_slot1_blocked_by_exception = perf_slot1_block_exception;
 `endif
 
 assign fs_inst         = inst_sram_rdata;

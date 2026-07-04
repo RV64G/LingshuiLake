@@ -1,11 +1,11 @@
-# Benchmark 计时窗口 PMU
+# 性能测试计时窗口 PMU
 
 ## 范围
 
 本轮只在 `MYCPU_ENABLE_PERF_COUNTER` / `MYCPU_DUMP_PERF` 下增加观测逻辑：
 
 - 保留原有 full-program counters；
-- 增加 benchmark 计时窗口 counters；
+- 增加性能测试计时窗口 counters；
 - 单独细分 `0xbf...` 设备 I/O 访问。
 
 默认不打开性能宏时，新增端口、寄存器和 `$display` 都被预处理移除，不改变功能路径。
@@ -30,7 +30,7 @@ perf/fetchq-after-bpu-v1
 RUN_SOFTWARE=dhrystone,coremark
 ```
 
-这两个 standalone benchmark 使用 `software/bsp/env/start.S` 启动。启动代码配置：
+这两个 standalone 性能测试使用 `software/bsp/env/start.S` 启动。启动代码配置：
 
 ```text
 DMW0 = 0x00000019  # 0x0.../0x1... cached
@@ -48,7 +48,7 @@ ld.w result, $r25, 0
 
 对本轮运行的 standalone Dhrystone/CoreMark，CPU 能看到的严格边界是 timer MMIO load：
 
-- Dhrystone：`Begin_Time = get_ns()`，benchmark loop，`End_Time = get_ns()`；
+- Dhrystone：`Begin_Time = get_ns()`，性能测试循环，`End_Time = get_ns()`；
 - CoreMark：`start_time()` 读 timer，`iterate()`，`stop_time()` 读 timer；
 - 运行日志中 `io_timer_load_count=2`，说明两者都只有两次 `0xbfafe000` timer load。
 
@@ -59,7 +59,7 @@ ld.w result, $r25, 0
 第二次 timer load: 关闭 perf_window_active，当前 timer load 不计入窗口。
 ```
 
-这个窗口严格覆盖当前 standalone Dhrystone/CoreMark 的计时区间。`software/examples/nscscc_perf/bench` 里的部分 benchmark 会额外调用 `get_count()` / `get_count_my()`，例如 nscscc_perf Dhrystone 在开始处有 `get_ns()` 后又读 `get_count()`；那类程序需要另一个更复杂的边界状态机，本轮不把这个 timer-pair 规则声明为通用 nscscc_perf 窗口。
+这个窗口严格覆盖当前 standalone Dhrystone/CoreMark 的计时区间。`software/examples/nscscc_perf/bench` 里的部分性能测试会额外调用 `get_count()` / `get_count_my()`，例如 nscscc_perf Dhrystone 在开始处有 `get_ns()` 后又读 `get_count()`；那类程序需要另一个更复杂的边界状态机，本轮不把这个 timer-pair 规则声明为通用 nscscc_perf 窗口。
 
 没有发现可直接用于 standalone Dhrystone/CoreMark 的 confreg start/end marker。PC 范围可从 ELF 反推，但受链接和内联影响，不如 timer load 稳定。UART 固定地址只适合归类打印 I/O，不能作为计时窗口边界。
 
@@ -107,7 +107,7 @@ Dhrystones per Second: 53591
 total clock: 16016741
 ```
 
-| Metric | full_program | benchmark_window |
+| Metric | full_program | 性能测试窗口 |
 | --- | ---: | ---: |
 | cycle | 16016741 | 1865 |
 | commit | 6019786 | 503 |
@@ -153,7 +153,7 @@ CoreMark/MHz: 1.915896
 total clock: 10148031
 ```
 
-| Metric | full_program | benchmark_window |
+| Metric | full_program | 性能测试窗口 |
 | --- | ---: | ---: |
 | cycle | 10148031 | 521948 |
 | commit | 3891560 | 275329 |
@@ -195,7 +195,7 @@ total clock: 10148031
 3. 计时窗口内 DCache load miss 很低：两者都是 2 次。CoreMark 的 DCache store miss 也只有 33 次。
 4. 计时窗口内 load-use 不再是 full-program 看到的巨大数字。CoreMark window 的 `load_use_total=2175`，约占窗口周期 `0.417%`。
 5. conservative dual issue 机会在窗口内明显高于 full-program：CoreMark 从 `1.655%` 升到 `18.589%`。但窗口内同时存在很高的 `fetchq_empty_rate=45.104%` 和 `branch_mispredict_rate=16.072%`，说明直接做完整 dual issue 仍然不稳。
-6. full-program 的 `0xbf...` 等待几乎全部来自 UART：Dhrystone `3937560/3955983`，CoreMark `2351144/2363279`。这不是普通 benchmark 数据 cache 属性错误，也不应该把设备窗口改成 cached。
+6. full-program 的 `0xbf...` 等待几乎全部来自 UART：Dhrystone `3937560/3955983`，CoreMark `2351144/2363279`。这不是普通性能测试数据 cache 属性错误，也不应该把设备窗口改成 cached。
 
 下一步建议优先看前端/分支方向，而不是 DCache miss 或 uncached 设备属性：
 
@@ -208,7 +208,7 @@ total clock: 10148031
 
 已完成：
 
-- `git diff --check -- exe_stage.sv mem_stage.sv mycpu_core_sram.sv docs/perf/benchmark_window_pmu.md` 通过；
+- `git diff --check` 对本轮修改文件通过；
 - macro-on Verilator build 通过；
 - Dhrystone/CoreMark macro-on + `+MYCPU_DUMP_PERF` 跑到 test end，日志显示 NEMU direct Difftest enabled；
 - macro-off Verilator build 通过；

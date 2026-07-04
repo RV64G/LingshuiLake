@@ -425,6 +425,7 @@ mycpu_core cpu_core(
     .perf_dcache_refill_wait(perf_dcache_refill_wait),
     .perf_dcache_writeback_wait(perf_dcache_writeback_wait),
     .perf_dcache_replace_wait(perf_dcache_replace_wait),
+    .perf_icache_refill_wait(perf_icache_refill_wait_unused),
     .perf_store_blocked_by_cache_busy(perf_store_blocked_by_cache_busy),
     .perf_store_blocked_by_writeback(perf_store_blocked_by_writeback),
 `endif

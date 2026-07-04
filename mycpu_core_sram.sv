@@ -30,6 +30,7 @@ module mycpu_core #
     input  wire        perf_dcache_refill_wait,
     input  wire        perf_dcache_writeback_wait,
     input  wire        perf_dcache_replace_wait,
+    input  wire        perf_icache_refill_wait,
     input  wire        perf_store_blocked_by_cache_busy,
     input  wire        perf_store_blocked_by_writeback,
 `endif
@@ -188,6 +189,52 @@ reg [31:0] perf_win_load_use_cached_miss_cnt;
 reg [31:0] perf_win_load_use_uncached_cnt;
 reg [31:0] perf_win_pair_total_cnt;
 reg [31:0] perf_win_pair_dual_eligible_cnt;
+reg [31:0] perf_win_branch_cond_cnt;
+reg [31:0] perf_win_branch_uncond_cnt;
+reg [31:0] perf_win_branch_call_cnt;
+reg [31:0] perf_win_branch_ret_cnt;
+reg [31:0] perf_win_branch_jirl_cnt;
+reg [31:0] perf_win_branch_mispredict_cond_cnt;
+reg [31:0] perf_win_branch_mispredict_uncond_cnt;
+reg [31:0] perf_win_branch_mispredict_call_cnt;
+reg [31:0] perf_win_branch_mispredict_ret_cnt;
+reg [31:0] perf_win_branch_mispredict_jirl_cnt;
+reg [31:0] perf_win_branch_direction_wrong_cnt;
+reg [31:0] perf_win_branch_target_wrong_cnt;
+reg [31:0] perf_win_branch_btb_miss_on_taken_cnt;
+reg [31:0] perf_win_branch_btb_hit_target_wrong_cnt;
+reg [31:0] perf_win_branch_ras_wrong_cnt;
+reg [31:0] perf_win_branch_slot1_or_second_word_wrong_cnt;
+reg [31:0] perf_win_btb_lookup_cnt;
+reg [31:0] perf_win_btb_hit_cnt;
+reg [31:0] perf_win_btb_miss_cnt;
+reg [31:0] perf_win_bht_lookup_cnt;
+reg [31:0] perf_win_bht_taken_pred_cnt;
+reg [31:0] perf_win_bht_not_taken_pred_cnt;
+reg [31:0] perf_win_ras_push_cnt;
+reg [31:0] perf_win_ras_pop_cnt;
+reg [31:0] perf_win_ras_empty_pop_cnt;
+reg [31:0] perf_win_ras_overflow_cnt;
+reg [31:0] perf_win_fetchq_empty_by_icache_wait_cnt;
+reg [31:0] perf_win_fetchq_empty_by_icache_miss_cnt;
+reg [31:0] perf_win_fetchq_empty_by_branch_redirect_cnt;
+reg [31:0] perf_win_fetchq_empty_by_old_resp_drop_cnt;
+reg [31:0] perf_win_fetchq_empty_by_no_inst_req_cnt;
+reg [31:0] perf_win_fetchq_empty_by_if_cancel_or_refetch_cnt;
+reg [31:0] perf_win_fetchq_empty_by_other_cnt;
+reg [31:0] perf_win_inst_req_fire_cnt;
+reg [31:0] perf_win_inst_addr_ok_wait_cnt;
+reg [31:0] perf_win_inst_data_ok_wait_cnt;
+reg [31:0] perf_win_icache_hit_return_cnt;
+reg [31:0] perf_win_icache_refill_wait_cycle_cnt;
+reg [31:0] perf_win_icache_old_resp_drop_cnt;
+reg [31:0] perf_win_same_line_slot1_valid_cnt;
+reg [31:0] perf_win_same_line_slot1_pushed_cnt;
+reg [31:0] perf_win_same_line_slot1_blocked_by_queue_space_cnt;
+reg [31:0] perf_win_same_line_slot1_blocked_by_pred_taken_cnt;
+reg [31:0] perf_win_same_line_slot1_blocked_by_not_simple_cnt;
+reg [31:0] perf_win_same_line_slot1_blocked_by_line_cross_cnt;
+reg [31:0] perf_win_same_line_slot1_blocked_by_exception_cnt;
 reg [31:0] perf_io_confreg_load_cnt;
 reg [31:0] perf_io_confreg_store_cnt;
 reg [31:0] perf_io_timer_load_cnt;
@@ -204,6 +251,39 @@ integer perf_bucket_i;
 
 wire perf_data_req_fire = data_sram_req && data_sram_addr_ok;
 wire perf_window_count_en = perf_window_active && !perf_timer_load_req;
+wire perf_win_fetchq_empty_class_branch = perf_window_count_en && perf_fetchq_empty_cycle && es_br_flush;
+wire perf_win_fetchq_empty_class_old_resp = perf_window_count_en && perf_fetchq_empty_cycle
+                                          && !perf_win_fetchq_empty_class_branch
+                                          && perf_fetchq_empty_by_old_resp_drop;
+wire perf_win_fetchq_empty_class_icache_miss = perf_window_count_en && perf_fetchq_empty_cycle
+                                             && !perf_win_fetchq_empty_class_branch
+                                             && !perf_win_fetchq_empty_class_old_resp
+                                             && perf_icache_miss;
+wire perf_win_fetchq_empty_class_icache_wait = perf_window_count_en && perf_fetchq_empty_cycle
+                                             && !perf_win_fetchq_empty_class_branch
+                                             && !perf_win_fetchq_empty_class_old_resp
+                                             && !perf_win_fetchq_empty_class_icache_miss
+                                             && perf_fetchq_empty_by_icache_wait;
+wire perf_win_fetchq_empty_class_cancel = perf_window_count_en && perf_fetchq_empty_cycle
+                                        && !perf_win_fetchq_empty_class_branch
+                                        && !perf_win_fetchq_empty_class_old_resp
+                                        && !perf_win_fetchq_empty_class_icache_miss
+                                        && !perf_win_fetchq_empty_class_icache_wait
+                                        && perf_fetchq_empty_by_if_cancel_or_refetch;
+wire perf_win_fetchq_empty_class_no_req = perf_window_count_en && perf_fetchq_empty_cycle
+                                        && !perf_win_fetchq_empty_class_branch
+                                        && !perf_win_fetchq_empty_class_old_resp
+                                        && !perf_win_fetchq_empty_class_icache_miss
+                                        && !perf_win_fetchq_empty_class_icache_wait
+                                        && !perf_win_fetchq_empty_class_cancel
+                                        && perf_fetchq_empty_by_no_inst_req;
+wire perf_win_fetchq_empty_class_other = perf_window_count_en && perf_fetchq_empty_cycle
+                                       && !perf_win_fetchq_empty_class_branch
+                                       && !perf_win_fetchq_empty_class_old_resp
+                                       && !perf_win_fetchq_empty_class_icache_miss
+                                       && !perf_win_fetchq_empty_class_icache_wait
+                                       && !perf_win_fetchq_empty_class_cancel
+                                       && !perf_win_fetchq_empty_class_no_req;
 
 always @(posedge clk) begin
     if (reset) begin
@@ -322,6 +402,52 @@ always @(posedge clk) begin
         perf_win_load_use_uncached_cnt <= 32'b0;
         perf_win_pair_total_cnt       <= 32'b0;
         perf_win_pair_dual_eligible_cnt <= 32'b0;
+        perf_win_branch_cond_cnt      <= 32'b0;
+        perf_win_branch_uncond_cnt    <= 32'b0;
+        perf_win_branch_call_cnt      <= 32'b0;
+        perf_win_branch_ret_cnt       <= 32'b0;
+        perf_win_branch_jirl_cnt      <= 32'b0;
+        perf_win_branch_mispredict_cond_cnt <= 32'b0;
+        perf_win_branch_mispredict_uncond_cnt <= 32'b0;
+        perf_win_branch_mispredict_call_cnt <= 32'b0;
+        perf_win_branch_mispredict_ret_cnt <= 32'b0;
+        perf_win_branch_mispredict_jirl_cnt <= 32'b0;
+        perf_win_branch_direction_wrong_cnt <= 32'b0;
+        perf_win_branch_target_wrong_cnt <= 32'b0;
+        perf_win_branch_btb_miss_on_taken_cnt <= 32'b0;
+        perf_win_branch_btb_hit_target_wrong_cnt <= 32'b0;
+        perf_win_branch_ras_wrong_cnt <= 32'b0;
+        perf_win_branch_slot1_or_second_word_wrong_cnt <= 32'b0;
+        perf_win_btb_lookup_cnt       <= 32'b0;
+        perf_win_btb_hit_cnt          <= 32'b0;
+        perf_win_btb_miss_cnt         <= 32'b0;
+        perf_win_bht_lookup_cnt       <= 32'b0;
+        perf_win_bht_taken_pred_cnt   <= 32'b0;
+        perf_win_bht_not_taken_pred_cnt <= 32'b0;
+        perf_win_ras_push_cnt         <= 32'b0;
+        perf_win_ras_pop_cnt          <= 32'b0;
+        perf_win_ras_empty_pop_cnt    <= 32'b0;
+        perf_win_ras_overflow_cnt     <= 32'b0;
+        perf_win_fetchq_empty_by_icache_wait_cnt <= 32'b0;
+        perf_win_fetchq_empty_by_icache_miss_cnt <= 32'b0;
+        perf_win_fetchq_empty_by_branch_redirect_cnt <= 32'b0;
+        perf_win_fetchq_empty_by_old_resp_drop_cnt <= 32'b0;
+        perf_win_fetchq_empty_by_no_inst_req_cnt <= 32'b0;
+        perf_win_fetchq_empty_by_if_cancel_or_refetch_cnt <= 32'b0;
+        perf_win_fetchq_empty_by_other_cnt <= 32'b0;
+        perf_win_inst_req_fire_cnt    <= 32'b0;
+        perf_win_inst_addr_ok_wait_cnt <= 32'b0;
+        perf_win_inst_data_ok_wait_cnt <= 32'b0;
+        perf_win_icache_hit_return_cnt <= 32'b0;
+        perf_win_icache_refill_wait_cycle_cnt <= 32'b0;
+        perf_win_icache_old_resp_drop_cnt <= 32'b0;
+        perf_win_same_line_slot1_valid_cnt <= 32'b0;
+        perf_win_same_line_slot1_pushed_cnt <= 32'b0;
+        perf_win_same_line_slot1_blocked_by_queue_space_cnt <= 32'b0;
+        perf_win_same_line_slot1_blocked_by_pred_taken_cnt <= 32'b0;
+        perf_win_same_line_slot1_blocked_by_not_simple_cnt <= 32'b0;
+        perf_win_same_line_slot1_blocked_by_line_cross_cnt <= 32'b0;
+        perf_win_same_line_slot1_blocked_by_exception_cnt <= 32'b0;
         perf_io_confreg_load_cnt      <= 32'b0;
         perf_io_confreg_store_cnt     <= 32'b0;
         perf_io_timer_load_cnt        <= 32'b0;
@@ -465,6 +591,52 @@ always @(posedge clk) begin
         if (perf_window_count_en && perf_load_use_uncached) perf_win_load_use_uncached_cnt <= perf_win_load_use_uncached_cnt + 32'b1;
         if (perf_window_count_en && perf_pair_total)      perf_win_pair_total_cnt <= perf_win_pair_total_cnt + 32'b1;
         if (perf_window_count_en && perf_pair_dual_eligible) perf_win_pair_dual_eligible_cnt <= perf_win_pair_dual_eligible_cnt + 32'b1;
+        if (perf_window_count_en && perf_branch_cond)     perf_win_branch_cond_cnt <= perf_win_branch_cond_cnt + 32'b1;
+        if (perf_window_count_en && perf_branch_uncond)   perf_win_branch_uncond_cnt <= perf_win_branch_uncond_cnt + 32'b1;
+        if (perf_window_count_en && perf_branch_call)     perf_win_branch_call_cnt <= perf_win_branch_call_cnt + 32'b1;
+        if (perf_window_count_en && perf_branch_ret)      perf_win_branch_ret_cnt <= perf_win_branch_ret_cnt + 32'b1;
+        if (perf_window_count_en && perf_branch_jirl)     perf_win_branch_jirl_cnt <= perf_win_branch_jirl_cnt + 32'b1;
+        if (perf_window_count_en && perf_branch_mispredict_cond) perf_win_branch_mispredict_cond_cnt <= perf_win_branch_mispredict_cond_cnt + 32'b1;
+        if (perf_window_count_en && perf_branch_mispredict_uncond) perf_win_branch_mispredict_uncond_cnt <= perf_win_branch_mispredict_uncond_cnt + 32'b1;
+        if (perf_window_count_en && perf_branch_mispredict_call) perf_win_branch_mispredict_call_cnt <= perf_win_branch_mispredict_call_cnt + 32'b1;
+        if (perf_window_count_en && perf_branch_mispredict_ret) perf_win_branch_mispredict_ret_cnt <= perf_win_branch_mispredict_ret_cnt + 32'b1;
+        if (perf_window_count_en && perf_branch_mispredict_jirl) perf_win_branch_mispredict_jirl_cnt <= perf_win_branch_mispredict_jirl_cnt + 32'b1;
+        if (perf_window_count_en && perf_branch_direction_wrong) perf_win_branch_direction_wrong_cnt <= perf_win_branch_direction_wrong_cnt + 32'b1;
+        if (perf_window_count_en && perf_branch_target_wrong) perf_win_branch_target_wrong_cnt <= perf_win_branch_target_wrong_cnt + 32'b1;
+        if (perf_window_count_en && perf_branch_btb_miss_on_taken) perf_win_branch_btb_miss_on_taken_cnt <= perf_win_branch_btb_miss_on_taken_cnt + 32'b1;
+        if (perf_window_count_en && perf_branch_btb_hit_target_wrong) perf_win_branch_btb_hit_target_wrong_cnt <= perf_win_branch_btb_hit_target_wrong_cnt + 32'b1;
+        if (perf_window_count_en && perf_branch_ras_wrong) perf_win_branch_ras_wrong_cnt <= perf_win_branch_ras_wrong_cnt + 32'b1;
+        if (perf_window_count_en && perf_branch_slot1_or_second_word_wrong) perf_win_branch_slot1_or_second_word_wrong_cnt <= perf_win_branch_slot1_or_second_word_wrong_cnt + 32'b1;
+        if (perf_window_count_en && perf_btb_lookup)      perf_win_btb_lookup_cnt <= perf_win_btb_lookup_cnt + 32'b1;
+        if (perf_window_count_en && perf_btb_hit)         perf_win_btb_hit_cnt <= perf_win_btb_hit_cnt + 32'b1;
+        if (perf_window_count_en && perf_btb_miss)        perf_win_btb_miss_cnt <= perf_win_btb_miss_cnt + 32'b1;
+        if (perf_window_count_en && perf_bht_lookup)      perf_win_bht_lookup_cnt <= perf_win_bht_lookup_cnt + 32'b1;
+        if (perf_window_count_en && perf_bht_taken_pred)  perf_win_bht_taken_pred_cnt <= perf_win_bht_taken_pred_cnt + 32'b1;
+        if (perf_window_count_en && perf_bht_not_taken_pred) perf_win_bht_not_taken_pred_cnt <= perf_win_bht_not_taken_pred_cnt + 32'b1;
+        if (perf_window_count_en && perf_ras_push)        perf_win_ras_push_cnt <= perf_win_ras_push_cnt + 32'b1;
+        if (perf_window_count_en && perf_ras_pop)         perf_win_ras_pop_cnt <= perf_win_ras_pop_cnt + 32'b1;
+        if (perf_window_count_en && perf_ras_empty_pop)   perf_win_ras_empty_pop_cnt <= perf_win_ras_empty_pop_cnt + 32'b1;
+        if (perf_window_count_en && perf_ras_overflow)    perf_win_ras_overflow_cnt <= perf_win_ras_overflow_cnt + 32'b1;
+        if (perf_win_fetchq_empty_class_icache_wait)      perf_win_fetchq_empty_by_icache_wait_cnt <= perf_win_fetchq_empty_by_icache_wait_cnt + 32'b1;
+        if (perf_win_fetchq_empty_class_icache_miss)      perf_win_fetchq_empty_by_icache_miss_cnt <= perf_win_fetchq_empty_by_icache_miss_cnt + 32'b1;
+        if (perf_win_fetchq_empty_class_branch)           perf_win_fetchq_empty_by_branch_redirect_cnt <= perf_win_fetchq_empty_by_branch_redirect_cnt + 32'b1;
+        if (perf_win_fetchq_empty_class_old_resp)         perf_win_fetchq_empty_by_old_resp_drop_cnt <= perf_win_fetchq_empty_by_old_resp_drop_cnt + 32'b1;
+        if (perf_win_fetchq_empty_class_no_req)           perf_win_fetchq_empty_by_no_inst_req_cnt <= perf_win_fetchq_empty_by_no_inst_req_cnt + 32'b1;
+        if (perf_win_fetchq_empty_class_cancel)           perf_win_fetchq_empty_by_if_cancel_or_refetch_cnt <= perf_win_fetchq_empty_by_if_cancel_or_refetch_cnt + 32'b1;
+        if (perf_win_fetchq_empty_class_other)            perf_win_fetchq_empty_by_other_cnt <= perf_win_fetchq_empty_by_other_cnt + 32'b1;
+        if (perf_window_count_en && perf_inst_req_fire)   perf_win_inst_req_fire_cnt <= perf_win_inst_req_fire_cnt + 32'b1;
+        if (perf_window_count_en && perf_inst_addr_ok_wait) perf_win_inst_addr_ok_wait_cnt <= perf_win_inst_addr_ok_wait_cnt + 32'b1;
+        if (perf_window_count_en && perf_inst_data_ok_wait) perf_win_inst_data_ok_wait_cnt <= perf_win_inst_data_ok_wait_cnt + 32'b1;
+        if (perf_window_count_en && perf_inst_data_ok_valid && !perf_icache_refill_wait) perf_win_icache_hit_return_cnt <= perf_win_icache_hit_return_cnt + 32'b1;
+        if (perf_window_count_en && perf_icache_refill_wait) perf_win_icache_refill_wait_cycle_cnt <= perf_win_icache_refill_wait_cycle_cnt + 32'b1;
+        if (perf_window_count_en && perf_fetchq_old_resp_drop) perf_win_icache_old_resp_drop_cnt <= perf_win_icache_old_resp_drop_cnt + 32'b1;
+        if (perf_window_count_en && perf_same_line_slot1_valid) perf_win_same_line_slot1_valid_cnt <= perf_win_same_line_slot1_valid_cnt + 32'b1;
+        if (perf_window_count_en && perf_same_line_slot1_pushed) perf_win_same_line_slot1_pushed_cnt <= perf_win_same_line_slot1_pushed_cnt + 32'b1;
+        if (perf_window_count_en && perf_same_line_slot1_blocked_by_queue_space) perf_win_same_line_slot1_blocked_by_queue_space_cnt <= perf_win_same_line_slot1_blocked_by_queue_space_cnt + 32'b1;
+        if (perf_window_count_en && perf_same_line_slot1_blocked_by_pred_taken) perf_win_same_line_slot1_blocked_by_pred_taken_cnt <= perf_win_same_line_slot1_blocked_by_pred_taken_cnt + 32'b1;
+        if (perf_window_count_en && perf_same_line_slot1_blocked_by_not_simple) perf_win_same_line_slot1_blocked_by_not_simple_cnt <= perf_win_same_line_slot1_blocked_by_not_simple_cnt + 32'b1;
+        if (perf_window_count_en && perf_same_line_slot1_blocked_by_line_cross) perf_win_same_line_slot1_blocked_by_line_cross_cnt <= perf_win_same_line_slot1_blocked_by_line_cross_cnt + 32'b1;
+        if (perf_window_count_en && perf_same_line_slot1_blocked_by_exception) perf_win_same_line_slot1_blocked_by_exception_cnt <= perf_win_same_line_slot1_blocked_by_exception_cnt + 32'b1;
         if (perf_io_confreg_load_req)    perf_io_confreg_load_cnt <= perf_io_confreg_load_cnt + 32'b1;
         if (perf_io_confreg_store_req)   perf_io_confreg_store_cnt <= perf_io_confreg_store_cnt + 32'b1;
         if (perf_io_timer_load_req)      perf_io_timer_load_cnt <= perf_io_timer_load_cnt + 32'b1;
@@ -718,6 +890,53 @@ final begin
         $display("MYCPU_PERF win_pair_total=%0d", perf_win_pair_total_cnt);
         $display("MYCPU_PERF win_pair_dual_eligible=%0d", perf_win_pair_dual_eligible_cnt);
         $display("MYCPU_PERF win_pair_dual_eligible_rate_x1000=%0d", (perf_win_pair_total_cnt == 32'b0) ? 64'b0 : (({32'b0, perf_win_pair_dual_eligible_cnt} * 64'd1000) / {32'b0, perf_win_pair_total_cnt}));
+        $display("MYCPU_PERF win_branch_cond_count=%0d", perf_win_branch_cond_cnt);
+        $display("MYCPU_PERF win_branch_uncond_count=%0d", perf_win_branch_uncond_cnt);
+        $display("MYCPU_PERF win_branch_call_count=%0d", perf_win_branch_call_cnt);
+        $display("MYCPU_PERF win_branch_ret_count=%0d", perf_win_branch_ret_cnt);
+        $display("MYCPU_PERF win_branch_jirl_count=%0d", perf_win_branch_jirl_cnt);
+        $display("MYCPU_PERF win_branch_mispredict_cond=%0d", perf_win_branch_mispredict_cond_cnt);
+        $display("MYCPU_PERF win_branch_mispredict_uncond=%0d", perf_win_branch_mispredict_uncond_cnt);
+        $display("MYCPU_PERF win_branch_mispredict_call=%0d", perf_win_branch_mispredict_call_cnt);
+        $display("MYCPU_PERF win_branch_mispredict_ret=%0d", perf_win_branch_mispredict_ret_cnt);
+        $display("MYCPU_PERF win_branch_mispredict_jirl=%0d", perf_win_branch_mispredict_jirl_cnt);
+        $display("MYCPU_PERF win_branch_direction_wrong=%0d", perf_win_branch_direction_wrong_cnt);
+        $display("MYCPU_PERF win_branch_target_wrong=%0d", perf_win_branch_target_wrong_cnt);
+        $display("MYCPU_PERF win_branch_btb_miss_on_taken=%0d", perf_win_branch_btb_miss_on_taken_cnt);
+        $display("MYCPU_PERF win_branch_btb_hit_target_wrong=%0d", perf_win_branch_btb_hit_target_wrong_cnt);
+        $display("MYCPU_PERF win_branch_ras_wrong=%0d", perf_win_branch_ras_wrong_cnt);
+        $display("MYCPU_PERF win_branch_slot1_or_second_word_wrong=%0d", perf_win_branch_slot1_or_second_word_wrong_cnt);
+        $display("MYCPU_PERF win_btb_lookup=%0d", perf_win_btb_lookup_cnt);
+        $display("MYCPU_PERF win_btb_hit=%0d", perf_win_btb_hit_cnt);
+        $display("MYCPU_PERF win_btb_miss=%0d", perf_win_btb_miss_cnt);
+        $display("MYCPU_PERF win_btb_hit_rate_x1000=%0d", (perf_win_btb_lookup_cnt == 32'b0) ? 64'b0 : (({32'b0, perf_win_btb_hit_cnt} * 64'd1000) / {32'b0, perf_win_btb_lookup_cnt}));
+        $display("MYCPU_PERF win_bht_lookup=%0d", perf_win_bht_lookup_cnt);
+        $display("MYCPU_PERF win_bht_taken_pred=%0d", perf_win_bht_taken_pred_cnt);
+        $display("MYCPU_PERF win_bht_not_taken_pred=%0d", perf_win_bht_not_taken_pred_cnt);
+        $display("MYCPU_PERF win_ras_push=%0d", perf_win_ras_push_cnt);
+        $display("MYCPU_PERF win_ras_pop=%0d", perf_win_ras_pop_cnt);
+        $display("MYCPU_PERF win_ras_empty_pop=%0d", perf_win_ras_empty_pop_cnt);
+        $display("MYCPU_PERF win_ras_overflow=%0d", perf_win_ras_overflow_cnt);
+        $display("MYCPU_PERF win_fetchq_empty_by_icache_wait=%0d", perf_win_fetchq_empty_by_icache_wait_cnt);
+        $display("MYCPU_PERF win_fetchq_empty_by_icache_miss=%0d", perf_win_fetchq_empty_by_icache_miss_cnt);
+        $display("MYCPU_PERF win_fetchq_empty_by_branch_redirect=%0d", perf_win_fetchq_empty_by_branch_redirect_cnt);
+        $display("MYCPU_PERF win_fetchq_empty_by_old_resp_drop=%0d", perf_win_fetchq_empty_by_old_resp_drop_cnt);
+        $display("MYCPU_PERF win_fetchq_empty_by_no_inst_req=%0d", perf_win_fetchq_empty_by_no_inst_req_cnt);
+        $display("MYCPU_PERF win_fetchq_empty_by_if_cancel_or_refetch=%0d", perf_win_fetchq_empty_by_if_cancel_or_refetch_cnt);
+        $display("MYCPU_PERF win_fetchq_empty_by_other=%0d", perf_win_fetchq_empty_by_other_cnt);
+        $display("MYCPU_PERF win_inst_req_fire=%0d", perf_win_inst_req_fire_cnt);
+        $display("MYCPU_PERF win_inst_addr_ok_wait=%0d", perf_win_inst_addr_ok_wait_cnt);
+        $display("MYCPU_PERF win_inst_data_ok_wait=%0d", perf_win_inst_data_ok_wait_cnt);
+        $display("MYCPU_PERF win_icache_hit_return=%0d", perf_win_icache_hit_return_cnt);
+        $display("MYCPU_PERF win_icache_refill_wait_cycle=%0d", perf_win_icache_refill_wait_cycle_cnt);
+        $display("MYCPU_PERF win_icache_old_resp_drop=%0d", perf_win_icache_old_resp_drop_cnt);
+        $display("MYCPU_PERF win_same_line_slot1_valid=%0d", perf_win_same_line_slot1_valid_cnt);
+        $display("MYCPU_PERF win_same_line_slot1_pushed=%0d", perf_win_same_line_slot1_pushed_cnt);
+        $display("MYCPU_PERF win_same_line_slot1_blocked_by_queue_space=%0d", perf_win_same_line_slot1_blocked_by_queue_space_cnt);
+        $display("MYCPU_PERF win_same_line_slot1_blocked_by_pred_taken=%0d", perf_win_same_line_slot1_blocked_by_pred_taken_cnt);
+        $display("MYCPU_PERF win_same_line_slot1_blocked_by_not_simple=%0d", perf_win_same_line_slot1_blocked_by_not_simple_cnt);
+        $display("MYCPU_PERF win_same_line_slot1_blocked_by_line_cross=%0d", perf_win_same_line_slot1_blocked_by_line_cross_cnt);
+        $display("MYCPU_PERF win_same_line_slot1_blocked_by_exception=%0d", perf_win_same_line_slot1_blocked_by_exception_cnt);
         $display("MYCPU_PERF io_confreg_load_count=%0d", perf_io_confreg_load_cnt);
         $display("MYCPU_PERF io_confreg_store_count=%0d", perf_io_confreg_store_cnt);
         $display("MYCPU_PERF io_timer_load_count=%0d", perf_io_timer_load_cnt);
@@ -754,6 +973,31 @@ wire         perf_fetchq_full_cycle;
 wire         perf_fetchq_empty_cycle;
 wire         perf_fetchq_flush;
 wire         perf_fetchq_old_resp_drop;
+wire         perf_btb_lookup;
+wire         perf_btb_hit;
+wire         perf_btb_miss;
+wire         perf_bht_lookup;
+wire         perf_bht_taken_pred;
+wire         perf_bht_not_taken_pred;
+wire         perf_ras_push;
+wire         perf_ras_pop;
+wire         perf_ras_empty_pop;
+wire         perf_ras_overflow;
+wire         perf_fetchq_empty_by_icache_wait;
+wire         perf_fetchq_empty_by_old_resp_drop;
+wire         perf_fetchq_empty_by_no_inst_req;
+wire         perf_fetchq_empty_by_if_cancel_or_refetch;
+wire         perf_fetchq_empty_by_other;
+wire         perf_inst_addr_ok_wait;
+wire         perf_inst_data_ok_wait;
+wire         perf_inst_data_ok_valid;
+wire         perf_same_line_slot1_valid;
+wire         perf_same_line_slot1_pushed;
+wire         perf_same_line_slot1_blocked_by_queue_space;
+wire         perf_same_line_slot1_blocked_by_pred_taken;
+wire         perf_same_line_slot1_blocked_by_not_simple;
+wire         perf_same_line_slot1_blocked_by_line_cross;
+wire         perf_same_line_slot1_blocked_by_exception;
 wire         perf_pair_total;
 wire         perf_pair_dual_eligible;
 wire         perf_pair_block_by_raw;
@@ -830,6 +1074,22 @@ wire         perf_io_confreg_wait;
 wire         perf_io_timer_wait;
 wire         perf_io_uart_wait;
 wire         perf_io_other_wait;
+wire         perf_branch_cond;
+wire         perf_branch_uncond;
+wire         perf_branch_call;
+wire         perf_branch_ret;
+wire         perf_branch_jirl;
+wire         perf_branch_mispredict_cond;
+wire         perf_branch_mispredict_uncond;
+wire         perf_branch_mispredict_call;
+wire         perf_branch_mispredict_ret;
+wire         perf_branch_mispredict_jirl;
+wire         perf_branch_direction_wrong;
+wire         perf_branch_target_wrong;
+wire         perf_branch_btb_miss_on_taken;
+wire         perf_branch_btb_hit_target_wrong;
+wire         perf_branch_ras_wrong;
+wire         perf_branch_slot1_or_second_word_wrong;
 `endif
 	wire fs_to_ds_bus_t fs_to_ds_bus;
 wire ds_to_es_bus_t ds_to_es_bus;
@@ -1157,7 +1417,32 @@ if_stage if_stage(
 	    .perf_fetchq_full_cycle(perf_fetchq_full_cycle),
 	    .perf_fetchq_empty_cycle(perf_fetchq_empty_cycle),
 	    .perf_fetchq_flush   (perf_fetchq_flush   ),
-	    .perf_fetchq_old_resp_drop(perf_fetchq_old_resp_drop)
+	    .perf_fetchq_old_resp_drop(perf_fetchq_old_resp_drop),
+	    .perf_btb_lookup(perf_btb_lookup),
+	    .perf_btb_hit(perf_btb_hit),
+	    .perf_btb_miss(perf_btb_miss),
+	    .perf_bht_lookup(perf_bht_lookup),
+	    .perf_bht_taken_pred(perf_bht_taken_pred),
+	    .perf_bht_not_taken_pred(perf_bht_not_taken_pred),
+	    .perf_ras_push(perf_ras_push),
+	    .perf_ras_pop(perf_ras_pop),
+	    .perf_ras_empty_pop(perf_ras_empty_pop),
+	    .perf_ras_overflow(perf_ras_overflow),
+	    .perf_fetchq_empty_by_icache_wait(perf_fetchq_empty_by_icache_wait),
+	    .perf_fetchq_empty_by_old_resp_drop(perf_fetchq_empty_by_old_resp_drop),
+	    .perf_fetchq_empty_by_no_inst_req(perf_fetchq_empty_by_no_inst_req),
+	    .perf_fetchq_empty_by_if_cancel_or_refetch(perf_fetchq_empty_by_if_cancel_or_refetch),
+	    .perf_fetchq_empty_by_other(perf_fetchq_empty_by_other),
+	    .perf_inst_addr_ok_wait(perf_inst_addr_ok_wait),
+	    .perf_inst_data_ok_wait(perf_inst_data_ok_wait),
+	    .perf_inst_data_ok_valid(perf_inst_data_ok_valid),
+	    .perf_same_line_slot1_valid(perf_same_line_slot1_valid),
+	    .perf_same_line_slot1_pushed(perf_same_line_slot1_pushed),
+	    .perf_same_line_slot1_blocked_by_queue_space(perf_same_line_slot1_blocked_by_queue_space),
+	    .perf_same_line_slot1_blocked_by_pred_taken(perf_same_line_slot1_blocked_by_pred_taken),
+	    .perf_same_line_slot1_blocked_by_not_simple(perf_same_line_slot1_blocked_by_not_simple),
+	    .perf_same_line_slot1_blocked_by_line_cross(perf_same_line_slot1_blocked_by_line_cross),
+	    .perf_same_line_slot1_blocked_by_exception(perf_same_line_slot1_blocked_by_exception)
 `endif
 	    // 其他重定向/冲刷原因已经在core内合成为IF front-end control
 	);
@@ -1396,7 +1681,23 @@ exe_stage #(.TLBNUM(TLBNUM)) exe_stage(
 	    .perf_io_uart_load_req(perf_io_uart_load_req),
 	    .perf_io_uart_store_req(perf_io_uart_store_req),
 	    .perf_io_other_load_req(perf_io_other_load_req),
-	    .perf_io_other_store_req(perf_io_other_store_req)
+	    .perf_io_other_store_req(perf_io_other_store_req),
+	    .perf_branch_cond(perf_branch_cond),
+	    .perf_branch_uncond(perf_branch_uncond),
+	    .perf_branch_call(perf_branch_call),
+	    .perf_branch_ret(perf_branch_ret),
+	    .perf_branch_jirl(perf_branch_jirl),
+	    .perf_branch_mispredict_cond(perf_branch_mispredict_cond),
+	    .perf_branch_mispredict_uncond(perf_branch_mispredict_uncond),
+	    .perf_branch_mispredict_call(perf_branch_mispredict_call),
+	    .perf_branch_mispredict_ret(perf_branch_mispredict_ret),
+	    .perf_branch_mispredict_jirl(perf_branch_mispredict_jirl),
+	    .perf_branch_direction_wrong(perf_branch_direction_wrong),
+	    .perf_branch_target_wrong(perf_branch_target_wrong),
+	    .perf_branch_btb_miss_on_taken(perf_branch_btb_miss_on_taken),
+	    .perf_branch_btb_hit_target_wrong(perf_branch_btb_hit_target_wrong),
+	    .perf_branch_ras_wrong(perf_branch_ras_wrong),
+	    .perf_branch_slot1_or_second_word_wrong(perf_branch_slot1_or_second_word_wrong)
 `endif
 	);
 // MEM级

@@ -31,7 +31,7 @@ make soft run TIME_LIMIT=200000000
 
 Results:
 
-| Benchmark | Score | Cycle | Instruction | IPC |
+| 性能测试 | Score | Cycle | Instruction | IPC |
 | --- | ---: | ---: | ---: | ---: |
 | Dhrystone | 45045 | 16037371 | 5362153 | 0.334354 |
 | CoreMark/MHz | 1.692219 | 10246778 | 3499221 | 0.341495 |
@@ -148,14 +148,14 @@ make soft run TIME_LIMIT=200000000
 
 Results:
 
-| Benchmark | Version | Score | Cycle | Instruction | IPC | Delta vs v1 |
+| 性能测试 | Version | Score | Cycle | Instruction | IPC | Delta vs v1 |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | Dhrystone | v1 baseline | 45045 | 16037371 | 5362153 | 0.334354 | - |
 | Dhrystone | Fetch Queue | 43725 | 16032557 | 5362002 | 0.334445 | score -2.93%, cycle -0.03%, IPC +0.03% |
 | CoreMark/MHz | v1 baseline | 1.692219 | 10246778 | 3499221 | 0.341495 | - |
 | CoreMark/MHz | Fetch Queue | 1.667450 | 10255762 | 3499530 | 0.341226 | score -1.46%, cycle +0.09%, IPC -0.08% |
 
-The Fetch Queue version passes performance Difftest. It does not show a benchmark-speed improvement over BPU v1. Dhrystone cycle/IPC are almost unchanged while its score drops, so this stage should be treated as frontend decoupling infrastructure rather than a performance win.
+The Fetch Queue version passes performance Difftest. It does not show a 性能测试速度 improvement over BPU v1. Dhrystone cycle/IPC are almost unchanged while its score drops, so this stage should be treated as frontend decoupling infrastructure rather than a performance win.
 
 ### Vivado implementation
 
@@ -296,7 +296,7 @@ Enable `MYCPU_ENABLE_PERF_COUNTER` and read `perf_debug_bus` as 32-bit slices. S
 | `[1183:1152]` | `pair_block_by_slot1_type` |
 | `[1215:1184]` | `pair_block_by_other` |
 
-In simulation, compile with `-DMYCPU_ENABLE_PERF_COUNTER` and pass `+MYCPU_DUMP_PERF` to print `MYCPU_PERF key=value` lines from a non-synthesizable final block. The default benchmark run keeps the macro off, so it proves no behavior regression but does not print pair-counter values. On FPGA, the same bus can be sampled through an ILA/debug probe.
+In simulation, compile with `-DMYCPU_ENABLE_PERF_COUNTER` and pass `+MYCPU_DUMP_PERF` to print `MYCPU_PERF key=value` lines from a non-synthesizable final block. The default 性能测试 run keeps the macro off, so it proves no behavior regression but does not print pair-counter values. On FPGA, the same bus can be sampled through an ILA/debug probe.
 
 ### Functional simulation
 
@@ -330,14 +330,14 @@ make soft run TIME_LIMIT=200000000
 
 Results:
 
-| Benchmark | Version | Score | Cycle | Instruction | IPC | Delta vs Stage 1 |
+| 性能测试 | Version | Score | Cycle | Instruction | IPC | Delta vs Stage 1 |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | Dhrystone | Fetch Queue | 43725 | 16032557 | 5362002 | 0.334445 | - |
 | Dhrystone | Pair counters | 43725 | 16032557 | 5362002 | 0.334445 | unchanged |
 | CoreMark/MHz | Fetch Queue | 1.667450 | 10255762 | 3499530 | 0.341226 | - |
 | CoreMark/MHz | Pair counters | 1.667450 | 10255762 | 3499530 | 0.341226 | unchanged |
 
-This stage is observability-only under a disabled-by-default macro, so no benchmark-speed improvement is expected in the default configuration.
+This stage is observability-only under a disabled-by-default macro, so no 性能测试速度 improvement is expected in the default configuration.
 
 ### Linux boot
 
@@ -518,14 +518,14 @@ make soft run TIME_LIMIT=200000000
 
 Results:
 
-| Benchmark | Version | Score | Cycle | Instruction | IPC | Delta vs Stage 2 |
+| 性能测试 | Version | Score | Cycle | Instruction | IPC | Delta vs Stage 2 |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | Dhrystone | Pair counters | 43725 | 16032557 | 5362002 | 0.334445 | - |
 | Dhrystone | 2-wide fetch prep | 45475 | 16029215 | 5366038 | 0.334766 | score +4.00%, cycles -0.02%, IPC +0.10% |
 | CoreMark/MHz | Pair counters | 1.667450 | 10255762 | 3499530 | 0.341226 | - |
 | CoreMark/MHz | 2-wide fetch prep | 1.892728 | 10170340 | 3501088 | 0.344245 | score +13.51%, cycles -0.83%, IPC +0.88% |
 
-The score deltas are larger than the raw cycle deltas, especially for Dhrystone. The stable architectural signal is that both benchmark cycles improved or stayed nearly flat, and CoreMark shows a measurable cycle/IPC gain.
+The score deltas are larger than the raw cycle deltas, especially for Dhrystone. The stable architectural signal is that both 性能测试 cycles improved or stayed nearly flat, and CoreMark shows a measurable cycle/IPC gain.
 
 ### Linux boot
 
@@ -656,7 +656,7 @@ Functional simulation:
 
 Default performance, macro off:
 
-| Benchmark | Score | Cycle | Instruction | IPC |
+| 性能测试 | Score | Cycle | Instruction | IPC |
 | --- | ---: | ---: | ---: | ---: |
 | Dhrystone | 45475 Dhrystones/s | 16029215 | 5366038 | 0.334766 |
 | CoreMark | 1.892728 CoreMark/MHz | 10170340 | 3501088 | 0.344245 |

@@ -2,15 +2,15 @@
 
 ## 背景
 
-访存属性诊断显示，Dhrystone/CoreMark 全程序统计中的 uncached load 主要来自 `0xbf...` confreg/UART/timer 设备窗口，而不是 `0x1c...` benchmark 数据区。设备窗口保持 uncached 是正确行为。
+访存属性诊断显示，Dhrystone/CoreMark 全程序统计中的 uncached load 主要来自 `0xbf...` confreg/UART/timer 设备窗口，而不是 `0x1c...` 性能测试数据区。设备窗口保持 uncached 是正确行为。
 
-因此下一步优化目标不是修改 DMW/TLB 属性，而是降低 uncached 访问对流水线的阻塞，或把性能统计窗口收窄到 benchmark 热点区间。
+因此下一步优化目标不是修改 DMW/TLB 属性，而是降低 uncached 访问对流水线的阻塞，或把性能统计窗口收窄到性能测试热点区间。
 
 ## 可做项
 
 1. 增加计时窗口统计
 
-   在性能宏下增加可选的窗口开关，只统计 benchmark start/stop 之间的 load/store/cache 等事件。这样可以把 `printf`/UART 输出从性能瓶颈判断里剥离。
+   在性能宏下增加可选的窗口开关，只统计性能测试 start/stop 之间的 load/store/cache 等事件。这样可以把 `printf`/UART 输出从性能瓶颈判断里剥离。
 
 2. 细分 uncached 设备地址
 
@@ -32,4 +32,4 @@
 
 ## 下一版建议
 
-下一版可以先做“性能统计窗口化”：只在 benchmark 计时区间内统计核心瓶颈，并保留全程序统计作为对照。这样能直接回答缓存命中率和 load-use 代价是否来自真实热点循环，避免被打印和设备 I/O 混淆。
+下一版可以先做“性能统计窗口化”：只在性能测试计时区间内统计核心瓶颈，并保留全程序统计作为对照。这样能直接回答缓存命中率和 load-use 代价是否来自真实热点循环，避免被打印和设备 I/O 混淆。

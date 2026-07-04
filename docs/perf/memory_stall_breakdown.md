@@ -284,9 +284,9 @@ they bypass the normal cached hit/miss path. The DCache miss counters only see
 the much smaller cached subset.
 
 The smallest next optimization PR should not be full dual issue. The next
-question is whether the perf-test memory attribute should really make benchmark
+question is whether the perf-test memory attribute should really make 性能测试
 data uncached. If that is expected, the smallest RTL optimization is an
 uncached/load-use latency reduction, such as making the load data return and
-hazard release path earlier where architecturally safe. If the benchmark data
+hazard release path earlier where architecturally safe. If the 性能测试 data
 should be cached, fix the memory attribute setup first; otherwise DCache hit
 path tuning will not address the dominant stall.

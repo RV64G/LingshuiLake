@@ -15,7 +15,9 @@ typedef struct packed {
     reg [31:0] inst;         // 取回的指令
     reg [31:0] pc;           // 指令PC
     reg        br_pred_taken;
+`ifdef MYCPU_ENABLE_PERF_COUNTER
     reg        br_pred_btb_hit;
+`endif
     reg [31:0] br_pred_target;
 } fs_to_ds_bus_t;
 
@@ -309,6 +311,9 @@ typedef struct packed {
     reg        br_is_call;
     reg        br_is_return;
     reg        br_pred_taken;   // 前端BPU给出的预测方向
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+    reg        br_pred_btb_hit; // 前端BTB是否命中；仅性能计数拆分使用
+`endif
     reg [31:0] br_pred_target;  // 预测目标；EX用它判断是否需要修正前端
 	} ds_to_es_bus_t;
 

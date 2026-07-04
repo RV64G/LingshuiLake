@@ -700,6 +700,9 @@ assign ds_to_es_bus.br_is_cond     = ds_br_is_cond;
 assign ds_to_es_bus.br_is_call     = ds_br_is_call;
 assign ds_to_es_bus.br_is_return   = ds_br_is_return;
 assign ds_to_es_bus.br_pred_taken  = fs_to_ds_bus_r.br_pred_taken;
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+assign ds_to_es_bus.br_pred_btb_hit = fs_to_ds_bus_r.br_pred_btb_hit;
+`endif
 assign ds_to_es_bus.br_pred_target = fs_to_ds_bus_r.br_pred_target;
 
 // ============================================================================

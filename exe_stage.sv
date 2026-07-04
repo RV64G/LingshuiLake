@@ -120,7 +120,23 @@ module exe_stage #
     output wire         perf_io_uart_load_req,
     output wire         perf_io_uart_store_req,
     output wire         perf_io_other_load_req,
-    output wire         perf_io_other_store_req
+    output wire         perf_io_other_store_req,
+    output wire         perf_branch_cond,
+    output wire         perf_branch_uncond,
+    output wire         perf_branch_call,
+    output wire         perf_branch_ret,
+    output wire         perf_branch_jirl,
+    output wire         perf_branch_mispredict_cond,
+    output wire         perf_branch_mispredict_uncond,
+    output wire         perf_branch_mispredict_call,
+    output wire         perf_branch_mispredict_ret,
+    output wire         perf_branch_mispredict_jirl,
+    output wire         perf_branch_direction_wrong,
+    output wire         perf_branch_target_wrong,
+    output wire         perf_branch_btb_miss_on_taken,
+    output wire         perf_branch_btb_hit_target_wrong,
+    output wire         perf_branch_ras_wrong,
+    output wire         perf_branch_slot1_or_second_word_wrong
 `endif
 );
 reg         es_valid      ;
@@ -147,6 +163,9 @@ wire        es_br_is_cond = ds_to_es_bus_r.br_is_cond;
 wire        es_br_is_call = ds_to_es_bus_r.br_is_call;
 wire        es_br_is_return = ds_to_es_bus_r.br_is_return;
 wire        es_br_pred_taken = ds_to_es_bus_r.br_pred_taken;
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+wire        es_br_pred_btb_hit = ds_to_es_bus_r.br_pred_btb_hit;
+`endif
 wire [31:0] es_br_pred_target = ds_to_es_bus_r.br_pred_target;
 wire [31:0] es_result     ;
 
@@ -545,6 +564,30 @@ assign bpu_update.is_return = es_br_is_return;
 assign bpu_update.taken     = es_br_taken_w;
 assign bpu_update.pc        = es_pc;
 assign bpu_update.target    = es_br_actual_target;
+
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+wire perf_branch_valid = es_valid && ~es_is_ex && es_br_is_branch;
+wire perf_branch_mispredict = perf_branch_valid && es_br_mispredict;
+assign perf_branch_cond = perf_branch_valid && es_br_is_cond;
+assign perf_branch_uncond = perf_branch_valid && !es_br_is_cond;
+assign perf_branch_call = perf_branch_valid && es_br_is_call;
+assign perf_branch_ret = perf_branch_valid && es_br_is_return;
+assign perf_branch_jirl = perf_branch_valid && es_br_op.jirl;
+assign perf_branch_mispredict_cond = perf_branch_mispredict && es_br_is_cond;
+assign perf_branch_mispredict_uncond = perf_branch_mispredict && !es_br_is_cond;
+assign perf_branch_mispredict_call = perf_branch_mispredict && es_br_is_call;
+assign perf_branch_mispredict_ret = perf_branch_mispredict && es_br_is_return;
+assign perf_branch_mispredict_jirl = perf_branch_mispredict && es_br_op.jirl;
+assign perf_branch_direction_wrong = perf_branch_valid && (es_br_taken_w != es_br_pred_taken);
+assign perf_branch_target_wrong = perf_branch_valid && es_br_taken_w && es_br_pred_taken
+                                && (es_br_actual_target != es_br_pred_target);
+assign perf_branch_btb_miss_on_taken = perf_branch_valid && es_br_taken_w && !es_br_pred_btb_hit;
+assign perf_branch_btb_hit_target_wrong = perf_branch_valid && es_br_taken_w
+                                        && es_br_pred_btb_hit && es_br_pred_taken
+                                        && (es_br_actual_target != es_br_pred_target);
+assign perf_branch_ras_wrong = perf_branch_target_wrong && es_br_is_return;
+assign perf_branch_slot1_or_second_word_wrong = perf_branch_mispredict && es_pc[2];
+`endif
 
 // ============================================================================
 // EX级TLB管理字段集中裁剪边界

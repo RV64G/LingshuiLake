@@ -120,6 +120,6 @@ CoreMark/MHz=1.915896
 
 `data_mem_type` 的 RTL 判定没有发现错误。普通 `0x1c...` 数据区被统计为 cached DMW 访问；绝大多数 uncached load 全部来自 `0xb...` 桶并且全部由 DMW 命中，符合 `0xbf...` confreg/UART/timer 设备窗口 uncached 的配置。
 
-这说明之前“Dhrystone/CoreMark 数据访问大多 uncached”的说法是全程序统计口径导致的误判。当前单次 Dhrystone/CoreMark 会打印大量结果，UART/confreg 访问落在 `0xbf...`，并且设备窗口必须 uncached；这些 I/O 访问会压过很小的真实 benchmark 热点循环访问量。
+这说明之前“Dhrystone/CoreMark 数据访问大多 uncached”的说法是全程序统计口径导致的误判。当前单次 Dhrystone/CoreMark 会打印大量结果，UART/confreg 访问落在 `0xbf...`，并且设备窗口必须 uncached；这些 I/O 访问会压过很小的真实性能测试热点循环访问量。
 
-后续如果要继续优化，应优先区分计时窗口内的 benchmark 访问和窗口外的打印/I/O 访问，或单独优化 uncached 设备访问延迟；不应把 `0xbf...` 设备窗口改成 cached。
+后续如果要继续优化，应优先区分计时窗口内的性能测试访问和窗口外的打印/I/O 访问，或单独优化 uncached 设备访问延迟；不应把 `0xbf...` 设备窗口改成 cached。
