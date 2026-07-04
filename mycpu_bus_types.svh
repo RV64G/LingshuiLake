@@ -27,6 +27,7 @@ typedef struct packed {
     reg        is_cond;
     reg        is_call;
     reg        is_return;
+    reg        is_jirl;
     reg        taken;
     reg [31:0] pc;
     reg [31:0] target;

@@ -136,7 +136,33 @@ module exe_stage #
     output wire         perf_branch_btb_miss_on_taken,
     output wire         perf_branch_btb_hit_target_wrong,
     output wire         perf_branch_ras_wrong,
-    output wire         perf_branch_slot1_or_second_word_wrong
+    output wire         perf_branch_slot1_or_second_word_wrong,
+    output wire         perf_resolved_branch_total,
+    output wire         perf_resolved_taken_branch_total,
+    output wire         perf_resolved_not_taken_branch_total,
+    output wire         perf_resolved_taken_btb_hit,
+    output wire         perf_resolved_taken_btb_miss,
+    output wire         perf_resolved_cond_taken_total,
+    output wire         perf_resolved_cond_taken_btb_hit,
+    output wire         perf_resolved_cond_taken_btb_miss,
+    output wire         perf_resolved_uncond_taken_total,
+    output wire         perf_resolved_uncond_taken_btb_hit,
+    output wire         perf_resolved_uncond_taken_btb_miss,
+    output wire         perf_resolved_call_taken_total,
+    output wire         perf_resolved_call_btb_hit,
+    output wire         perf_resolved_call_btb_miss,
+    output wire         perf_resolved_jirl_taken_total,
+    output wire         perf_resolved_jirl_btb_hit,
+    output wire         perf_resolved_jirl_btb_miss,
+    output wire         perf_resolved_ret_total,
+    output wire         perf_resolved_ret_ras_hit,
+    output wire         perf_resolved_ret_ras_miss,
+    output wire         perf_taken_btb_miss_pc_bit2_0,
+    output wire         perf_taken_btb_miss_pc_bit2_1,
+    output wire         perf_taken_btb_hit_pc_bit2_0,
+    output wire         perf_taken_btb_hit_pc_bit2_1,
+    output wire         perf_branch_mispredict_pc_bit2_0,
+    output wire         perf_branch_mispredict_pc_bit2_1
 `endif
 );
 reg         es_valid      ;
@@ -561,6 +587,7 @@ assign bpu_update.is_branch = es_br_is_branch;
 assign bpu_update.is_cond   = es_br_is_cond;
 assign bpu_update.is_call   = es_br_is_call;
 assign bpu_update.is_return = es_br_is_return;
+assign bpu_update.is_jirl   = es_br_op.jirl;
 assign bpu_update.taken     = es_br_taken_w;
 assign bpu_update.pc        = es_pc;
 assign bpu_update.target    = es_br_actual_target;
@@ -587,6 +614,33 @@ assign perf_branch_btb_hit_target_wrong = perf_branch_valid && es_br_taken_w
                                         && (es_br_actual_target != es_br_pred_target);
 assign perf_branch_ras_wrong = perf_branch_target_wrong && es_br_is_return;
 assign perf_branch_slot1_or_second_word_wrong = perf_branch_mispredict && es_pc[2];
+assign perf_resolved_branch_total = perf_branch_valid;
+assign perf_resolved_taken_branch_total = perf_branch_valid && es_br_taken_w;
+assign perf_resolved_not_taken_branch_total = perf_branch_valid && !es_br_taken_w;
+assign perf_resolved_taken_btb_hit = perf_branch_valid && es_br_taken_w && es_br_pred_btb_hit;
+assign perf_resolved_taken_btb_miss = perf_branch_valid && es_br_taken_w && !es_br_pred_btb_hit;
+assign perf_resolved_cond_taken_total = perf_branch_valid && es_br_taken_w && es_br_is_cond;
+assign perf_resolved_cond_taken_btb_hit = perf_resolved_cond_taken_total && es_br_pred_btb_hit;
+assign perf_resolved_cond_taken_btb_miss = perf_resolved_cond_taken_total && !es_br_pred_btb_hit;
+assign perf_resolved_uncond_taken_total = perf_branch_valid && es_br_taken_w && !es_br_is_cond;
+assign perf_resolved_uncond_taken_btb_hit = perf_resolved_uncond_taken_total && es_br_pred_btb_hit;
+assign perf_resolved_uncond_taken_btb_miss = perf_resolved_uncond_taken_total && !es_br_pred_btb_hit;
+assign perf_resolved_call_taken_total = perf_branch_valid && es_br_taken_w && es_br_is_call;
+assign perf_resolved_call_btb_hit = perf_resolved_call_taken_total && es_br_pred_btb_hit;
+assign perf_resolved_call_btb_miss = perf_resolved_call_taken_total && !es_br_pred_btb_hit;
+assign perf_resolved_jirl_taken_total = perf_branch_valid && es_br_taken_w && es_br_op.jirl;
+assign perf_resolved_jirl_btb_hit = perf_resolved_jirl_taken_total && es_br_pred_btb_hit;
+assign perf_resolved_jirl_btb_miss = perf_resolved_jirl_taken_total && !es_br_pred_btb_hit;
+assign perf_resolved_ret_total = perf_branch_valid && es_br_taken_w && es_br_is_return;
+assign perf_resolved_ret_ras_hit = perf_resolved_ret_total && es_br_pred_taken
+                                 && (es_br_actual_target == es_br_pred_target);
+assign perf_resolved_ret_ras_miss = perf_resolved_ret_total && !perf_resolved_ret_ras_hit;
+assign perf_taken_btb_miss_pc_bit2_0 = perf_resolved_taken_btb_miss && !es_pc[2];
+assign perf_taken_btb_miss_pc_bit2_1 = perf_resolved_taken_btb_miss && es_pc[2];
+assign perf_taken_btb_hit_pc_bit2_0 = perf_resolved_taken_btb_hit && !es_pc[2];
+assign perf_taken_btb_hit_pc_bit2_1 = perf_resolved_taken_btb_hit && es_pc[2];
+assign perf_branch_mispredict_pc_bit2_0 = perf_branch_mispredict && !es_pc[2];
+assign perf_branch_mispredict_pc_bit2_1 = perf_branch_mispredict && es_pc[2];
 `endif
 
 // ============================================================================

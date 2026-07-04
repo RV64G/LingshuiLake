@@ -62,7 +62,39 @@ module if_stage(
     output wire       perf_same_line_slot1_blocked_by_pred_taken,
     output wire       perf_same_line_slot1_blocked_by_not_simple,
     output wire       perf_same_line_slot1_blocked_by_line_cross,
-    output wire       perf_same_line_slot1_blocked_by_exception
+    output wire       perf_same_line_slot1_blocked_by_exception,
+    output wire       perf_btb_update_total,
+    output wire       perf_btb_update_cond_taken,
+    output wire       perf_btb_update_cond_not_taken,
+    output wire       perf_btb_update_uncond,
+    output wire       perf_btb_update_call,
+    output wire       perf_btb_update_jirl,
+    output wire       perf_btb_update_ret,
+    output wire       perf_btb_update_pc_bit2_0,
+    output wire       perf_btb_update_pc_bit2_1,
+    output wire       perf_btb_replace_valid_entry,
+    output wire       perf_btb_replace_invalid_entry,
+    output wire       perf_btb_replace_same_tag,
+    output wire       perf_btb_replace_different_tag,
+    output wire       perf_btb_update_index_collision,
+    output wire[15:0] perf_btb_miss_index_bucket,
+    output wire[15:0] perf_btb_hit_index_bucket,
+    output wire[15:0] perf_btb_update_index_bucket,
+    output wire       perf_fetchq_empty_other_after_pop,
+    output wire       perf_fetchq_empty_other_wait_first_resp,
+    output wire       perf_fetchq_empty_other_single_outstanding_gap,
+    output wire       perf_fetchq_empty_other_after_redirect_gap,
+    output wire       perf_fetchq_empty_other_no_queue_supply,
+    output wire       perf_fetchq_empty_other_id_consumes_faster_than_fetch,
+    output wire       perf_fetchq_empty_other_slot1_not_pushed,
+    output wire       perf_fetchq_empty_other_unknown,
+    output wire       perf_slot1_not_simple_branch,
+    output wire       perf_slot1_not_simple_load,
+    output wire       perf_slot1_not_simple_store,
+    output wire       perf_slot1_not_simple_csr_tlb,
+    output wire       perf_slot1_not_simple_muldiv,
+    output wire       perf_slot1_not_simple_exception_like,
+    output wire       perf_slot1_not_simple_other
 `endif
     // 其他冲刷/重定向原因不要直接接进IF；请先在core内合成上面的前端控制信号
 );
@@ -163,6 +195,12 @@ reg        seq_override_pending;      // 双取已把pc+4入队后，下一次�
 reg [31:0] seq_override_pc_r;
 reg  inst_req_pending;
 reg  stale_fetch_pending;       // 已取消旧取指，但旧data_ok还没回来；回来后只丢弃不用
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+reg  perf_prev_pop_to_empty;
+reg  perf_prev_redirect;
+reg  perf_prev_req_accept_empty;
+reg  perf_prev_slot1_not_pushed;
+`endif
 
 // 指令取指口是“地址握手”和“数据返回”分离的类SRAM协议：
 //   inst_fetch_accept ：本拍req被addr_ok接收，之后需要等data_ok。
@@ -381,6 +419,24 @@ wire if_slot1_dual_fetch_safe = if_slot1_dec.valid_inst
                               && !if_slot1_dec.barrier
                               && !if_slot1_dec.misc
                               && !if_slot1_inst_dec.cpucfg;
+wire if_slot1_load_store_fetch_safe = if_slot1_dec.valid_inst
+                              && (if_slot1_dec.alu || if_slot1_dec.mem)
+                              && !if_slot1_muldiv
+                              && !if_slot1_dec.branch
+                              && !if_slot1_dec.csr
+                              && !if_slot1_dec.counter
+                              && !if_slot1_dec.tlb
+                              && !if_slot1_dec.exception
+                              && !if_slot1_dec.cache
+                              && !if_slot1_dec.barrier
+                              && !if_slot1_dec.misc
+                              && !if_slot1_dec.privileged
+                              && !if_slot1_inst_dec.cpucfg;
+wire if_slot1_fetch_queue_safe = if_slot1_dual_fetch_safe
+`ifdef MYCPU_ALLOW_SLOT1_LOAD_STORE_FETCH
+                              || if_slot1_load_store_fetch_safe
+`endif
+                              ;
 fs_to_ds_bus_t fetchq_mem [0:FETCHQ_ENTRIES-1];
 reg [FETCHQ_IDX_W-1:0] fetchq_head;
 reg [FETCHQ_IDX_W-1:0] fetchq_tail;
@@ -400,7 +456,7 @@ wire                   fetchq_push1 = fetchq_push0
                                    && inst_sram_rdata_next_valid
                                    && fetchq_has_two_slots
                                    && if_slot0_dual_fetch_safe
-                                   && if_slot1_dual_fetch_safe
+                                   && if_slot1_fetch_queue_safe
                                    && !slot0_fetch_ex
                                    && !bpu_pred_taken;
 `ifdef MYCPU_ENABLE_PERF_COUNTER
@@ -418,7 +474,45 @@ wire                   perf_slot1_block_not_simple = perf_slot1_candidate
                                                    && fetchq_has_two_slots
                                                    && !bpu_pred_taken
                                                    && !slot0_fetch_ex
-                                                   && !(if_slot0_dual_fetch_safe && if_slot1_dual_fetch_safe);
+                                                   && !(if_slot0_dual_fetch_safe && if_slot1_fetch_queue_safe);
+wire                   perf_slot1_not_simple_exception_like_w = perf_slot1_block_not_simple
+                                                             && (!if_slot1_dec.valid_inst
+                                                              || if_slot1_dec.exception
+                                                              || if_slot1_dec.misc);
+wire                   perf_slot1_not_simple_branch_w = perf_slot1_block_not_simple
+                                                     && !perf_slot1_not_simple_exception_like_w
+                                                     && if_slot1_dec.branch;
+wire                   perf_slot1_not_simple_load_w = perf_slot1_block_not_simple
+                                                   && !perf_slot1_not_simple_exception_like_w
+                                                   && !perf_slot1_not_simple_branch_w
+                                                   && if_slot1_dec.load;
+wire                   perf_slot1_not_simple_store_w = perf_slot1_block_not_simple
+                                                    && !perf_slot1_not_simple_exception_like_w
+                                                    && !perf_slot1_not_simple_branch_w
+                                                    && !perf_slot1_not_simple_load_w
+                                                    && if_slot1_dec.store;
+wire                   perf_slot1_not_simple_csr_tlb_w = perf_slot1_block_not_simple
+                                                      && !perf_slot1_not_simple_exception_like_w
+                                                      && !perf_slot1_not_simple_branch_w
+                                                      && !perf_slot1_not_simple_load_w
+                                                      && !perf_slot1_not_simple_store_w
+                                                      && (if_slot1_dec.csr || if_slot1_dec.tlb
+                                                       || if_slot1_dec.cache || if_slot1_dec.barrier
+                                                       || if_slot1_dec.privileged);
+wire                   perf_slot1_not_simple_muldiv_w = perf_slot1_block_not_simple
+                                                     && !perf_slot1_not_simple_exception_like_w
+                                                     && !perf_slot1_not_simple_branch_w
+                                                     && !perf_slot1_not_simple_load_w
+                                                     && !perf_slot1_not_simple_store_w
+                                                     && !perf_slot1_not_simple_csr_tlb_w
+                                                     && if_slot1_muldiv;
+wire                   perf_slot1_not_simple_other_w = perf_slot1_block_not_simple
+                                                    && !perf_slot1_not_simple_exception_like_w
+                                                    && !perf_slot1_not_simple_branch_w
+                                                    && !perf_slot1_not_simple_load_w
+                                                    && !perf_slot1_not_simple_store_w
+                                                    && !perf_slot1_not_simple_csr_tlb_w
+                                                    && !perf_slot1_not_simple_muldiv_w;
 `endif
 wire [FETCHQ_IDX_W:0]  fetchq_push_count = {{FETCHQ_IDX_W{1'b0}}, fetchq_push0}
                                          + {{FETCHQ_IDX_W{1'b0}}, fetchq_push1};
@@ -449,6 +543,24 @@ always @(posedge clk) begin
         fetchq_count <= fetchq_count_after_pop + fetchq_push_count;
     end
 end
+
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+always @(posedge clk) begin
+    if (reset || fetch_ctrl.cancel_req) begin
+        perf_prev_pop_to_empty <= 1'b0;
+        perf_prev_redirect <= 1'b0;
+        perf_prev_req_accept_empty <= 1'b0;
+        perf_prev_slot1_not_pushed <= 1'b0;
+    end
+    else begin
+        perf_prev_pop_to_empty <= fetchq_pop && (fetchq_count_after_pop == {FETCHQ_IDX_W+1{1'b0}})
+                               && (fetchq_push_count == {FETCHQ_IDX_W+1{1'b0}});
+        perf_prev_redirect <= fetch_ctrl.redirect_req | redirect_pending;
+        perf_prev_req_accept_empty <= inst_fetch_accept && fetchq_empty;
+        perf_prev_slot1_not_pushed <= perf_slot1_candidate && !fetchq_push1;
+    end
+end
+`endif
 
 assign fs_to_ds_bus   = fetchq_mem[fetchq_head];
 assign fs_ready_go    = inst_data_ok_valid;
@@ -581,6 +693,69 @@ wire perf_fetchq_empty_reason_no_req = fetchq_empty
                                      && !perf_fetchq_empty_reason_icache_wait
                                      && !inst_sram_req
                                      && !inst_req_pending;
+wire perf_fetchq_empty_other_base = fetchq_empty
+                                  && !perf_fetchq_empty_reason_old_resp
+                                  && !perf_fetchq_empty_reason_cancel
+                                  && !perf_fetchq_empty_reason_icache_wait
+                                  && !perf_fetchq_empty_reason_no_req;
+wire perf_fetchq_empty_other_wait_first_resp_w = perf_fetchq_empty_other_base
+                                               && inst_sram_req
+                                               && !inst_sram_addr_ok;
+wire perf_fetchq_empty_other_single_outstanding_gap_w = perf_fetchq_empty_other_base
+                                                     && !perf_fetchq_empty_other_wait_first_resp_w
+                                                     && inst_fetch_accept;
+wire perf_fetchq_empty_other_after_redirect_gap_w = perf_fetchq_empty_other_base
+                                                 && !perf_fetchq_empty_other_wait_first_resp_w
+                                                 && !perf_fetchq_empty_other_single_outstanding_gap_w
+                                                 && (fetch_redirect_active || perf_prev_redirect);
+wire perf_fetchq_empty_other_after_pop_w = perf_fetchq_empty_other_base
+                                         && !perf_fetchq_empty_other_wait_first_resp_w
+                                         && !perf_fetchq_empty_other_single_outstanding_gap_w
+                                         && !perf_fetchq_empty_other_after_redirect_gap_w
+                                         && perf_prev_pop_to_empty;
+wire perf_fetchq_empty_other_id_faster_w = perf_fetchq_empty_other_base
+                                         && !perf_fetchq_empty_other_wait_first_resp_w
+                                         && !perf_fetchq_empty_other_single_outstanding_gap_w
+                                         && !perf_fetchq_empty_other_after_redirect_gap_w
+                                         && !perf_fetchq_empty_other_after_pop_w
+                                         && ds_allowin
+                                         && perf_prev_req_accept_empty;
+wire perf_fetchq_empty_other_slot1_not_pushed_w = perf_fetchq_empty_other_base
+                                                && !perf_fetchq_empty_other_wait_first_resp_w
+                                                && !perf_fetchq_empty_other_single_outstanding_gap_w
+                                                && !perf_fetchq_empty_other_after_redirect_gap_w
+                                                && !perf_fetchq_empty_other_after_pop_w
+                                                && !perf_fetchq_empty_other_id_faster_w
+                                                && perf_prev_slot1_not_pushed;
+wire perf_fetchq_empty_other_no_supply_w = perf_fetchq_empty_other_base
+                                         && !perf_fetchq_empty_other_wait_first_resp_w
+                                         && !perf_fetchq_empty_other_single_outstanding_gap_w
+                                         && !perf_fetchq_empty_other_after_redirect_gap_w
+                                         && !perf_fetchq_empty_other_after_pop_w
+                                         && !perf_fetchq_empty_other_id_faster_w
+                                         && !perf_fetchq_empty_other_slot1_not_pushed_w
+                                         && !fetchq_push0;
+wire perf_fetchq_empty_other_unknown_w = perf_fetchq_empty_other_base
+                                       && !perf_fetchq_empty_other_wait_first_resp_w
+                                       && !perf_fetchq_empty_other_single_outstanding_gap_w
+                                       && !perf_fetchq_empty_other_after_redirect_gap_w
+                                       && !perf_fetchq_empty_other_after_pop_w
+                                       && !perf_fetchq_empty_other_id_faster_w
+                                       && !perf_fetchq_empty_other_slot1_not_pushed_w
+                                       && !perf_fetchq_empty_other_no_supply_w;
+wire bpu_update_replaces_valid = bpu_update.valid && bpu_update.is_branch && btb_valid[bpu_update_btb_idx];
+wire bpu_update_same_tag = bpu_update_replaces_valid && (btb_tag[bpu_update_btb_idx] == bpu_update_tag);
+wire bpu_update_different_tag = bpu_update_replaces_valid && (btb_tag[bpu_update_btb_idx] != bpu_update_tag);
+wire [3:0] bpu_lookup_bucket = bpu_lookup_idx[3:0];
+wire [3:0] bpu_update_bucket = bpu_update_btb_idx[3:0];
+genvar perf_btb_bucket_i;
+generate
+    for (perf_btb_bucket_i = 0; perf_btb_bucket_i < 16; perf_btb_bucket_i = perf_btb_bucket_i + 1) begin : gen_perf_btb_bucket
+        assign perf_btb_hit_index_bucket[perf_btb_bucket_i] = perf_btb_hit && (bpu_lookup_bucket == perf_btb_bucket_i[3:0]);
+        assign perf_btb_miss_index_bucket[perf_btb_bucket_i] = perf_btb_miss && (bpu_lookup_bucket == perf_btb_bucket_i[3:0]);
+        assign perf_btb_update_index_bucket[perf_btb_bucket_i] = perf_btb_update_total && (bpu_update_bucket == perf_btb_bucket_i[3:0]);
+    end
+endgenerate
 assign perf_if_wait_data          = fs_valid && !inst_sram_data_ok && !fetch_ctrl.cancel_req;
 assign perf_if_backpressure       = fetchq_full && !fetchq_pop;
 assign perf_inst_req_fire         = inst_fetch_accept;
@@ -612,11 +787,7 @@ assign perf_fetchq_empty_by_icache_wait = perf_fetchq_empty_reason_icache_wait;
 assign perf_fetchq_empty_by_old_resp_drop = perf_fetchq_empty_reason_old_resp;
 assign perf_fetchq_empty_by_no_inst_req = perf_fetchq_empty_reason_no_req;
 assign perf_fetchq_empty_by_if_cancel_or_refetch = perf_fetchq_empty_reason_cancel;
-assign perf_fetchq_empty_by_other = fetchq_empty
-                                  && !perf_fetchq_empty_reason_old_resp
-                                  && !perf_fetchq_empty_reason_cancel
-                                  && !perf_fetchq_empty_reason_icache_wait
-                                  && !perf_fetchq_empty_reason_no_req;
+assign perf_fetchq_empty_by_other = perf_fetchq_empty_other_base;
 assign perf_inst_addr_ok_wait     = inst_sram_req && !inst_sram_addr_ok;
 assign perf_inst_data_ok_wait     = inst_req_pending && !inst_sram_data_ok;
 assign perf_inst_data_ok_valid    = inst_data_ok_valid;
@@ -627,6 +798,35 @@ assign perf_same_line_slot1_blocked_by_pred_taken = perf_slot1_block_pred_taken;
 assign perf_same_line_slot1_blocked_by_not_simple = perf_slot1_block_not_simple;
 assign perf_same_line_slot1_blocked_by_line_cross = perf_slot1_line_cross;
 assign perf_same_line_slot1_blocked_by_exception = perf_slot1_block_exception;
+assign perf_btb_update_total = bpu_update.valid && bpu_update.is_branch;
+assign perf_btb_update_cond_taken = perf_btb_update_total && bpu_update.is_cond && bpu_update.taken;
+assign perf_btb_update_cond_not_taken = perf_btb_update_total && bpu_update.is_cond && !bpu_update.taken;
+assign perf_btb_update_uncond = perf_btb_update_total && !bpu_update.is_cond;
+assign perf_btb_update_call = perf_btb_update_total && bpu_update.is_call;
+assign perf_btb_update_jirl = perf_btb_update_total && bpu_update.is_jirl;
+assign perf_btb_update_ret = perf_btb_update_total && bpu_update.is_return;
+assign perf_btb_update_pc_bit2_0 = perf_btb_update_total && !bpu_update.pc[2];
+assign perf_btb_update_pc_bit2_1 = perf_btb_update_total && bpu_update.pc[2];
+assign perf_btb_replace_valid_entry = bpu_update_replaces_valid;
+assign perf_btb_replace_invalid_entry = perf_btb_update_total && !btb_valid[bpu_update_btb_idx];
+assign perf_btb_replace_same_tag = bpu_update_same_tag;
+assign perf_btb_replace_different_tag = bpu_update_different_tag;
+assign perf_btb_update_index_collision = bpu_update_different_tag;
+assign perf_fetchq_empty_other_after_pop = perf_fetchq_empty_other_after_pop_w;
+assign perf_fetchq_empty_other_wait_first_resp = perf_fetchq_empty_other_wait_first_resp_w;
+assign perf_fetchq_empty_other_single_outstanding_gap = perf_fetchq_empty_other_single_outstanding_gap_w;
+assign perf_fetchq_empty_other_after_redirect_gap = perf_fetchq_empty_other_after_redirect_gap_w;
+assign perf_fetchq_empty_other_no_queue_supply = perf_fetchq_empty_other_no_supply_w;
+assign perf_fetchq_empty_other_id_consumes_faster_than_fetch = perf_fetchq_empty_other_id_faster_w;
+assign perf_fetchq_empty_other_slot1_not_pushed = perf_fetchq_empty_other_slot1_not_pushed_w;
+assign perf_fetchq_empty_other_unknown = perf_fetchq_empty_other_unknown_w;
+assign perf_slot1_not_simple_branch = perf_slot1_not_simple_branch_w;
+assign perf_slot1_not_simple_load = perf_slot1_not_simple_load_w;
+assign perf_slot1_not_simple_store = perf_slot1_not_simple_store_w;
+assign perf_slot1_not_simple_csr_tlb = perf_slot1_not_simple_csr_tlb_w;
+assign perf_slot1_not_simple_muldiv = perf_slot1_not_simple_muldiv_w;
+assign perf_slot1_not_simple_exception_like = perf_slot1_not_simple_exception_like_w;
+assign perf_slot1_not_simple_other = perf_slot1_not_simple_other_w;
 `endif
 
 assign fs_inst         = inst_sram_rdata;
