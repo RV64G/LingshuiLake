@@ -419,22 +419,22 @@ wire if_slot1_dual_fetch_safe = if_slot1_dec.valid_inst
                               && !if_slot1_dec.barrier
                               && !if_slot1_dec.misc
                               && !if_slot1_inst_dec.cpucfg;
-wire if_slot1_load_store_fetch_safe = if_slot1_dec.valid_inst
-                              && (if_slot1_dec.alu || if_slot1_dec.mem)
-                              && !if_slot1_muldiv
-                              && !if_slot1_dec.branch
-                              && !if_slot1_dec.csr
-                              && !if_slot1_dec.counter
-                              && !if_slot1_dec.tlb
-                              && !if_slot1_dec.exception
-                              && !if_slot1_dec.cache
-                              && !if_slot1_dec.barrier
-                              && !if_slot1_dec.misc
-                              && !if_slot1_dec.privileged
-                              && !if_slot1_inst_dec.cpucfg;
+wire if_slot1_plain_load_fetch_safe = if_slot1_dec.valid_inst
+                                    && (if_slot1_inst_dec.ld_b
+                                     || if_slot1_inst_dec.ld_h
+                                     || if_slot1_inst_dec.ld_w
+                                     || if_slot1_inst_dec.ld_bu
+                                     || if_slot1_inst_dec.ld_hu);
+wire if_slot1_plain_store_fetch_safe = if_slot1_dec.valid_inst
+                                     && (if_slot1_inst_dec.st_b
+                                      || if_slot1_inst_dec.st_h
+                                      || if_slot1_inst_dec.st_w);
 wire if_slot1_fetch_queue_safe = if_slot1_dual_fetch_safe
-`ifdef MYCPU_ALLOW_SLOT1_LOAD_STORE_FETCH
-                              || if_slot1_load_store_fetch_safe
+`ifndef MYCPU_DISABLE_SLOT1_LOAD_FETCH
+                              || if_slot1_plain_load_fetch_safe
+`endif
+`ifndef MYCPU_DISABLE_SLOT1_STORE_FETCH
+                              || if_slot1_plain_store_fetch_safe
 `endif
                               ;
 fs_to_ds_bus_t fetchq_mem [0:FETCHQ_ENTRIES-1];
@@ -543,6 +543,28 @@ always @(posedge clk) begin
         fetchq_count <= fetchq_count_after_pop + fetchq_push_count;
     end
 end
+
+`ifdef MYCPU_DEBUG_SLOT1_FETCH
+always @(posedge clk) begin
+    if (fetchq_push1) begin
+        $display("MYCPU_SLOT1_PUSH pc=%08x inst=%08x slot0_pc=%08x slot0_inst=%08x load=%0d store=%0d alu=%0d cancel=%0d redirect=%0d slot0_ex=%0d stale=%0d head=%0d tail=%0d count=%0d",
+                 fs_pc + 32'h4,
+                 inst_sram_rdata_next,
+                 fs_pc,
+                 inst_sram_rdata,
+                 if_slot1_plain_load_fetch_safe,
+                 if_slot1_plain_store_fetch_safe,
+                 if_slot1_dual_fetch_safe,
+                 fetch_ctrl.cancel_req,
+                 fetch_ctrl.redirect_req,
+                 slot0_fetch_ex,
+                 stale_fetch_pending,
+                 fetchq_head,
+                 fetchq_tail,
+                 fetchq_count);
+    end
+end
+`endif
 
 `ifdef MYCPU_ENABLE_PERF_COUNTER
 always @(posedge clk) begin
