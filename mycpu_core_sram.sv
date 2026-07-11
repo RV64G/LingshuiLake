@@ -1391,14 +1391,29 @@ wire         perf_branch_mispredict_pc_bit2_0;
 wire         perf_branch_mispredict_pc_bit2_1;
 `endif
 	wire fs_to_ds_bus_t fs_to_ds_bus;
+wire fs_to_ds_bus_t fs_to_ds_slot1_bus;
+wire        fs_to_ds_slot1_valid;
+wire        ds_pop_two;
 wire ds_to_es_bus_t ds_to_es_bus;
 wire es_to_ms_bus_t es_to_ms_bus;
 wire ms_to_ws_bus_t ms_to_ws_bus;
 wire ws_to_rf_bus_t ws_to_rf_bus;
+wire ws_to_rf_bus_t wb_ws_to_rf_bus;
 wire [ 4:0] rf_raddr1;
 wire [31:0] rf_rdata1;
 wire [ 4:0] rf_raddr2;
 wire [31:0] rf_rdata2;
+wire [ 4:0] rf_raddr3;
+wire [31:0] rf_rdata3;
+wire [ 4:0] rf_raddr4;
+wire [31:0] rf_rdata4;
+slot1_commit_entry_t slot1_commit_entry;
+slot1_commit_status_t slot1_commit_status;
+wire [31:0] wb_debug_wb_pc;
+wire [ 3:0] wb_debug_wb_rf_we;
+wire [ 4:0] wb_debug_wb_rf_wnum;
+wire [31:0] wb_debug_wb_rf_wdata;
+wire [`DIFFTEST_COMMIT_BUS_WD -1:0] wb_difftest_commit_bus;
 // ID级前递和数据冒险判断用的目的寄存器/结果值。
 wire [ 4:0] es_to_ds_dest;
 wire [ 4:0] ms_to_ds_dest;
@@ -1683,15 +1698,42 @@ assign fetch_tlb_resp.mat   = s0_mat;
 assign fetch_tlb_resp.d     = s0_d;
 assign fetch_tlb_resp.v     = s0_v;
 
+wire slot1_flush_pending = wb_redirect_req | ws_idle_op
+                         | addr_trans_refetch_req | es_br_flush;
+
+slot1_commit_queue u_slot1_commit_queue(
+    .clk                         (clk),
+    .reset                       (reset),
+    .slot1_issue_entry           (slot1_commit_entry),
+    .slot1_flush_req             (slot1_flush_pending),
+    .wb_ws_to_rf_bus             (wb_ws_to_rf_bus),
+    .wb_debug_wb_pc              (wb_debug_wb_pc),
+    .wb_debug_wb_rf_we           (wb_debug_wb_rf_we),
+    .wb_debug_wb_rf_wnum         (wb_debug_wb_rf_wnum),
+    .wb_debug_wb_rf_wdata        (wb_debug_wb_rf_wdata),
+    .wb_difftest_commit_bus      (wb_difftest_commit_bus),
+    .difftest_timer_64           ({cntvh, cntvl}),
+    .slot1_commit_status         (slot1_commit_status),
+    .commit_ws_to_rf_bus         (ws_to_rf_bus),
+    .commit_debug_wb_pc          (debug_wb_pc),
+    .commit_debug_wb_rf_we       (debug_wb_rf_we),
+    .commit_debug_wb_rf_wnum     (debug_wb_rf_wnum),
+    .commit_debug_wb_rf_wdata    (debug_wb_rf_wdata),
+    .commit_difftest_commit_bus  (difftest_commit_bus)
+);
+
 // IF级
 if_stage if_stage(
     .clk            (clk            ),
     .reset          (reset          ),
     // 流水线握手
     .ds_allowin     (ds_allowin     ),
+    .ds_pop_two     (ds_pop_two     ),
     // 输出到ID
     .fs_to_ds_valid (fs_to_ds_valid ),
     .fs_to_ds_bus   (fs_to_ds_bus   ),
+    .fs_to_ds_slot1_valid(fs_to_ds_slot1_valid),
+    .fs_to_ds_slot1_bus  (fs_to_ds_slot1_bus  ),
     // 指令SRAM/cache接口
     .inst_sram_req  (inst_sram_req  ),
     .inst_sram_addr (inst_sram_addr ),
@@ -1786,6 +1828,9 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
     //from fs
     .fs_to_ds_valid (fs_to_ds_valid ),
     .fs_to_ds_bus   (fs_to_ds_bus   ),
+    .fs_to_ds_slot1_valid(fs_to_ds_slot1_valid),
+    .fs_to_ds_slot1_bus  (fs_to_ds_slot1_bus  ),
+    .ds_pop_two     (ds_pop_two     ),
     //to es
     .ds_to_es_valid (ds_to_es_valid ),
     .ds_to_es_bus   (ds_to_es_bus   ),
@@ -1794,6 +1839,12 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
     .rf_rdata1       (rf_rdata1      ),
     .rf_raddr2       (rf_raddr2      ),
     .rf_rdata2       (rf_rdata2      ),
+    .rf_raddr3       (rf_raddr3      ),
+    .rf_rdata3       (rf_rdata3      ),
+    .rf_raddr4       (rf_raddr4      ),
+    .rf_rdata4       (rf_rdata4      ),
+    .slot1_commit_status(slot1_commit_status),
+    .slot1_commit_entry(slot1_commit_entry),
     .es_to_ds_dest   (es_to_ds_dest  ),
     .ms_to_ds_dest   (ms_to_ds_dest  ),
     .ws_to_ds_dest   (ws_to_ds_dest  ),
@@ -2109,12 +2160,12 @@ wb_stage wb_stage(
     .ms_to_ws_valid (ms_to_ws_valid ),
     .ms_to_ws_bus   (ms_to_ws_bus   ),
     // 写回寄存器堆
-    .ws_to_rf_bus   (ws_to_rf_bus   ),
+    .ws_to_rf_bus   (wb_ws_to_rf_bus),
     // trace debug接口
-    .debug_wb_pc      (debug_wb_pc      ),
-    .debug_wb_rf_we   (debug_wb_rf_we   ),
-    .debug_wb_rf_wnum (debug_wb_rf_wnum ),
-    .debug_wb_rf_wdata(debug_wb_rf_wdata),
+    .debug_wb_pc      (wb_debug_wb_pc      ),
+    .debug_wb_rf_we   (wb_debug_wb_rf_we   ),
+    .debug_wb_rf_wnum (wb_debug_wb_rf_wnum ),
+    .debug_wb_rf_wdata(wb_debug_wb_rf_wdata),
     .ws_to_ds_dest    (ws_to_ds_dest    ),
     .ws_to_ds_value   (ws_to_ds_value   ),
     // 冲刷/IDLE控制
@@ -2161,7 +2212,7 @@ wb_stage wb_stage(
     .ws_wd_asid       (wd_asid         ),
 `endif
 		    .difftest_timer_64({cntvh, cntvl}   ),
-		    .difftest_commit_bus(difftest_commit_bus)
+		    .difftest_commit_bus(wb_difftest_commit_bus)
 `ifdef MYCPU_ENABLE_PERF_COUNTER
             ,
 		    .perf_commit_valid(perf_commit_valid),
@@ -2177,6 +2228,10 @@ regfile u_regfile(
     .rdata1 (rf_rdata1),
     .raddr2 (rf_raddr2),
     .rdata2 (rf_rdata2),
+    .raddr3 (rf_raddr3),
+    .rdata3 (rf_rdata3),
+    .raddr4 (rf_raddr4),
+    .rdata4 (rf_rdata4),
     .we     (ws_to_rf_bus.rf_we   ),
     .waddr  (ws_to_rf_bus.rf_waddr),
     .wdata  (ws_to_rf_bus.rf_wdata),

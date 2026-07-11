@@ -15,6 +15,10 @@ typedef struct packed {
     reg [31:0] inst;         // 取回的指令
     reg [31:0] pc;           // 指令PC
     reg        br_pred_taken;
+    reg [ 7:0] br_gshare_idx;        // metadata-only: 预测时的gshare PHT索引
+    reg [ 7:0] br_gshare_old_ghr;    // metadata-only: 预测时的GHR快照，后续切换到gshare时用于恢复
+    reg        br_gshare_pred_taken; // metadata-only: gshare方向结果；当前仍不作为最终预测源
+    reg        br_gshare_pred_valid; // 预测时BTB命中条件分支，GHR已按该方向做过spec shift
 `ifdef MYCPU_ENABLE_PERF_COUNTER
     reg        br_pred_btb_hit;
 `endif
@@ -31,6 +35,10 @@ typedef struct packed {
     reg        taken;
     reg [31:0] pc;
     reg [31:0] target;
+    reg [ 7:0] gshare_idx;
+    reg [ 7:0] gshare_old_ghr;
+    reg        gshare_pred_taken;
+    reg        gshare_pred_valid;
 } bpu_update_t;
 
 // core -> IF前端控制包：core先把异常/ERTN/IDLE/分支等原因仲裁好，IF只看统一动作。
@@ -312,6 +320,10 @@ typedef struct packed {
     reg        br_is_call;
     reg        br_is_return;
     reg        br_pred_taken;   // 前端BPU给出的预测方向
+    reg [ 7:0] br_gshare_idx;        // metadata-only: 前端gshare PHT索引
+    reg [ 7:0] br_gshare_old_ghr;    // metadata-only: 前端预测时GHR
+    reg        br_gshare_pred_taken; // metadata-only: gshare方向结果，当前不参与redirect判定
+    reg        br_gshare_pred_valid; // 前端是否对该条件分支做过speculative GHR shift
 `ifdef MYCPU_ENABLE_PERF_COUNTER
     reg        br_pred_btb_hit; // 前端BTB是否命中；仅性能计数拆分使用
 `endif
@@ -452,5 +464,29 @@ typedef struct packed {
     reg [ 4:0] rf_waddr;
     reg [31:0] rf_wdata;
 } ws_to_rf_bus_t;
+
+// Slot1 serialized commit entry.  The wait_pc field is the older slot0 PC that
+// must retire before this side-effect-free slot1 result may be exposed.
+typedef struct packed {
+    reg        valid;
+    reg [31:0] wait_pc;
+    reg [31:0] pc;
+    reg        rf_we;
+    reg [ 4:0] rf_waddr;
+    reg [31:0] rf_wdata;
+} slot1_commit_entry_t;
+
+// Slot1 commit queue status exposed to ID.  Today ID still treats any pending
+// entry as a global stall; the richer status is the boundary for later
+// age-aware RAW/commit control without reaching into the queue internals.
+typedef struct packed {
+    reg        valid;
+    reg        older_seen;
+    reg [31:0] wait_pc;
+    reg [31:0] pc;
+    reg        rf_we;
+    reg [ 4:0] rf_waddr;
+    reg [31:0] rf_wdata;
+} slot1_commit_status_t;
 
 `endif

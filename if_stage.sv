@@ -6,9 +6,12 @@ module if_stage(
     input  wire                        reset          ,
     // 与ID级的流水线握手：ID能接收新指令时拉高
     input  wire                        ds_allowin     ,
+    input  wire                        ds_pop_two     ,
     // IF -> ID流水线寄存总线：包含取回指令、PC和取指异常信息
     output wire                        fs_to_ds_valid ,
     output wire fs_to_ds_bus_t         fs_to_ds_bus   ,
+    output wire                        fs_to_ds_slot1_valid,
+    output wire fs_to_ds_bus_t         fs_to_ds_slot1_bus,
     // 只读取指口：req/addr发请求，addr_ok表示请求被接收，data_ok表示rdata有效
     output wire       inst_sram_req  ,
     output wire[31:0] inst_sram_addr ,
@@ -125,6 +128,13 @@ localparam BTB_IDX_W   = 6;
 localparam BTB_TAG_W   = 32 - BTB_IDX_W - 2;
 localparam BHT_ENTRIES = 64;
 localparam BHT_IDX_W   = 6;
+localparam GSHARE_ENTRIES = 256;
+localparam GSHARE_IDX_W   = 8;
+`ifdef MYCPU_GSHARE_INIT_WEAK_TAKEN
+localparam [1:0] GSHARE_INIT = 2'b10;
+`else
+localparam [1:0] GSHARE_INIT = 2'b01;
+`endif
 localparam FETCHQ_ENTRIES = 4;
 localparam FETCHQ_IDX_W   = 2;
 localparam [FETCHQ_IDX_W:0] FETCHQ_DEPTH = FETCHQ_ENTRIES;
@@ -140,27 +150,74 @@ reg [31:0]          btb_target    [0:BTB_ENTRIES-1];
 reg                  btb_is_cond   [0:BTB_ENTRIES-1];
 reg                  btb_is_return [0:BTB_ENTRIES-1];
 reg [1:0]            bht_counter   [0:BHT_ENTRIES-1];
+reg [1:0]            gshare_counter [0:GSHARE_ENTRIES-1];
+reg [GSHARE_IDX_W-1:0] gshare_ghr;
+reg                    fs_pred_ready_r;
+reg                    fs_pred_taken_r;
+reg [31:0]             fs_pred_target_r;
+reg [GSHARE_IDX_W-1:0] fs_gshare_idx_r;
+reg [GSHARE_IDX_W-1:0] fs_gshare_old_ghr_r;
+reg                    fs_gshare_pred_taken_r;
+reg                    fs_gshare_pred_valid_r;
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+reg                    fs_pred_btb_hit_r;
+`endif
 reg [31:0]           ras_stack     [0:RAS_ENTRIES-1];
 reg [RAS_IDX_W:0]    ras_sp;
 
 wire [BTB_IDX_W-1:0]   bpu_lookup_idx = fs_pc[BTB_IDX_W+1:2];
 wire [BTB_TAG_W-1:0]   bpu_lookup_tag = fs_pc[31:BTB_IDX_W+2];
 wire [BHT_IDX_W-1:0]   bpu_bht_idx    = fs_pc[BHT_IDX_W+1:2];
+wire [GSHARE_IDX_W-1:0] bpu_gshare_pc_idx = fs_pc[GSHARE_IDX_W+1:2];
+wire [GSHARE_IDX_W-1:0] bpu_gshare_idx = bpu_gshare_pc_idx ^ gshare_ghr;
 wire                   bpu_btb_hit    = btb_valid[bpu_lookup_idx]
                                       && (btb_tag[bpu_lookup_idx] == bpu_lookup_tag);
 wire                   bpu_bht_taken  = bht_counter[bpu_bht_idx][1];
+wire                   bpu_gshare_taken = gshare_counter[bpu_gshare_idx][1];
+wire                   bpu_gshare_pred_valid = bpu_btb_hit && btb_is_cond[bpu_lookup_idx];
+`ifdef MYCPU_USE_GSHARE_DIRECTION
+wire                   bpu_cond_dir_taken = bpu_gshare_taken;
+`else
+wire                   bpu_cond_dir_taken = bpu_bht_taken;
+`endif
 wire                   ras_has_entry  = (ras_sp != {RAS_IDX_W+1{1'b0}});
 wire [RAS_IDX_W-1:0]   ras_top_idx    = ras_sp[RAS_IDX_W-1:0] - {{RAS_IDX_W-1{1'b0}}, 1'b1};
 wire [31:0]            ras_top        = ras_has_entry ? ras_stack[ras_top_idx] : btb_target[bpu_lookup_idx];
 wire                   bpu_pred_taken = bpu_btb_hit
-                                      && (!btb_is_cond[bpu_lookup_idx] || bpu_bht_taken);
+                                      && (!btb_is_cond[bpu_lookup_idx] || bpu_cond_dir_taken);
 wire [31:0]            bpu_pred_target = (btb_is_return[bpu_lookup_idx] && ras_has_entry)
                                        ? ras_top
                                        : btb_target[bpu_lookup_idx];
+wire                   fs_pred_taken = fs_pred_ready_r ? fs_pred_taken_r : bpu_pred_taken;
+wire [31:0]            fs_pred_target = fs_pred_ready_r
+                                      ? fs_pred_target_r
+                                      : (bpu_pred_taken ? bpu_pred_target : (fs_pc + 32'h4));
+wire [GSHARE_IDX_W-1:0] fs_gshare_idx = fs_pred_ready_r ? fs_gshare_idx_r : bpu_gshare_idx;
+wire [GSHARE_IDX_W-1:0] fs_gshare_old_ghr = fs_pred_ready_r ? fs_gshare_old_ghr_r : gshare_ghr;
+wire                   fs_gshare_pred_taken = fs_pred_ready_r
+                                            ? fs_gshare_pred_taken_r
+                                            : bpu_gshare_taken;
+wire                   fs_gshare_pred_valid = fs_pred_ready_r
+                                            ? fs_gshare_pred_valid_r
+                                            : bpu_gshare_pred_valid;
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+wire                   fs_pred_btb_hit = fs_pred_ready_r ? fs_pred_btb_hit_r : bpu_btb_hit;
+`endif
 
 wire [BTB_IDX_W-1:0] bpu_update_btb_idx = bpu_update.pc[BTB_IDX_W+1:2];
 wire [BTB_TAG_W-1:0] bpu_update_tag     = bpu_update.pc[31:BTB_IDX_W+2];
 wire [BHT_IDX_W-1:0] bpu_update_bht_idx = bpu_update.pc[BHT_IDX_W+1:2];
+wire [GSHARE_IDX_W-1:0] gshare_resolved_ghr =
+    {bpu_update.gshare_old_ghr[GSHARE_IDX_W-2:0], bpu_update.taken};
+wire gshare_restore_on_resolve = bpu_update.valid && bpu_update.is_branch
+                              && bpu_update.is_cond
+                              && (fetch_ctrl.cancel_req
+                               || (bpu_update.gshare_pred_valid
+                                && (bpu_update.gshare_pred_taken != bpu_update.taken)));
+wire gshare_append_on_resolve = bpu_update.valid && bpu_update.is_branch
+                             && bpu_update.is_cond
+                             && !gshare_restore_on_resolve
+                             && !bpu_update.gshare_pred_valid;
 integer bpu_i;
 
 // ============================================================================
@@ -217,9 +274,10 @@ wire       cancel_wait_data    = fetch_ctrl.cancel_req && inst_req_unreturned; /
 wire       inst_data_ok_valid  = inst_sram_data_ok && !stale_fetch_pending //数据有效当且仅当数据返回且没有被声明过期（stale）
                                && !cancel_wait_data;//且没有正好在返回的时候被取消（因为此时stale状态还未被更新）
 wire       fetchq_old_resp_drop = inst_sram_data_ok && (stale_fetch_pending || cancel_wait_data);
-wire       fetch_redirect_active = redirect_pending | fetch_ctrl.redirect_req;//有待执行的重定向：本拍新请求，或过去锁存的pending
-wire[31:0] fetch_redirect_pc   = fetch_ctrl.redirect_req ? fetch_ctrl.redirect_target//新重定向请求优先
-                                                    : redirect_target_r;
+// redirect/cancel仍然同拍冲掉旧路径，但redirect目标先进入IF本地pending寄存器。
+// 这样EX分支/地址翻译重定向不会同拍穿过nextpc、TLB翻译和ICache地址路径。
+wire       fetch_redirect_active = redirect_pending;
+wire[31:0] fetch_redirect_pc     = redirect_target_r;
 
 // ============================================================================
 // 3.1 取指未返回状态跟踪
@@ -244,8 +302,8 @@ always @(posedge clk) begin
         redirect_pending <= 1'b0;
         redirect_target_r <= 32'b0;
     end
-    else if(fetch_ctrl.redirect_req && ~pre_ready_go) begin
-        // 前端暂时发不出去时，锁存core已经仲裁好的重定向目标PC。
+    else if(fetch_ctrl.redirect_req) begin
+        // 先锁存core已经仲裁好的重定向目标PC，下一拍再送入取指地址路径。
         redirect_pending <= 1'b1;
         redirect_target_r <= fetch_ctrl.redirect_target;
     end
@@ -273,6 +331,17 @@ end
 always @(posedge clk) begin
     if (reset) begin
         ras_sp <= {RAS_IDX_W+1{1'b0}};
+        gshare_ghr <= {GSHARE_IDX_W{1'b0}};
+        fs_pred_ready_r <= 1'b0;
+        fs_pred_taken_r <= 1'b0;
+        fs_pred_target_r <= 32'b0;
+        fs_gshare_idx_r <= {GSHARE_IDX_W{1'b0}};
+        fs_gshare_old_ghr_r <= {GSHARE_IDX_W{1'b0}};
+        fs_gshare_pred_taken_r <= 1'b0;
+        fs_gshare_pred_valid_r <= 1'b0;
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+        fs_pred_btb_hit_r <= 1'b0;
+`endif
         for (bpu_i = 0; bpu_i < BTB_ENTRIES; bpu_i = bpu_i + 1) begin
             btb_valid[bpu_i]     <= 1'b0;
             btb_tag[bpu_i]       <= {BTB_TAG_W{1'b0}};
@@ -283,42 +352,82 @@ always @(posedge clk) begin
         for (bpu_i = 0; bpu_i < BHT_ENTRIES; bpu_i = bpu_i + 1) begin
             bht_counter[bpu_i] <= 2'b10;
         end
+        for (bpu_i = 0; bpu_i < GSHARE_ENTRIES; bpu_i = bpu_i + 1) begin
+            gshare_counter[bpu_i] <= GSHARE_INIT;
+        end
         for (bpu_i = 0; bpu_i < RAS_ENTRIES; bpu_i = bpu_i + 1) begin
             ras_stack[bpu_i] <= 32'b0;
         end
     end
-    else if (bpu_update.valid) begin
-        if (bpu_update.is_branch) begin
-            btb_valid[bpu_update_btb_idx]     <= 1'b1;
-            btb_tag[bpu_update_btb_idx]       <= bpu_update_tag;
-            btb_target[bpu_update_btb_idx]    <= bpu_update.target;
-            btb_is_cond[bpu_update_btb_idx]   <= bpu_update.is_cond;
-            btb_is_return[bpu_update_btb_idx] <= bpu_update.is_return;
-
-            if (bpu_update.is_cond) begin
-                if (bpu_update.taken && (bht_counter[bpu_update_bht_idx] != 2'b11)) begin
-                    bht_counter[bpu_update_bht_idx] <= bht_counter[bpu_update_bht_idx] + 2'b01;
-                end
-                else if (!bpu_update.taken && (bht_counter[bpu_update_bht_idx] != 2'b00)) begin
-                    bht_counter[bpu_update_bht_idx] <= bht_counter[bpu_update_bht_idx] - 2'b01;
-                end
-            end
-
-            if (bpu_update.taken && bpu_update.is_return && ras_has_entry) begin
-                ras_sp <= ras_sp - 1'b1;
-            end
-            else if (bpu_update.taken && bpu_update.is_call) begin
-                if (ras_sp < RAS_DEPTH) begin
-                    ras_stack[ras_sp[RAS_IDX_W-1:0]] <= bpu_update.pc + 32'h4;
-                    ras_sp <= ras_sp + 1'b1;
-                end
-                else begin
-                    ras_stack[RAS_ENTRIES-1] <= bpu_update.pc + 32'h4;
-                end
-            end
+    else begin
+        if (fetch_ctrl.cancel_req || inst_fetch_accept) begin
+            fs_pred_ready_r <= 1'b0;
         end
-        else if (btb_valid[bpu_update_btb_idx] && (btb_tag[bpu_update_btb_idx] == bpu_update_tag)) begin
-            btb_valid[bpu_update_btb_idx] <= 1'b0;
+        else if (inst_data_ok_valid) begin
+            fs_pred_ready_r <= 1'b1;
+            fs_pred_taken_r <= bpu_pred_taken;
+            fs_pred_target_r <= bpu_pred_taken ? bpu_pred_target : (fs_pc + 32'h4);
+            fs_gshare_idx_r <= bpu_gshare_idx;
+            fs_gshare_old_ghr_r <= gshare_ghr;
+            fs_gshare_pred_taken_r <= bpu_gshare_taken;
+            fs_gshare_pred_valid_r <= bpu_gshare_pred_valid;
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+            fs_pred_btb_hit_r <= bpu_btb_hit;
+`endif
+        end
+
+        if (gshare_restore_on_resolve) begin
+            gshare_ghr <= gshare_resolved_ghr;
+        end
+        else if (gshare_append_on_resolve) begin
+            gshare_ghr <= {gshare_ghr[GSHARE_IDX_W-2:0], bpu_update.taken};
+        end
+        else if (fetch_ctrl.cancel_req && !bpu_update.valid) begin
+            gshare_ghr <= {GSHARE_IDX_W{1'b0}};
+        end
+        else if (inst_fetch_accept && fs_gshare_pred_valid) begin
+            gshare_ghr <= {gshare_ghr[GSHARE_IDX_W-2:0], fs_gshare_pred_taken};
+        end
+
+        if (bpu_update.valid) begin
+            if (bpu_update.is_branch) begin
+                btb_valid[bpu_update_btb_idx]     <= 1'b1;
+                btb_tag[bpu_update_btb_idx]       <= bpu_update_tag;
+                btb_target[bpu_update_btb_idx]    <= bpu_update.target;
+                btb_is_cond[bpu_update_btb_idx]   <= bpu_update.is_cond;
+                btb_is_return[bpu_update_btb_idx] <= bpu_update.is_return;
+
+                if (bpu_update.is_cond) begin
+                    if (bpu_update.taken && (bht_counter[bpu_update_bht_idx] != 2'b11)) begin
+                        bht_counter[bpu_update_bht_idx] <= bht_counter[bpu_update_bht_idx] + 2'b01;
+                    end
+                    else if (!bpu_update.taken && (bht_counter[bpu_update_bht_idx] != 2'b00)) begin
+                        bht_counter[bpu_update_bht_idx] <= bht_counter[bpu_update_bht_idx] - 2'b01;
+                    end
+                    if (bpu_update.taken && (gshare_counter[bpu_update.gshare_idx] != 2'b11)) begin
+                        gshare_counter[bpu_update.gshare_idx] <= gshare_counter[bpu_update.gshare_idx] + 2'b01;
+                    end
+                    else if (!bpu_update.taken && (gshare_counter[bpu_update.gshare_idx] != 2'b00)) begin
+                        gshare_counter[bpu_update.gshare_idx] <= gshare_counter[bpu_update.gshare_idx] - 2'b01;
+                    end
+                end
+
+                if (bpu_update.taken && bpu_update.is_return && ras_has_entry) begin
+                    ras_sp <= ras_sp - 1'b1;
+                end
+                else if (bpu_update.taken && bpu_update.is_call) begin
+                    if (ras_sp < RAS_DEPTH) begin
+                        ras_stack[ras_sp[RAS_IDX_W-1:0]] <= bpu_update.pc + 32'h4;
+                        ras_sp <= ras_sp + 1'b1;
+                    end
+                    else begin
+                        ras_stack[RAS_ENTRIES-1] <= bpu_update.pc + 32'h4;
+                    end
+                end
+            end
+            else if (btb_valid[bpu_update_btb_idx] && (btb_tag[bpu_update_btb_idx] == bpu_update_tag)) begin
+                btb_valid[bpu_update_btb_idx] <= 1'b0;
+            end
         end
     end
 end
@@ -326,8 +435,8 @@ end
 // ============================================================================
 // 4. IF->ID暂存
 // ============================================================================
-// Fetch Queue entry直接复用IF->ID总线包。BPU v1训练只需要EX回传PC重新索引BTB/BHT，
-// 因此不需要在队列里额外保存BHT index。
+// Fetch Queue entry直接复用IF->ID总线包。默认方向预测仍使用已验证BHT；
+// MYCPU_USE_GSHARE_DIRECTION 只用于显式A/B实验。
 wire fs_to_ds_bus_t fs_to_ds_bus_slot0 = '{
     vaddr_ex    : fs_vaddr_ex,
     ecode       : fs_ecode,
@@ -335,11 +444,15 @@ wire fs_to_ds_bus_t fs_to_ds_bus_slot0 = '{
     error_faddr : fs_error_faddr,
     inst        : fs_inst,
     pc          : fs_pc,
-    br_pred_taken  : bpu_pred_taken,
+    br_pred_taken  : fs_pred_taken,
+    br_gshare_idx  : fs_gshare_idx,
+    br_gshare_old_ghr: fs_gshare_old_ghr,
+    br_gshare_pred_taken: fs_gshare_pred_taken,
+    br_gshare_pred_valid: fs_gshare_pred_valid,
 `ifdef MYCPU_ENABLE_PERF_COUNTER
-    br_pred_btb_hit: bpu_btb_hit,
+    br_pred_btb_hit: fs_pred_btb_hit,
 `endif
-    br_pred_target : bpu_pred_taken ? bpu_pred_target : (fs_pc + 32'h4)
+    br_pred_target : fs_pred_target
 };
 wire fs_to_ds_bus_t fs_to_ds_bus_slot1 = '{
     vaddr_ex    : 1'b0,
@@ -349,6 +462,10 @@ wire fs_to_ds_bus_t fs_to_ds_bus_slot1 = '{
     inst        : inst_sram_rdata_next,
     pc          : fs_pc + 32'h4,
     br_pred_taken  : 1'b0,
+    br_gshare_idx  : {GSHARE_IDX_W{1'b0}},
+    br_gshare_old_ghr: {GSHARE_IDX_W{1'b0}},
+    br_gshare_pred_taken: 1'b0,
+    br_gshare_pred_valid: 1'b0,
 `ifdef MYCPU_ENABLE_PERF_COUNTER
     br_pred_btb_hit: 1'b0,
 `endif
@@ -445,7 +562,13 @@ reg [FETCHQ_IDX_W:0]   fetchq_count;
 wire                   fetchq_empty = (fetchq_count == {FETCHQ_IDX_W+1{1'b0}});
 wire                   fetchq_full  = (fetchq_count == FETCHQ_DEPTH);
 wire                   fetchq_pop   = ds_allowin && !fetchq_empty && !fetch_ctrl.cancel_req;
-wire [FETCHQ_IDX_W:0]  fetchq_count_after_pop = fetchq_count - {{FETCHQ_IDX_W{1'b0}}, fetchq_pop};
+wire                   fetchq_can_pop2 = fetchq_pop
+                                      && ds_pop_two
+                                      && (fetchq_count >= {{FETCHQ_IDX_W{1'b0}}, 1'b1} + {{FETCHQ_IDX_W{1'b0}}, 1'b1});
+wire [FETCHQ_IDX_W:0]  fetchq_pop_count = fetchq_can_pop2
+                                      ? ({{FETCHQ_IDX_W{1'b0}}, 1'b1} + {{FETCHQ_IDX_W{1'b0}}, 1'b1})
+                                      : {{FETCHQ_IDX_W{1'b0}}, fetchq_pop};
+wire [FETCHQ_IDX_W:0]  fetchq_count_after_pop = fetchq_count - fetchq_pop_count;
 wire [FETCHQ_IDX_W:0]  fetchq_reserved_count = fetchq_count_after_pop
                                              + {{FETCHQ_IDX_W{1'b0}}, inst_req_pending};
 wire                   fetchq_has_req_slot = (fetchq_reserved_count < FETCHQ_DEPTH);
@@ -458,21 +581,21 @@ wire                   fetchq_push1 = fetchq_push0
                                    && if_slot0_dual_fetch_safe
                                    && if_slot1_fetch_queue_safe
                                    && !slot0_fetch_ex
-                                   && !bpu_pred_taken;
+                                   && !fs_pred_taken;
 `ifdef MYCPU_ENABLE_PERF_COUNTER
 wire                   perf_slot1_line_cross = fetchq_push0 && !inst_sram_rdata_next_valid;
 wire                   perf_slot1_candidate = fetchq_push0 && inst_sram_rdata_next_valid;
 wire                   perf_slot1_block_queue = perf_slot1_candidate && !fetchq_has_two_slots;
 wire                   perf_slot1_block_pred_taken = perf_slot1_candidate
                                                    && fetchq_has_two_slots
-                                                   && bpu_pred_taken;
+                                                   && fs_pred_taken;
 wire                   perf_slot1_block_exception = perf_slot1_candidate
                                                   && fetchq_has_two_slots
-                                                  && !bpu_pred_taken
+                                                  && !fs_pred_taken
                                                   && slot0_fetch_ex;
 wire                   perf_slot1_block_not_simple = perf_slot1_candidate
                                                    && fetchq_has_two_slots
-                                                   && !bpu_pred_taken
+                                                   && !fs_pred_taken
                                                    && !slot0_fetch_ex
                                                    && !(if_slot0_dual_fetch_safe && if_slot1_fetch_queue_safe);
 wire                   perf_slot1_not_simple_exception_like_w = perf_slot1_block_not_simple
@@ -518,6 +641,7 @@ wire [FETCHQ_IDX_W:0]  fetchq_push_count = {{FETCHQ_IDX_W{1'b0}}, fetchq_push0}
                                          + {{FETCHQ_IDX_W{1'b0}}, fetchq_push1};
 wire [FETCHQ_IDX_W-1:0] fetchq_tail_next = fetchq_tail + fetchq_push_count[FETCHQ_IDX_W-1:0];
 wire [FETCHQ_IDX_W-1:0] fetchq_tail_plus1 = fetchq_tail + {{FETCHQ_IDX_W-1{1'b0}}, 1'b1};
+wire [FETCHQ_IDX_W-1:0] fetchq_head_plus1 = fetchq_head + {{FETCHQ_IDX_W-1{1'b0}}, 1'b1};
 
 always @(posedge clk) begin
     if (reset || fetch_ctrl.cancel_req) begin
@@ -537,7 +661,7 @@ always @(posedge clk) begin
         end
 
         if (fetchq_pop) begin
-            fetchq_head <= fetchq_head + {{FETCHQ_IDX_W-1{1'b0}}, 1'b1};
+            fetchq_head <= fetchq_head + fetchq_pop_count[FETCHQ_IDX_W-1:0];
         end
 
         fetchq_count <= fetchq_count_after_pop + fetchq_push_count;
@@ -585,6 +709,10 @@ end
 `endif
 
 assign fs_to_ds_bus   = fetchq_mem[fetchq_head];
+assign fs_to_ds_slot1_bus = fetchq_mem[fetchq_head_plus1];
+assign fs_to_ds_slot1_valid = !fetch_ctrl.cancel_req
+                            && (fetchq_count >= ({{FETCHQ_IDX_W{1'b0}}, 1'b1}
+                                               + {{FETCHQ_IDX_W{1'b0}}, 1'b1}));
 assign fs_ready_go    = inst_data_ok_valid;
 assign fs_allowin     = fetchq_has_req_slot && ~stale_fetch_pending;
 assign fs_to_ds_valid = !fetchq_empty && !fetch_ctrl.cancel_req;
@@ -628,7 +756,7 @@ assign pre_ready_go = ~cancel_wait_data && inst_fetch_accept;//
 assign nextpc = fetch_redirect_active ? fetch_redirect_pc
               : fetch_fault_pending ? fetch_fault_pc_r
               : seq_override_pending ? seq_override_pc_r
-              : bpu_pred_taken      ? bpu_pred_target
+              : fs_pred_taken       ? fs_pred_target
                                      : fs_pc + 32'h4;
 // LA32R r1p04已取消“非PLV0访问高半地址触发地址错误”的指令集限制。
 // 因此ADEF只处理取指PC非4字节对齐；高地址能否访问交给TLB/DMW/直接地址翻译规则决定。

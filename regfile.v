@@ -8,6 +8,12 @@ module regfile(
     // READ PORT 2
     input  wire [ 4:0] raddr2,
     output wire [31:0] rdata2,
+    // READ PORT 3
+    input  wire [ 4:0] raddr3,
+    output wire [31:0] rdata3,
+    // READ PORT 4
+    input  wire [ 4:0] raddr4,
+    output wire [31:0] rdata4,
     // WRITE PORT
     input  wire        we,       //write enable, HIGH valid
     input  wire [ 4:0] waddr,
@@ -26,6 +32,12 @@ assign rdata1 = (raddr1==5'b0) ? 32'b0 : rf[raddr1];
 
 //READ OUT 2
 assign rdata2 = (raddr2==5'b0) ? 32'b0 : rf[raddr2];
+
+//READ OUT 3
+assign rdata3 = (raddr3==5'b0) ? 32'b0 : rf[raddr3];
+
+//READ OUT 4
+assign rdata4 = (raddr4==5'b0) ? 32'b0 : rf[raddr4];
 
 assign difftest_gpr_bus = {
     rf[31], rf[30], rf[29], rf[28], rf[27], rf[26], rf[25], rf[24],

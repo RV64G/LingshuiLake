@@ -189,6 +189,10 @@ wire        es_br_is_cond = ds_to_es_bus_r.br_is_cond;
 wire        es_br_is_call = ds_to_es_bus_r.br_is_call;
 wire        es_br_is_return = ds_to_es_bus_r.br_is_return;
 wire        es_br_pred_taken = ds_to_es_bus_r.br_pred_taken;
+wire [ 7:0] es_br_gshare_idx = ds_to_es_bus_r.br_gshare_idx;
+wire [ 7:0] es_br_gshare_old_ghr = ds_to_es_bus_r.br_gshare_old_ghr;
+wire        es_br_gshare_pred_taken = ds_to_es_bus_r.br_gshare_pred_taken;
+wire        es_br_gshare_pred_valid = ds_to_es_bus_r.br_gshare_pred_valid;
 `ifdef MYCPU_ENABLE_PERF_COUNTER
 wire        es_br_pred_btb_hit = ds_to_es_bus_r.br_pred_btb_hit;
 `endif
@@ -591,6 +595,10 @@ assign bpu_update.is_jirl   = es_br_op.jirl;
 assign bpu_update.taken     = es_br_taken_w;
 assign bpu_update.pc        = es_pc;
 assign bpu_update.target    = es_br_actual_target;
+assign bpu_update.gshare_idx = es_br_gshare_idx;
+assign bpu_update.gshare_old_ghr = es_br_gshare_old_ghr;
+assign bpu_update.gshare_pred_taken = es_br_gshare_pred_taken;
+assign bpu_update.gshare_pred_valid = es_br_gshare_pred_valid;
 
 `ifdef MYCPU_ENABLE_PERF_COUNTER
 wire perf_branch_valid = es_valid && ~es_is_ex && es_br_is_branch;
