@@ -291,3 +291,15 @@ retire 边界。在这些条件完成前，不再放宽 pending 期间的 ID 接
 4. 不改 DMW/TLB/MAT，不改设备窗口 cache 属性；
 5. 不改外部 Difftest/testbench 作为 v1 前置条件；
 6. 不为了追求 IPC 长期停在不可验证的“执行双发、提交语义不一致”状态。
+
+## 2026-07-12 WB attached replay
+
+用 attached slot1 metadata 替换 PC 匹配：slot1 的
+`valid/pc/rf_we/waddr/wdata` 随 slot0 经 DS->ES->MS->WS bus 传递；slot0 提交后
+WB 锁住一次 WS/MEM 交接，下一拍仅回放 slot1。回放拍关闭 slot0 的 CSR/TLB/LLSC、
+异常和普通写回副作用，只复用原有单写口和单条 debug 提交路径。
+
+ID 仅在 slot0 已发射后放行一条年轻 simple ALU；pending forward 优先于
+ES/MS/WS，且年轻 WAW 到 pending 目的寄存器会等待。由此形成可靠的顺序 retire
+边界，无需改调试接口。Verilator direct Difftest 10/10、CoreMark、Dhrystone、
+官方 `nscscc_func` 58/58 和当前 RTL `nscscc_perf` VIO 20/20 均通过。

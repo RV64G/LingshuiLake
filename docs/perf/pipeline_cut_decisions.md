@@ -153,3 +153,15 @@ Linux `system_run` routed timing report
 ## 后续切分原则
 
 当前已经打通 `slot0 full + slot1 simple ALU` 的功能测试、性能测试正确性和 bitstream/timing；metadata-only gshare 也已经通过 nscscc-team `RUN_PERF_TEST` bitstream/timing/上板 VIO 20 项。nscscc-team 功能/性能 bit 与 Linux system_run 的 WNS/WHS 均为正，提前切流水线会扩大 flush/exception/debug 状态空间，反而增加功能风险。第一版代码只预留 IF0/IF1、ID0/ID1、EX0/EX1 的组织边界，后续只有在真实 critical path 变成负 slack 时再定点处理。
+
+## 2026-07-12 时序复核
+
+WB attached replay 没有引入新的负时序，且本轮不因 WNS 为正而调整 PLL：
+
+| 工程 | CPU 频率 | WNS | WHS | 结论 |
+| --- | ---: | ---: | ---: | --- |
+| nscscc-team `RUN_PERF_TEST` | 60MHz | `0.718 ns` | `0.053 ns` | 全部约束满足。 |
+| Linux `system_run` | 40MHz | `0.764 ns` | `0.053 ns` | 全部约束满足，且已上板进入 Linux 5.14。 |
+
+频率固定时，性能结论只来自板端 count A/B；没有必要为正 slack 预先增加流水级或
+调整频率，后续仅在出现真实负 slack 时定点处理。

@@ -1409,6 +1409,8 @@ wire [ 4:0] rf_raddr4;
 wire [31:0] rf_rdata4;
 slot1_commit_entry_t slot1_commit_entry;
 slot1_commit_status_t slot1_commit_status;
+wire slot0_issue_fire;
+wire slot1_replay_fire;
 wire [31:0] wb_debug_wb_pc;
 wire [ 3:0] wb_debug_wb_rf_we;
 wire [ 4:0] wb_debug_wb_rf_wnum;
@@ -1705,6 +1707,8 @@ slot1_commit_queue u_slot1_commit_queue(
     .clk                         (clk),
     .reset                       (reset),
     .slot1_issue_entry           (slot1_commit_entry),
+    .slot0_issue_fire            (slot0_issue_fire),
+    .slot1_replay_fire           (slot1_replay_fire),
     .slot1_flush_req             (slot1_flush_pending),
     .wb_ws_to_rf_bus             (wb_ws_to_rf_bus),
     .wb_debug_wb_pc              (wb_debug_wb_pc),
@@ -1845,6 +1849,7 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
     .rf_rdata4       (rf_rdata4      ),
     .slot1_commit_status(slot1_commit_status),
     .slot1_commit_entry(slot1_commit_entry),
+    .slot0_issue_fire (slot0_issue_fire),
     .es_to_ds_dest   (es_to_ds_dest  ),
     .ms_to_ds_dest   (ms_to_ds_dest  ),
     .ws_to_ds_dest   (ws_to_ds_dest  ),
@@ -2166,6 +2171,7 @@ wb_stage wb_stage(
     .debug_wb_rf_we   (wb_debug_wb_rf_we   ),
     .debug_wb_rf_wnum (wb_debug_wb_rf_wnum ),
     .debug_wb_rf_wdata(wb_debug_wb_rf_wdata),
+    .slot1_replay_fire(slot1_replay_fire),
     .ws_to_ds_dest    (ws_to_ds_dest    ),
     .ws_to_ds_value   (ws_to_ds_value   ),
     // 冲刷/IDLE控制

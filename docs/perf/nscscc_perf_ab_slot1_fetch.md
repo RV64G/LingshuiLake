@@ -146,3 +146,17 @@ no output after `g` is not treated as a correctness failure.
 | 18 | loop_induction | 1 | `0x0d811668` | `0x081a36a1` |
 | 19 | my_memcmp | 1 | `0x04ec122a` | `0x02f400b2` |
 | 20 | minmax_sequence | 1 | `0x06e9d8df` | `0x0425dc63` |
+
+## 2026-07-12 WB replay A/B
+
+当前 RTL 重新生成 `RUN_PERF_TEST` bitstream 后，由 VIO 执行 20 个
+`nscscc_perf` 项；全部为 `correct_flag=1`，采样结束时间 `2026-07-12 12:54:54`。
+CPU PLL 固定为 60MHz，WNS 不直接计作运行时间收益。
+
+| 对比对象 | SoC geometric mean speedup | CPU geometric mean speedup | SoC arithmetic improvement | CPU arithmetic improvement |
+| --- | ---: | ---: | ---: | ---: |
+| `perf_vio_current_latch.csv` | `1.014514x` | `1.014610x` | `+1.416761%` | `+1.426096%` |
+| `b40016c` baseline | `0.994289x` | `0.994244x` | `-0.576610%` | `-0.581155%` |
+
+attached WB replay 回收了保守 slot1 pending 阻塞带来的约 1.4% 回退，故在双发
+链路中保留；它尚未追平 `b40016c`，后续仍以该基线为参照。

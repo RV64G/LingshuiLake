@@ -405,6 +405,12 @@ assign es_to_ms_bus.gr_we           = es_gr_we;
 assign es_to_ms_bus.dest            = es_dest;
 assign es_to_ms_bus.result          = es_result;
 assign es_to_ms_bus.pc              = es_pc;
+assign es_to_ms_bus.slot1_valid     = ds_to_es_bus_r.slot1_valid
+                                    && !es_ex && !es_br_flush;
+assign es_to_ms_bus.slot1_pc        = ds_to_es_bus_r.slot1_pc;
+assign es_to_ms_bus.slot1_rf_we     = ds_to_es_bus_r.slot1_rf_we;
+assign es_to_ms_bus.slot1_rf_waddr  = ds_to_es_bus_r.slot1_rf_waddr;
+assign es_to_ms_bus.slot1_rf_wdata  = ds_to_es_bus_r.slot1_rf_wdata;
 
 assign es_to_ds_value = es_result;
 

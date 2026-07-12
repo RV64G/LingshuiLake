@@ -19,6 +19,7 @@ module wb_stage(
     output wire[ 3:0] debug_wb_rf_we   ,
     output wire[ 4:0] debug_wb_rf_wnum ,
     output wire[31:0] debug_wb_rf_wdata,
+    output wire       slot1_replay_fire,
     // 送回ID做前递/阻塞判断
     output wire[ 4:0] ws_to_ds_dest ,
     output wire[31:0] ws_to_ds_value,
@@ -84,6 +85,7 @@ module wb_stage(
 	);
 
 reg         ws_valid;
+reg         slot1_replay_pending;
 wire        ws_ready_go;
 
 ms_to_ws_bus_t ms_to_ws_bus_r;
@@ -105,6 +107,11 @@ wire [31:0] ws_csr_wdata_f = ms_to_ws_bus_r.csr_wdata;
 wire        ws_is_cnt_inst_f = ms_to_ws_bus_r.is_cnt_inst;
 wire        ws_is_csr_rstat_f = ms_to_ws_bus_r.is_csr_rstat;
 wire        ws_idle_f = ms_to_ws_bus_r.idle;
+wire        ws_slot1_valid = ms_to_ws_bus_r.slot1_valid;
+wire        ws_commit_valid = ws_valid && !slot1_replay_pending;
+wire        slot1_replay_start = ws_commit_valid && ws_slot1_valid
+                               && !ws_ex_f && !ws_ertn_flush_f;
+assign slot1_replay_fire = ws_valid && slot1_replay_pending;
 
 assign vaddr_ex    = ms_to_ws_bus_r.vaddr_ex;
 assign ws_badv     = ms_to_ws_bus_r.badv;
@@ -112,22 +119,22 @@ assign error_addr  = ms_to_ws_bus_r.error_addr;
 assign ws_esubcode = ms_to_ws_bus_r.esubcode;
 assign ws_ecode    = ms_to_ws_bus_r.ecode;
 assign ws_pc       = ms_to_ws_bus_r.pc;
-assign ws_ex         = ws_valid && ws_ex_f;
-assign ws_ertn_flush = ws_valid && ws_ertn_flush_f;
+assign ws_ex         = ws_commit_valid && ws_ex_f;
+assign ws_ertn_flush = ws_commit_valid && ws_ertn_flush_f;
 
 // ll.w/sc.w只在正常提交时更新LLbit相关状态。
-assign ws_inst_ll_w  = ws_valid && ws_inst_ll_w_f && !ws_ex_f && !ws_ertn_flush_f;
-assign ws_inst_sc_w  = ws_valid && ws_inst_sc_w_f && !ws_ex_f && !ws_ertn_flush_f;
+assign ws_inst_ll_w  = ws_commit_valid && ws_inst_ll_w_f && !ws_ex_f && !ws_ertn_flush_f;
+assign ws_inst_sc_w  = ws_commit_valid && ws_inst_sc_w_f && !ws_ex_f && !ws_ertn_flush_f;
 
 // CSR写在WB提交，避免异常/冲刷后的年轻指令提前改CSR。
-assign ws_csr_we    = ws_valid && ws_csr_we_f && !ws_ex_f && !ws_ertn_flush_f;
+assign ws_csr_we    = ws_commit_valid && ws_csr_we_f && !ws_ex_f && !ws_ertn_flush_f;
 assign ws_csr_wnum  = ws_csr_wnum_f;
 assign ws_csr_wdata = ws_csr_wdata_f;
 
 // difftest提交事件只统计无异常/无ERTN的普通退休指令。
-assign ws_is_cnt_inst  = ws_valid && ws_is_cnt_inst_f  && !ws_ex_f && !ws_ertn_flush_f;
-assign ws_is_csr_rstat = ws_valid && ws_is_csr_rstat_f && !ws_ex_f && !ws_ertn_flush_f;
-assign ws_idle_op = ws_idle_f && ws_valid && !ws_ex_f && !ws_ertn_flush_f;
+assign ws_is_cnt_inst  = ws_commit_valid && ws_is_cnt_inst_f  && !ws_ex_f && !ws_ertn_flush_f;
+assign ws_is_csr_rstat = ws_commit_valid && ws_is_csr_rstat_f && !ws_ex_f && !ws_ertn_flush_f;
+assign ws_idle_op = ws_idle_f && ws_commit_valid && !ws_ex_f && !ws_ertn_flush_f;
 
 // IDLE提交后进入等待中断状态；IF看到idle_lock后暂停取指，has_int到来后唤醒。
 // 不能提前在IF凭has_int伪造异常入口，因为CSR异常状态必须等真正异常提交后才可靠。
@@ -141,7 +148,7 @@ always @(posedge clk) begin
         idle_lock_r <= 1'b0;
 end
 assign idle_lock = idle_lock_r;
-assign ws_to_ds_dest = ws_valid ? ws_dest : 5'b0;
+assign ws_to_ds_dest = ws_commit_valid ? ws_dest : 5'b0;
 
 wire        rf_we;
 wire [4 :0] rf_waddr;
@@ -154,22 +161,29 @@ assign ws_to_ds_value = ws_final_result;
 
 // WB级永远一拍可提交；IDLE导致的后端排空由MEM的ms_to_ws_valid门控完成。
 assign ws_ready_go = 1'b1;
-assign ws_allowin  = !ws_valid || ws_ready_go;
+assign ws_allowin  = !ws_valid || slot1_replay_pending || !ws_slot1_valid;
 `ifdef MYCPU_ENABLE_PERF_COUNTER
-assign perf_commit_valid = ws_valid;
-assign perf_ws_load_valid = ws_valid && ws_res_from_mem_f;
+assign perf_commit_valid = ws_commit_valid;
+assign perf_ws_load_valid = ws_commit_valid && ws_res_from_mem_f;
 assign perf_ws_load_cached = perf_ws_load_valid && ms_to_ws_bus_r.data_mem_type;
 assign perf_ws_load_uncached = perf_ws_load_valid && !ms_to_ws_bus_r.data_mem_type;
 `endif
 always @(posedge clk) begin
     if (reset) begin
         ws_valid <= 1'b0;
+        slot1_replay_pending <= 1'b0;
     end
     else if (wb_redirect_req) begin
         ws_valid <= 1'b0;
+        slot1_replay_pending <= 1'b0;
     end
-    else if (ws_allowin) begin
-        ws_valid <= ms_to_ws_valid;
+    else begin
+        if (slot1_replay_start)
+            slot1_replay_pending <= 1'b1;
+        else if (slot1_replay_pending)
+            slot1_replay_pending <= 1'b0;
+        if (ws_allowin)
+            ws_valid <= ms_to_ws_valid;
     end
     if (reset) begin
         ms_to_ws_bus_r <= '{default: '0};
@@ -179,7 +193,7 @@ always @(posedge clk) begin
     end
 end
 
-assign rf_we    = ws_gr_we && ws_valid && !ws_ex_f && !ws_ertn_flush_f;
+assign rf_we    = ws_gr_we && ws_commit_valid && !ws_ex_f && !ws_ertn_flush_f;
 assign rf_waddr = ws_dest;
 assign rf_wdata = ws_final_result;
 
@@ -227,18 +241,18 @@ wire [ 1:0] ws_tlb_plv1_f = ms_to_ws_bus_r.tlb_plv1;
 wire [ 1:0] ws_tlb_mat1_f = ms_to_ws_bus_r.tlb_mat1;
 wire        ws_tlb_d1_f = ms_to_ws_bus_r.tlb_d1;
 wire        ws_tlb_v1_f = ms_to_ws_bus_r.tlb_v1;
-wire        ws_tlb_commit = ws_valid && !ws_ex_f && !ws_ertn_flush_f;
+wire        ws_tlb_commit = ws_commit_valid && !ws_ex_f && !ws_ertn_flush_f;
 
-assign ws_is_tlbfill    = ws_valid && ws_is_tlbfill_f && !ws_ex_f && !ws_ertn_flush_f;
+assign ws_is_tlbfill    = ws_commit_valid && ws_is_tlbfill_f && !ws_ex_f && !ws_ertn_flush_f;
 assign ws_tlbfill_index = tlbfill_commit_index;
-assign ws_invtlb_valid  = ws_valid && ws_invtlb_f && !ws_ex_f && !ws_ertn_flush_f;
+assign ws_invtlb_valid  = ws_commit_valid && ws_invtlb_f && !ws_ex_f && !ws_ertn_flush_f;
 assign ws_invtlb_op     = ws_invtlb_op_f;
 assign ws_invtlb_asid   = ws_invtlb_asid_f;
 assign ws_invtlb_vppn   = ws_invtlb_vppn_f;
 
 // TLB管理指令在WB提交后会改变TLB表项或TLB相关CSR。
 // 年轻指令可能已经按旧状态取指/翻译，所以提交后要求前端从下一条重新取。
-assign ws_refetch_flush = ws_valid && !ws_ex_f && !ws_ertn_flush_f
+assign ws_refetch_flush = ws_commit_valid && !ws_ex_f && !ws_ertn_flush_f
                        && (ws_is_tlbwr_f || ws_is_tlbfill_f || ws_invtlb_f
                         || ws_we_tlbidx_f || ws_we_tlbehi_f
                         || ws_we_tlbelo0_f || ws_we_tlbelo1_f
@@ -259,7 +273,7 @@ assign ws_wd_asid    = {22'b0, ws_tlb_asid_f};
 `endif
 
 assign difftest_commit_bus = {
-    ws_valid,
+    ws_commit_valid,
     ws_ex,
     ws_ertn_flush,
     ws_ecode,

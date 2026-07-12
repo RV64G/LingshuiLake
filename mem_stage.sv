@@ -164,6 +164,11 @@ assign ms_to_ws_bus_pack.gr_we         = ms_gr_we;
 assign ms_to_ws_bus_pack.dest          = ms_dest;
 assign ms_to_ws_bus_pack.final_result  = ms_final_result;
 assign ms_to_ws_bus_pack.pc            = ms_pc;
+assign ms_to_ws_bus_pack.slot1_valid    = es_to_ms_bus_r.slot1_valid && !ms_ex;
+assign ms_to_ws_bus_pack.slot1_pc       = es_to_ms_bus_r.slot1_pc;
+assign ms_to_ws_bus_pack.slot1_rf_we    = es_to_ms_bus_r.slot1_rf_we;
+assign ms_to_ws_bus_pack.slot1_rf_waddr = es_to_ms_bus_r.slot1_rf_waddr;
+assign ms_to_ws_bus_pack.slot1_rf_wdata = es_to_ms_bus_r.slot1_rf_wdata;
 
 assign ms_to_ds_value = ms_bus_reg_valid ? ms_to_ds_value_r
                                          : ms_final_result;

@@ -30,6 +30,7 @@ module id_stage #
     input  wire[31:0]                   rf_rdata4     ,
     input  slot1_commit_status_t        slot1_commit_status,
     output slot1_commit_entry_t         slot1_commit_entry,
+    output wire                         slot0_issue_fire,
     //冲突
     input  wire[4 :0]                   es_to_ds_dest ,
     input  wire[4 :0]                   ms_to_ds_dest ,
@@ -163,6 +164,7 @@ slot1_retire_policy u_slot1_retire_policy(
 );
 
 fs_to_ds_bus_t fs_to_ds_bus_r;
+slot1_commit_entry_t slot1_ds_entry_r;
 
 wire [31:0] ds_inst              = fs_to_ds_bus_r.inst;
 wire [31:0] ds_pc                = fs_to_ds_bus_r.pc;
@@ -308,6 +310,16 @@ wire src_uses_rj_value = dec.alu_reg | dec.alu_imm_rj
 wire src_uses_rk_value = dec.alu_reg | inst_dec.invtlb;
 wire src_uses_rd_value = dec.rd_source;
 
+wire slot1_pending_forward_valid = slot1_commit_status.valid
+                                 && slot1_commit_status.slot0_issued
+                                 && slot1_commit_status.rf_we;
+wire rj_forward_from_slot1 = slot1_pending_forward_valid && (dec_fields.rj != 5'd0)
+                           && src_uses_rj_value && (dec_fields.rj == slot1_commit_status.rf_waddr);
+wire rk_forward_from_slot1 = slot1_pending_forward_valid && (dec_fields.rk != 5'd0)
+                           && src_uses_rk_value && (dec_fields.rk == slot1_commit_status.rf_waddr);
+wire rd_forward_from_slot1 = slot1_pending_forward_valid && (dec_fields.rd != 5'd0)
+                           && src_uses_rd_value && (dec_fields.rd == slot1_commit_status.rf_waddr);
+
 wire rj_forward_match = (dec_fields.rj != 5'd0) & src_uses_rj_value
                       & ((dec_fields.rj == es_to_ds_dest) | (dec_fields.rj == ms_to_ds_dest) | (dec_fields.rj == ws_to_ds_dest));
 wire rk_forward_match = (dec_fields.rk != 5'd0) & src_uses_rk_value
@@ -336,17 +348,20 @@ wire id_has_es_hazard = rj_hazard_from_es | rk_hazard_from_es | rd_hazard_from_e
 wire id_has_ms_hazard = rj_hazard_from_ms | rk_hazard_from_ms | rd_hazard_from_ms;
 
 // rj的值选择：ES > MS > WS > 寄存器堆。
-assign rj_value = rj_forward_from_es ? es_to_ds_value :
+assign rj_value = rj_forward_from_slot1 ? slot1_commit_status.rf_wdata :
+                  rj_forward_from_es ? es_to_ds_value :
                   rj_forward_from_ms ? ms_to_ds_value :
                   rj_forward_from_ws ? ws_to_ds_value :
                   rf_rdata1;
 
 // rk/rd的值选择；两者都来自寄存器堆读口2，只是按指令格式解释成rk或rd。
-wire [31:0] rk_raw_value = rk_forward_from_es ? es_to_ds_value :
+wire [31:0] rk_raw_value = rk_forward_from_slot1 ? slot1_commit_status.rf_wdata :
+                           rk_forward_from_es ? es_to_ds_value :
                            rk_forward_from_ms ? ms_to_ds_value :
                            rk_forward_from_ws ? ws_to_ds_value :
                            rf_rdata2;
-wire [31:0] rd_raw_value = rd_forward_from_es ? es_to_ds_value :
+wire [31:0] rd_raw_value = rd_forward_from_slot1 ? slot1_commit_status.rf_wdata :
+                           rd_forward_from_es ? es_to_ds_value :
                            rd_forward_from_ms ? ms_to_ds_value :
                            rd_forward_from_ws ? ws_to_ds_value :
                            rf_rdata2;
@@ -720,6 +735,12 @@ assign slot1_commit_entry.rf_we    = pair_slot1_gr_we && (pair_slot1_dest != 5'd
 assign slot1_commit_entry.rf_waddr = pair_slot1_dest;
 assign slot1_commit_entry.rf_wdata = slot1_alu_result;
 
+assign ds_to_es_bus.slot1_valid    = slot1_ds_entry_r.valid;
+assign ds_to_es_bus.slot1_pc       = slot1_ds_entry_r.pc;
+assign ds_to_es_bus.slot1_rf_we    = slot1_ds_entry_r.rf_we;
+assign ds_to_es_bus.slot1_rf_waddr = slot1_ds_entry_r.rf_waddr;
+assign ds_to_es_bus.slot1_rf_wdata = slot1_ds_entry_r.rf_wdata;
+
 // 写回/CSR控制依赖异常优先级，必须放在ds_ex/error_inst/inst_priv_err之后生成。
 assign ds_rf_we = ~dec.store_no_result
                 & ~(inst_dec.b | dec.branch_cmp)
@@ -994,15 +1015,33 @@ assign ds_to_es_bus.we_tlbelo1    = ds_we_tlbelo1;
 `endif
 
 //阻塞控制信号
-wire ds_issue = ds_valid && ds_ready_go && es_allowin && ~ds_flush_req;
+wire ds_pending_slot0 = slot1_commit_status.valid
+                      && !slot1_commit_status.slot0_issued
+                      && (ds_pc == slot1_commit_status.wait_pc);
+wire ds_pending_young_simple_alu = dec.alu && dec.valid_inst
+                                 && !(inst_dec.mul_w | inst_dec.mulh_w | inst_dec.mulh_wu
+                                    | inst_dec.div_w | inst_dec.mod_w | inst_dec.div_wu | inst_dec.mod_wu)
+                                 && !dec.counter && !inst_dec.cpucfg
+                                 && !(slot1_commit_status.rf_we && ds_rf_we
+                                    && (dest != 5'd0)
+                                    && (dest == slot1_commit_status.rf_waddr))
+                                 && !ds_is_ex;
+wire ds_retire_age_allows_issue = !slot1_commit_status.valid
+                                || ds_pending_slot0
+                                || (slot1_commit_status.slot0_issued && ds_pending_young_simple_alu);
+wire ds_issue = ds_valid && ds_ready_go && es_allowin && ~ds_flush_req
+              && ds_retire_age_allows_issue;
+assign slot0_issue_fire = ds_issue && ds_pending_slot0;
 assign ds_allowin     = !slot1_retire_policy_block_id
-                      && (!ds_valid || ds_ready_go && es_allowin);
+                      && (!ds_valid || ds_issue);
 // 冲刷信号组合门控ID->EX valid；ds_valid寄存器到时钟沿才清零，但本拍不会漏发年轻指令。
-assign ds_to_es_valid = ds_valid && ds_ready_go && ~ds_flush_req;
+assign ds_to_es_valid = ds_valid && ds_ready_go && ~ds_flush_req
+                      && ds_retire_age_allows_issue;
 always @(posedge clk) begin
 	    if (reset) begin
 	        ds_valid <= 1'b0;
 	        fs_to_ds_bus_r <= '{default: '0};
+	        slot1_ds_entry_r <= '0;
 	    end
     else if (ds_flush_req) begin
         ds_valid <= 1'b0;
@@ -1015,8 +1054,94 @@ always @(posedge clk) begin
     end
     if (fs_to_ds_valid && ds_allowin) begin
         fs_to_ds_bus_r <= fs_to_ds_bus;
+        slot1_ds_entry_r <= pair_issue_fire ? slot1_commit_entry : '0;
     end
 end
+
+endmodule
+
+// Slot1 result follows its older slot0 to WB.  This small scoreboard keeps the
+// pending value visible to ID and serializes the external single-commit view.
+// It lives in this already-listed source because the Linux Vivado project does
+// not automatically add new myCPU source files.
+module slot1_commit_queue(
+    input  wire                         clk,
+    input  wire                         reset,
+    input  slot1_commit_entry_t         slot1_issue_entry,
+    input  wire                         slot0_issue_fire,
+    input  wire                         slot1_replay_fire,
+    input  wire                         slot1_flush_req,
+    input  wire ws_to_rf_bus_t          wb_ws_to_rf_bus,
+    input  wire[31:0]                   wb_debug_wb_pc,
+    input  wire[ 3:0]                   wb_debug_wb_rf_we,
+    input  wire[ 4:0]                   wb_debug_wb_rf_wnum,
+    input  wire[31:0]                   wb_debug_wb_rf_wdata,
+    input  wire [`DIFFTEST_COMMIT_BUS_WD-1:0] wb_difftest_commit_bus,
+    input  wire[63:0]                   difftest_timer_64,
+    output slot1_commit_status_t        slot1_commit_status,
+    output wire ws_to_rf_bus_t          commit_ws_to_rf_bus,
+    output wire[31:0]                   commit_debug_wb_pc,
+    output wire[ 3:0]                   commit_debug_wb_rf_we,
+    output wire[ 4:0]                   commit_debug_wb_rf_wnum,
+    output wire[31:0]                   commit_debug_wb_rf_wdata,
+    output wire [`DIFFTEST_COMMIT_BUS_WD-1:0] commit_difftest_commit_bus
+);
+
+slot1_commit_entry_t slot1_pending_entry;
+reg                  slot0_issued;
+wire slot1_commit_fire = slot1_pending_entry.valid && slot1_replay_fire
+                       && !slot1_flush_req;
+
+assign slot1_commit_status.valid        = slot1_pending_entry.valid;
+assign slot1_commit_status.slot0_issued = slot0_issued;
+assign slot1_commit_status.older_seen   = slot1_replay_fire;
+assign slot1_commit_status.wait_pc      = slot1_pending_entry.wait_pc;
+assign slot1_commit_status.pc           = slot1_pending_entry.pc;
+assign slot1_commit_status.rf_we        = slot1_pending_entry.rf_we;
+assign slot1_commit_status.rf_waddr     = slot1_pending_entry.rf_waddr;
+assign slot1_commit_status.rf_wdata     = slot1_pending_entry.rf_wdata;
+
+always @(posedge clk) begin
+    if (reset || slot1_flush_req) begin
+        slot1_pending_entry <= '0;
+        slot0_issued        <= 1'b0;
+    end
+    else if (slot1_issue_entry.valid) begin
+        slot1_pending_entry <= slot1_issue_entry;
+        slot0_issued        <= 1'b0;
+    end
+    else begin
+        if (slot0_issue_fire)
+            slot0_issued <= 1'b1;
+        if (slot1_commit_fire) begin
+            slot1_pending_entry.valid <= 1'b0;
+            slot0_issued              <= 1'b0;
+        end
+    end
+end
+
+assign commit_ws_to_rf_bus.rf_we    = slot1_commit_fire ? slot1_pending_entry.rf_we    : wb_ws_to_rf_bus.rf_we;
+assign commit_ws_to_rf_bus.rf_waddr = slot1_commit_fire ? slot1_pending_entry.rf_waddr : wb_ws_to_rf_bus.rf_waddr;
+assign commit_ws_to_rf_bus.rf_wdata = slot1_commit_fire ? slot1_pending_entry.rf_wdata : wb_ws_to_rf_bus.rf_wdata;
+
+assign commit_debug_wb_pc       = slot1_commit_fire ? slot1_pending_entry.pc : wb_debug_wb_pc;
+assign commit_debug_wb_rf_we    = slot1_commit_fire ? {4{slot1_pending_entry.rf_we}} : wb_debug_wb_rf_we;
+assign commit_debug_wb_rf_wnum  = slot1_commit_fire ? slot1_pending_entry.rf_waddr : wb_debug_wb_rf_wnum;
+assign commit_debug_wb_rf_wdata = slot1_commit_fire ? slot1_pending_entry.rf_wdata : wb_debug_wb_rf_wdata;
+
+wire [`DIFFTEST_COMMIT_BUS_WD-1:0] slot1_difftest_commit_bus = {
+    1'b1, 1'b0, 1'b0, 6'b0,
+    slot1_pending_entry.pc,
+    {4{slot1_pending_entry.rf_we}},
+    slot1_pending_entry.rf_waddr,
+    slot1_pending_entry.rf_wdata,
+    1'b0, 1'b0, 1'b0, {`TLB_IDX_W{1'b0}},
+    1'b0, 32'b0, 8'b0, 32'b0, 32'b0,
+    difftest_timer_64
+};
+
+assign commit_difftest_commit_bus = slot1_commit_fire ? slot1_difftest_commit_bus
+                                                       : wb_difftest_commit_bus;
 
 endmodule
 
@@ -1028,12 +1153,13 @@ module slot1_retire_policy(
 );
 
 wire pending_valid = slot1_commit_status.valid;
+wire slot0_issued = slot1_commit_status.slot0_issued;
 
 // Default v1 policy: serialized slot1 commit remains globally blocking.
 // Future age-aware retire control should relax these outputs here, not by
 // reaching back into slot1_commit_queue internals from ID pair logic.
-assign block_id_accept  = pending_valid;
+assign block_id_accept  = pending_valid && !slot0_issued;
 assign block_pair_issue = pending_valid;
-assign block_id_drain   = pending_valid;
+assign block_id_drain   = pending_valid && !slot0_issued;
 
 endmodule

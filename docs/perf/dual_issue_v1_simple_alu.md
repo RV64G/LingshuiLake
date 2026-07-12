@@ -342,3 +342,28 @@ IPC `0.339477`。因此不保留基于 PC 匹配和临时 WB 空泡的提前放�
 内存、RCU、网络、8250 串口初始化并进入 NAND bad-block 扫描，采集期间无
 panic。日志保存在 `/tmp/linux_retry_20260711.log`。这次下载、PMON 倒计时、
 NAND load 和内核输出为一次连续采集，可排除先前等待交互造成的时间判断偏差。
+
+## 2026-07-12 WB attached replay
+
+slot1 的 `valid/pc/rf_we/waddr/wdata` 现在随 slot0 经过 DS/ES/MS/WS；slot0
+提交后的下一拍，WB 仅回放 slot1 的 GPR 写回和原有单提交 debug 事件。该方案
+替换了不可靠的动态 PC 匹配，不修改外部 debug/Difftest 接口。
+
+pending slot1 的旁路优先于 ES/MS/WS；只在 slot0 已发射后放行一条年轻 simple
+ALU，并阻止其对 pending 目的寄存器产生 WAW。slot1 仍禁止访存、branch、
+CSR/TLB、缓存维护、mul/div、异常、ERTN、IDLE。为兼容不自动收录新 SV 源的
+`system_run` 工程，queue 模块放在 `id_stage.sv`，独立文件只保留兼容占位。
+
+| 项目 | 结果 |
+| --- | --- |
+| Verilator direct Difftest | PASS，`func_lab3/4/6/7/8/9/14/15/19/advance` 10/10 无 mismatch。 |
+| standalone CoreMark | PASS，`Correct operation validated`，`10158002 cycles`、IPC `0.344464`、`CoreMark/MHz = 1.930215`。 |
+| standalone Dhrystone | PASS，`16029093 cycles`、IPC `0.334682`、`Dhrystones/s = 47259`。 |
+| 官方 `nscscc_func` xsim | PASS，58/58，`Test end!` / `----PASS!!!`。 |
+| 当前 RTL `nscscc_perf` VIO | PASS，20/20 `correct_flag=1`，结束时间 `2026-07-12 12:54:54`。 |
+| `RUN_PERF_TEST` timing | WNS `0.718 ns`、WHS `0.053 ns`；CPU 60MHz 时钟 WNS `0.718 ns`、WHS `0.060 ns`。 |
+| Linux timing / 上板 | WNS `0.764 ns`、WHS `0.053 ns`；已进入 Linux 5.14，无早期 panic。 |
+
+60MHz 固定时按 count 判断性能：相对 `perf_vio_current_latch.csv`，SoC/CPU
+geometric mean speedup 为 `1.014514x`/`1.014610x`，故保留；相对 `b40016c`
+仍为 `0.994289x`/`0.994244x`，落后约 `0.57%`，不能称为超过全局性能基线。

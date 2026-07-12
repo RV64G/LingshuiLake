@@ -247,6 +247,11 @@ typedef struct packed {
 
 // ID -> EX流水线总线。字段顺序保持旧{...}打包顺序。
 typedef struct packed {
+    reg        slot1_valid;
+    reg [31:0] slot1_pc;
+    reg        slot1_rf_we;
+    reg [ 4:0] slot1_rf_waddr;
+    reg [31:0] slot1_rf_wdata;
 `ifndef MYCPU_DISABLE_TLB_MMU
     reg        invtlb;       // INVTLB指令有效：提交时按op/asid/vppn使TLB项失效
     reg [ 4:0] invtlb_op;    // INVTLB失效范围选择，合法op为0..6
@@ -332,6 +337,11 @@ typedef struct packed {
 
 // EX -> MEM流水线总线。字段顺序保持旧{...}打包顺序。
 typedef struct packed {
+    reg        slot1_valid;
+    reg [31:0] slot1_pc;
+    reg        slot1_rf_we;
+    reg [ 4:0] slot1_rf_waddr;
+    reg [31:0] slot1_rf_wdata;
 `ifndef MYCPU_DISABLE_TLB_MMU
     reg        invtlb;       // INVTLB沿流水线后移，直到WB精确提交时才真正改TLB
     reg [ 4:0] invtlb_op;
@@ -399,6 +409,11 @@ typedef struct packed {
 
 // MEM -> WB流水线总线。字段顺序保持旧{...}打包顺序。
 typedef struct packed {
+    reg        slot1_valid;
+    reg [31:0] slot1_pc;
+    reg        slot1_rf_we;
+    reg [ 4:0] slot1_rf_waddr;
+    reg [31:0] slot1_rf_wdata;
 `ifndef MYCPU_DISABLE_TLB_MMU
     reg        invtlb;       // INVTLB沿流水线后移，直到WB精确提交时才真正改TLB
     reg [ 4:0] invtlb_op;
@@ -481,6 +496,7 @@ typedef struct packed {
 // age-aware RAW/commit control without reaching into the queue internals.
 typedef struct packed {
     reg        valid;
+    reg        slot0_issued;
     reg        older_seen;
     reg [31:0] wait_pc;
     reg [31:0] pc;
