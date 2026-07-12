@@ -315,3 +315,15 @@ ES/MS/WS，且年轻 WAW 到 pending 目的寄存器会等待。由此形成可�
 实验 RTL 已全部撤回，当前实现仍为一项 attached replay queue。后续若重启连续 pair
 路线，必须先定义显式 retire/issue age token 和完整队列状态机，再扩展队列容量；不能
 把 head/tail 状态直接拼到现有 `ds_allowin` 策略上。
+
+随后按这一结论做了第二次更严格的尝试：slot1 metadata 直接随 slot0 流水，queue
+按 FIFO 标记最早未发射项，不再用 `wait_pc` 匹配动态 PC；ID 也改成“能接收则保留
+新项，否则发射后清空”的标准状态转移。该版本 Verilator 编译通过，standalone
+Dhrystone 到达 test end，`15804385 cycles`，相对单项 replay 的 `16029093`
+少 `224708`（约 `1.40%`）。但 CoreMark 在 120 秒内没有产生 UART 输出，因而仍
+不满足 progress/correctness 门槛并已撤回。
+
+结论不变但边界更精确：FIFO 顺序和附着 age tag 足以覆盖简单控制流，不能覆盖
+CoreMark 的复杂 flush、未决 slot1 和年轻流水项组合。下一次实现必须把每项的
+retire permit、flush generation 和 WB replay association 统一成显式状态机；仅用
+head/tail valid、issued bit 和 ID allowin 无法证明精确顺序。
