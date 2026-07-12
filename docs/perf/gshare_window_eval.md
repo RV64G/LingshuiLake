@@ -479,3 +479,16 @@ Before any future gshare code is committed as an optimization, collect:
 
 Keep gshare only if correctness passes and the aggregate result is positive or
 the regression is explicitly accepted as a structural milestone.
+
+## 2026-07-12 参数复测
+
+在 WB attached replay 当前 RTL 上重新编译并直接选择 gshare 方向，8-bit/256 项、
+weak-taken PHT 的 standalone Dhrystone 为 `16029897 cycles`；默认 BHT 的同一
+版本为 `16029093 cycles`，因此仍慢 `804 cycles`。随后将 gshare 改为旧路线的
+6-bit/64 项 PHT，仅作为编译宏实验；结果为 `16030260 cycles`，比 8-bit 版本再慢
+`363 cycles`，比默认 BHT 慢 `1167 cycles`。两个版本均到达 test end，说明是性能
+而不是 correctness 问题。
+
+该参数实验已完全撤回，默认仍是 BHT。没有对当前 BHT 作正式 20 项上板 A/B 的
+收益证据前，不把 gshare 方向选择设为默认；下一次 gshare 工作应先解决分支相关性
+或 BTB 覆盖的具体证据，而不是继续扫表项数。

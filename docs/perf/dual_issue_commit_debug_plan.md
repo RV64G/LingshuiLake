@@ -303,3 +303,15 @@ ID 仅在 slot0 已发射后放行一条年轻 simple ALU；pending forward 优�
 ES/MS/WS，且年轻 WAW 到 pending 目的寄存器会等待。由此形成可靠的顺序 retire
 边界，无需改调试接口。Verilator direct Difftest 10/10、CoreMark、Dhrystone、
 官方 `nscscc_func` 58/58 和当前 RTL `nscscc_perf` VIO 20/20 均通过。
+
+## 两项 slot1 队列否定实验
+
+2026-07-12 尝试把 slot1 queue 从一项扩到 head/tail 两项，目的是让相邻合法 pair
+在第一个 slot1 回放前连续入队。实验同时补了队首/队尾已发射旁路、队尾 RAW 检查和
+队满 pair 门控；Verilator 编译通过，但 standalone Dhrystone 在 90 秒内始终没有
+进入 UART 输出，随后停止。该现象说明仅增加 FIFO 深度并不足以表达 ID 接收、slot0
+等待、旁路年龄和 replay 对应关系，局部 allowin 门控会形成死锁。
+
+实验 RTL 已全部撤回，当前实现仍为一项 attached replay queue。后续若重启连续 pair
+路线，必须先定义显式 retire/issue age token 和完整队列状态机，再扩展队列容量；不能
+把 head/tail 状态直接拼到现有 `ds_allowin` 策略上。
