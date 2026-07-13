@@ -492,3 +492,55 @@ weak-taken PHT 的 standalone Dhrystone 为 `16029897 cycles`；默认 BHT 的�
 该参数实验已完全撤回，默认仍是 BHT。没有对当前 BHT 作正式 20 项上板 A/B 的
 收益证据前，不把 gshare 方向选择设为默认；下一次 gshare 工作应先解决分支相关性
 或 BTB 覆盖的具体证据，而不是继续扫表项数。
+
+## 2026-07-13 正式上板 A/B
+
+前述“下一步再做正式 20 项上板 A/B”的状态已在本节补完。实验没有修改源码，
+而是在 Vivado fileset 中临时定义：
+
+```text
+MYCPU_USE_GSHARE_DIRECTION
+MYCPU_GSHARE_INIT_WEAK_TAKEN
+```
+
+实验完成后已移除临时 define，强制重新综合并生成默认 BHT bitstream。当前工程和
+板上最终下载的均为默认 BHT 版本。
+
+### 正确性与时序
+
+| 版本 | `nscscc_perf` | WNS | WHS | CPU WNS | CPU WHS | 频率 |
+|---|---:|---:|---:|---:|---:|---:|
+| gshare，8-bit GHR / 256-entry PHT / weak-taken | 20/20 | `0.118 ns` | `0.013 ns` | `0.118 ns` | `0.038 ns` | 60 MHz |
+| 默认 BHT，重新完整实现 | 20/20，两次重复运行均通过 | `0.718 ns` | `0.053 ns` | `0.718 ns` | `0.060 ns` | 60 MHz |
+
+两版均满足时序，但 gshare 明显压缩了 setup/hold 余量。
+
+### 性能与重复性
+
+同一个默认 BHT bitstream 连续运行两次，已经观察到以下板级采样波动：
+
+| 对比 | SoC geometric speedup | CPU geometric speedup | SoC arithmetic change | CPU arithmetic change |
+|---|---:|---:|---:|---:|
+| BHT repeat / BHT first | `1.000261x` | `1.000253x` | `+0.02571%` | `+0.02487%` |
+
+gshare 分别与两次 BHT 结果比较：
+
+| 对比 | SoC geometric speedup | CPU geometric speedup | SoC arithmetic change | CPU arithmetic change |
+|---|---:|---:|---:|---:|
+| gshare / BHT first | `1.000003x` | `1.000167x` | `-0.00060%` | `+0.01586%` |
+| gshare / BHT repeat | `0.999742x` | `0.999914x` | `-0.02635%` | `-0.00905%` |
+
+gshare 在 20 项中有 9 项 count 改善，但其聚合结果夹在同一 BHT bitstream 的两次
+运行结果之间，幅度没有超过约 `0.025%` 的实测重复运行波动。因此不能声称 gshare
+带来性能提升。
+
+### 最终决策
+
+- 默认方向预测继续使用 BPU v1 的 BHT；
+- gshare metadata、PHT、speculative GHR 与恢复边界保留为结构性实验能力；
+- `MYCPU_USE_GSHARE_DIRECTION` 只作为显式实验宏，不进入默认配置；
+- 不再通过扫描 GHR/PHT 尺寸继续当前路线，后续只有在分支计数器指出具体相关性
+  问题时才重新评估；
+- 当前 `perf_vio.csv` 对应第二次默认 BHT 运行，板上最终也是默认 BHT bitstream。
+
+这满足本阶段“gshare 无收益则回退到 BPU v1、记录结果”的退出条件。

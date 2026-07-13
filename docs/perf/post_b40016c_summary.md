@@ -313,3 +313,18 @@ M  tlb.v
 - Linux no-Difftest 有启动进展且无 panic/mismatch。
 
 当前结论：这版功能正确性和当前版本上板性能测试结果可以接受；但 `b40016c` 官方 20 项 baseline 尚未生成，不能声称已经完成正式 20 项 A/B。后续提交时只应 stage 本轮 `IP/myCPU` 内相关文件，避开已有的 `sram_axi_bridge_2x1.v`、`tlb.v` 脏改。
+
+## 后续补完状态
+
+本文前面的 baseline 未完成描述只记录当时的停止点，现已被后续结果取代。
+`b40016c` 与 slot1 fetch / dual-issue v1 路线的官方 `nscscc_perf` 20 项上板
+A/B 已完成，两版均为 20/20 正确，完整 count、逐项提升率、几何平均和算术平均见：
+
+```text
+docs/perf/nscscc_perf_ab_slot1_fetch.md
+```
+
+该正式结果显示当时版本相对 `b40016c` 的 CPU geometric speedup 为
+`0.979444x`，不能把它确认为更快的新 baseline。后续 attached WB replay 已回收
+约 `1.46%`，但当前路线相对 `b40016c` 仍约慢 `0.58%`；因此后续性能判断继续以
+`b40016c` 和当前默认 BHT 两个稳定点为参照。
