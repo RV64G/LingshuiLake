@@ -14,17 +14,22 @@ module regfile(
     // READ PORT 4
     input  wire [ 4:0] raddr4,
     output wire [31:0] rdata4,
-    // WRITE PORT
-    input  wire        we,       //write enable, HIGH valid
-    input  wire [ 4:0] waddr,
-    input  wire [31:0] wdata,
+    // WRITE PORT 0: older slot0
+    input  wire        we0,
+    input  wire [ 4:0] waddr0,
+    input  wire [31:0] wdata0,
+    // WRITE PORT 1: younger slot1
+    input  wire        we1,
+    input  wire [ 4:0] waddr1,
+    input  wire [31:0] wdata1,
     output wire [`DIFFTEST_GPR_BUS_WD -1:0] difftest_gpr_bus
 );
 reg [31:0] rf[31:0];
 
 //WRITE
 always @(posedge clk) begin
-    if (we) rf[waddr] <= wdata;
+    if (we0 && (waddr0 != 5'd0)) rf[waddr0] <= wdata0;
+    if (we1 && (waddr1 != 5'd0)) rf[waddr1] <= wdata1;
 end
 
 //READ OUT 1

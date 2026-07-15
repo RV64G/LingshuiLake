@@ -14,11 +14,16 @@ module wb_stage(
     input  wire ms_to_ws_bus_t          ms_to_ws_bus  ,
     // 写回寄存器堆
     output wire ws_to_rf_bus_t          ws_to_rf_bus  ,
+    output wire ws_to_rf_bus_t          ws_to_rf_bus1 ,
     // trace debug接口
     output wire[31:0] debug_wb_pc      ,
     output wire[ 3:0] debug_wb_rf_we   ,
     output wire[ 4:0] debug_wb_rf_wnum ,
     output wire[31:0] debug_wb_rf_wdata,
+    output wire[31:0] debug1_wb_pc      ,
+    output wire       debug1_wb_rf_we   ,
+    output wire[ 4:0] debug1_wb_rf_wnum ,
+    output wire[31:0] debug1_wb_rf_wdata,
     output wire       slot1_replay_fire,
     // 送回ID做前递/阻塞判断
     output wire[ 4:0] ws_to_ds_dest ,
@@ -73,7 +78,14 @@ module wb_stage(
     output wire [31:0]  ws_wd_asid,
 	`endif
 	    input  wire [63:0]  difftest_timer_64,
-	    output wire [`DIFFTEST_COMMIT_BUS_WD -1:0] difftest_commit_bus
+	    output wire [`DIFFTEST_COMMIT_BUS_WD -1:0] difftest_commit_bus,
+	    output wire [`DIFFTEST_COMMIT_BUS_WD -1:0] difftest_commit1_bus
+`ifdef SIMULATION
+        ,
+        output wire        verify_commit1_valid,
+        output wire [31:0] verify_commit1_id,
+        output wire [15:0] verify_commit1_generation
+`endif
 `ifdef MYCPU_ENABLE_PERF_COUNTER
         ,
 	    // 性能计数事件：WB级有效表示本拍有一条指令到达精确提交点。
@@ -85,7 +97,9 @@ module wb_stage(
 	);
 
 reg         ws_valid;
+`ifdef MYCPU_USE_SERIAL_SLOT1_REPLAY
 reg         slot1_replay_pending;
+`endif
 wire        ws_ready_go;
 
 ms_to_ws_bus_t ms_to_ws_bus_r;
@@ -108,10 +122,33 @@ wire        ws_is_cnt_inst_f = ms_to_ws_bus_r.is_cnt_inst;
 wire        ws_is_csr_rstat_f = ms_to_ws_bus_r.is_csr_rstat;
 wire        ws_idle_f = ms_to_ws_bus_r.idle;
 wire        ws_slot1_valid = ms_to_ws_bus_r.slot1_valid;
+`ifdef SIMULATION
+wire [31:0] ws_slot1_verify_id = ms_to_ws_bus_r.slot1_verify_id;
+wire [15:0] ws_slot1_verify_generation = ms_to_ws_bus_r.slot1_verify_generation;
+`endif
+wire [31:0] ws_slot1_pc = ms_to_ws_bus_r.slot1_pc;
+wire [31:0] ws_slot1_inst = ms_to_ws_bus_r.slot1_inst;
+wire        ws_slot1_rf_we_f = ms_to_ws_bus_r.slot1_rf_we;
+wire [ 4:0] ws_slot1_rf_waddr_f = ms_to_ws_bus_r.slot1_rf_waddr;
+wire [31:0] ws_slot1_rf_wdata_f = ms_to_ws_bus_r.slot1_rf_wdata;
+`ifdef MYCPU_USE_SERIAL_SLOT1_REPLAY
 wire        ws_commit_valid = ws_valid && !slot1_replay_pending;
 wire        slot1_replay_start = ws_commit_valid && ws_slot1_valid
                                && !ws_ex_f && !ws_ertn_flush_f;
 assign slot1_replay_fire = ws_valid && slot1_replay_pending;
+wire        ws_commit1_valid = 1'b0;
+`else
+wire        ws_commit_valid = ws_valid;
+wire        ws_commit1_valid = ws_commit_valid && ws_slot1_valid
+                              && !ws_ex_f && !ws_ertn_flush_f && !ws_refetch_flush;
+assign slot1_replay_fire = 1'b0;
+`endif
+
+`ifdef SIMULATION
+assign verify_commit1_valid      = ws_commit1_valid;
+assign verify_commit1_id         = ws_slot1_verify_id;
+assign verify_commit1_generation = ws_slot1_verify_generation;
+`endif
 
 assign vaddr_ex    = ms_to_ws_bus_r.vaddr_ex;
 assign ws_badv     = ms_to_ws_bus_r.badv;
@@ -156,12 +193,19 @@ wire [31:0] rf_wdata;
 assign ws_to_rf_bus.rf_we    = rf_we;
 assign ws_to_rf_bus.rf_waddr = rf_waddr;
 assign ws_to_rf_bus.rf_wdata = rf_wdata;
+assign ws_to_rf_bus1.rf_we    = ws_commit1_valid && ws_slot1_rf_we_f;
+assign ws_to_rf_bus1.rf_waddr = ws_slot1_rf_waddr_f;
+assign ws_to_rf_bus1.rf_wdata = ws_slot1_rf_wdata_f;
 
 assign ws_to_ds_value = ws_final_result;
 
 // WB级永远一拍可提交；IDLE导致的后端排空由MEM的ms_to_ws_valid门控完成。
 assign ws_ready_go = 1'b1;
+`ifdef MYCPU_USE_SERIAL_SLOT1_REPLAY
 assign ws_allowin  = !ws_valid || slot1_replay_pending || !ws_slot1_valid;
+`else
+assign ws_allowin  = !ws_valid || ws_ready_go;
+`endif
 `ifdef MYCPU_ENABLE_PERF_COUNTER
 assign perf_commit_valid = ws_commit_valid;
 assign perf_ws_load_valid = ws_commit_valid && ws_res_from_mem_f;
@@ -171,17 +215,23 @@ assign perf_ws_load_uncached = perf_ws_load_valid && !ms_to_ws_bus_r.data_mem_ty
 always @(posedge clk) begin
     if (reset) begin
         ws_valid <= 1'b0;
+`ifdef MYCPU_USE_SERIAL_SLOT1_REPLAY
         slot1_replay_pending <= 1'b0;
+`endif
     end
     else if (wb_redirect_req) begin
         ws_valid <= 1'b0;
+`ifdef MYCPU_USE_SERIAL_SLOT1_REPLAY
         slot1_replay_pending <= 1'b0;
+`endif
     end
     else begin
+`ifdef MYCPU_USE_SERIAL_SLOT1_REPLAY
         if (slot1_replay_start)
             slot1_replay_pending <= 1'b1;
         else if (slot1_replay_pending)
             slot1_replay_pending <= 1'b0;
+`endif
         if (ws_allowin)
             ws_valid <= ms_to_ws_valid;
     end
@@ -202,6 +252,10 @@ assign debug_wb_pc       = ws_pc;
 assign debug_wb_rf_we   = {4{rf_we}};
 assign debug_wb_rf_wnum  = ws_dest;
 assign debug_wb_rf_wdata = ws_final_result;
+assign debug1_wb_pc       = ws_slot1_pc;
+assign debug1_wb_rf_we    = ws_commit1_valid && ws_slot1_rf_we_f;
+assign debug1_wb_rf_wnum  = ws_slot1_rf_waddr_f;
+assign debug1_wb_rf_wdata = ws_slot1_rf_wdata_f;
 
 // ============================================================================
 // WB级TLB提交集中裁剪边界
@@ -278,6 +332,7 @@ assign difftest_commit_bus = {
     ws_ertn_flush,
     ws_ecode,
     debug_wb_pc,
+    32'b0,
     debug_wb_rf_we,
     debug_wb_rf_wnum,
     debug_wb_rf_wdata,
@@ -292,5 +347,54 @@ assign difftest_commit_bus = {
     ws_st_data,
     difftest_timer_64
 };
+
+assign difftest_commit1_bus = {
+    ws_commit1_valid,
+    1'b0,
+    1'b0,
+    6'b0,
+    debug1_wb_pc,
+    ws_slot1_inst,
+    {4{debug1_wb_rf_we}},
+    debug1_wb_rf_wnum,
+    debug1_wb_rf_wdata,
+    1'b0,
+    1'b0,
+    1'b0,
+    {`TLB_IDX_W{1'b0}},
+    1'b0,
+    32'b0,
+    8'b0,
+    32'b0,
+    32'b0,
+    difftest_timer_64
+};
+
+// synthesis translate_off
+always @(posedge clk) begin
+    if (!reset) begin
+        if (ws_commit1_valid && (!ws_commit_valid || ws_ex_f || ws_ertn_flush_f
+            || ws_refetch_flush || ws_idle_op))
+            $fatal(1, "commit1 must retire with a normal older commit0");
+        if (ws_commit1_valid && (ws_slot1_pc != (ws_pc + 32'd4)))
+            $fatal(1, "commit1 is not the sequential younger instruction");
+        if (rf_we && ws_to_rf_bus1.rf_we && (rf_waddr != 5'd0)
+            && (rf_waddr == ws_to_rf_bus1.rf_waddr))
+            $fatal(1, "commit0 and commit1 write the same GPR");
+        if ((ws_to_rf_bus.rf_we != (|debug_wb_rf_we))
+            || (ws_to_rf_bus.rf_we && ((ws_to_rf_bus.rf_waddr != debug_wb_rf_wnum)
+                                    || (ws_to_rf_bus.rf_wdata != debug_wb_rf_wdata))))
+            $fatal(1, "write port 0 and debug0 disagree");
+        if ((ws_to_rf_bus1.rf_we != debug1_wb_rf_we)
+            || (ws_to_rf_bus1.rf_we && ((ws_to_rf_bus1.rf_waddr != debug1_wb_rf_wnum)
+                                     || (ws_to_rf_bus1.rf_wdata != debug1_wb_rf_wdata))))
+            $fatal(1, "write port 1 and debug1 disagree");
+`ifndef MYCPU_USE_SERIAL_SLOT1_REPLAY
+        if (slot1_replay_fire)
+            $fatal(1, "attached slot1 replay fired in dual-commit mode");
+`endif
+    end
+end
+// synthesis translate_on
 
 endmodule

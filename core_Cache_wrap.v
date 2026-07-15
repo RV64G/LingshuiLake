@@ -44,7 +44,12 @@ module core_cache_wrap(
     output wire [ 3:0] debug_wb_rf_we   ,
     output wire [ 4:0] debug_wb_rf_wnum ,
     output wire [31:0] debug_wb_rf_wdata,
+    output wire [31:0] debug1_wb_pc      ,
+    output wire        debug1_wb_rf_we   ,
+    output wire [ 4:0] debug1_wb_rf_wnum ,
+    output wire [31:0] debug1_wb_rf_wdata,
     output wire [`DIFFTEST_COMMIT_BUS_WD -1:0] difftest_commit_bus,
+    output wire [`DIFFTEST_COMMIT_BUS_WD -1:0] difftest_commit1_bus,
     output wire [`DIFFTEST_CSR_BUS_WD    -1:0] difftest_csr_bus,
     output wire [`DIFFTEST_GPR_BUS_WD    -1:0] difftest_gpr_bus,
 `ifdef MYCPU_ENABLE_PERF_COUNTER
@@ -453,7 +458,12 @@ mycpu_core cpu_core(
     .debug_wb_rf_we   (debug_wb_rf_we   ),
     .debug_wb_rf_wnum (debug_wb_rf_wnum ),
     .debug_wb_rf_wdata(debug_wb_rf_wdata),
+    .debug1_wb_pc      (debug1_wb_pc      ),
+    .debug1_wb_rf_we   (debug1_wb_rf_we   ),
+    .debug1_wb_rf_wnum (debug1_wb_rf_wnum ),
+    .debug1_wb_rf_wdata(debug1_wb_rf_wdata),
     .difftest_commit_bus(difftest_commit_bus),
+    .difftest_commit1_bus(difftest_commit1_bus),
     .difftest_csr_bus   (difftest_csr_bus   ),
     .difftest_gpr_bus   (difftest_gpr_bus   )
 `ifdef MYCPU_ENABLE_PERF_COUNTER

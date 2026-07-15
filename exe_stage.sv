@@ -28,6 +28,9 @@ module exe_stage #
     // 送回ID级的前递/阻塞信息
     output wire[ 4:0] es_to_ds_dest                  ,
     output wire[31:0] es_to_ds_value                 ,
+    output wire       es_slot1_rf_we                 ,
+    output wire[ 4:0] es_slot1_rf_waddr              ,
+    output wire[31:0] es_slot1_rf_wdata              ,
     output wire       mem_data                       ,
     // 送回ID级和CSR的状态
     output wire       es_csr_we                      ,
@@ -82,6 +85,12 @@ module exe_stage #
     output wire bpu_update_t bpu_update,
     // sc.w使用的LLbit状态
     input  wire         LLbit
+`ifdef SIMULATION
+    ,
+    output wire         verify_slot1_kill_valid,
+    output wire [31:0]  verify_slot1_kill_id,
+    output wire [15:0]  verify_slot1_kill_generation
+`endif
 `ifdef MYCPU_ENABLE_PERF_COUNTER
     ,
     // 性能计数事件：只提供组合脉冲，真正计数器集中在core里。
@@ -407,12 +416,40 @@ assign es_to_ms_bus.result          = es_result;
 assign es_to_ms_bus.pc              = es_pc;
 assign es_to_ms_bus.slot1_valid     = ds_to_es_bus_r.slot1_valid
                                     && !es_ex && !es_br_flush;
+`ifdef SIMULATION
+assign es_to_ms_bus.slot1_verify_id         = ds_to_es_bus_r.slot1_verify_id;
+assign es_to_ms_bus.slot1_verify_generation = ds_to_es_bus_r.slot1_verify_generation;
+`endif
 assign es_to_ms_bus.slot1_pc        = ds_to_es_bus_r.slot1_pc;
+assign es_to_ms_bus.slot1_inst      = ds_to_es_bus_r.slot1_inst;
 assign es_to_ms_bus.slot1_rf_we     = ds_to_es_bus_r.slot1_rf_we;
 assign es_to_ms_bus.slot1_rf_waddr  = ds_to_es_bus_r.slot1_rf_waddr;
 assign es_to_ms_bus.slot1_rf_wdata  = ds_to_es_bus_r.slot1_rf_wdata;
 
 assign es_to_ds_value = es_result;
+assign es_slot1_rf_we = es_valid && ds_to_es_bus_r.slot1_valid
+                      && ds_to_es_bus_r.slot1_rf_we
+                      && !es_ex && !es_br_flush;
+assign es_slot1_rf_waddr = ds_to_es_bus_r.slot1_rf_waddr;
+assign es_slot1_rf_wdata = ds_to_es_bus_r.slot1_rf_wdata;
+`ifdef SIMULATION
+assign verify_slot1_kill_valid = es_to_ms_valid && ms_allowin
+                               && ds_to_es_bus_r.slot1_valid
+                               && (es_ex || es_br_flush);
+assign verify_slot1_kill_id = ds_to_es_bus_r.slot1_verify_id;
+assign verify_slot1_kill_generation = ds_to_es_bus_r.slot1_verify_generation;
+`endif
+
+// synthesis translate_off
+always @(posedge clk) begin
+    if (!reset && es_valid && ds_to_es_bus_r.slot1_valid) begin
+        if (addr_trans_refetch_req)
+            $fatal(1, "serializing slot0 carried slot1 into an EX refetch");
+        if ((es_ex || es_br_flush) && es_to_ms_bus.slot1_valid)
+            $fatal(1, "slot0 EX kill did not invalidate attached slot1");
+    end
+end
+// synthesis translate_on
 
 // EX级握手：
 // - load/store/CACOP属于数据侧请求，必须等cache/SRAM地址通道用addr_ok接收；

@@ -6,7 +6,7 @@
 
 // Difftest 仿真接口总线宽度
 // commit: valid/ex/ertn/ecode/pc/rf_we/rf_wnum/rf_wdata/cnt/csr_rstat/tlbfill/tlbfill_idx/load/store/timer
-`define DIFFTEST_COMMIT_BUS_WD (1 + 1 + 1 + 6 + 32 + 4 + 5 + 32 + 1 + 1 + 1 + 5 + 1 + 32 + 8 + 32 + 32 + 64)
+`define DIFFTEST_COMMIT_BUS_WD (1 + 1 + 1 + 6 + 32 + 32 + 4 + 5 + 32 + 1 + 1 + 1 + 5 + 1 + 32 + 8 + 32 + 32 + 64)
 `define DIFFTEST_CSR_BUS_WD    (25 * 32)
 `define DIFFTEST_GPR_BUS_WD    (32 * 32)
 

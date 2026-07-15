@@ -38,6 +38,15 @@ module id_stage #
     input  wire[31:0]                   es_to_ds_value,
     input  wire[31:0]                   ms_to_ds_value,
     input  wire[31:0]                   ws_to_ds_value,
+	input  wire                         es_slot1_rf_we,
+	input  wire[4 :0]                   es_slot1_rf_waddr,
+	input  wire[31:0]                   es_slot1_rf_wdata,
+	input  wire                         ms_slot1_rf_we,
+	input  wire[4 :0]                   ms_slot1_rf_waddr,
+	input  wire[31:0]                   ms_slot1_rf_wdata,
+	input  wire                         ws_slot1_rf_we,
+	input  wire[4 :0]                   ws_slot1_rf_waddr,
+	input  wire[31:0]                   ws_slot1_rf_wdata,
 	input  wire                         mem_data      , // EX级指令结果来自load，数据要到MEM/cache后才可前递
     input  wire                         ms_ld_valid   ,
     //ex
@@ -320,6 +329,25 @@ wire rk_forward_from_slot1 = slot1_pending_forward_valid && (dec_fields.rk != 5'
 wire rd_forward_from_slot1 = slot1_pending_forward_valid && (dec_fields.rd != 5'd0)
                            && src_uses_rd_value && (dec_fields.rd == slot1_commit_status.rf_waddr);
 
+wire rj_forward_from_es_slot1 = es_slot1_rf_we && (dec_fields.rj != 5'd0)
+                              && src_uses_rj_value && (dec_fields.rj == es_slot1_rf_waddr);
+wire rk_forward_from_es_slot1 = es_slot1_rf_we && (dec_fields.rk != 5'd0)
+                              && src_uses_rk_value && (dec_fields.rk == es_slot1_rf_waddr);
+wire rd_forward_from_es_slot1 = es_slot1_rf_we && (dec_fields.rd != 5'd0)
+                              && src_uses_rd_value && (dec_fields.rd == es_slot1_rf_waddr);
+wire rj_forward_from_ms_slot1 = ms_slot1_rf_we && (dec_fields.rj != 5'd0)
+                              && src_uses_rj_value && (dec_fields.rj == ms_slot1_rf_waddr);
+wire rk_forward_from_ms_slot1 = ms_slot1_rf_we && (dec_fields.rk != 5'd0)
+                              && src_uses_rk_value && (dec_fields.rk == ms_slot1_rf_waddr);
+wire rd_forward_from_ms_slot1 = ms_slot1_rf_we && (dec_fields.rd != 5'd0)
+                              && src_uses_rd_value && (dec_fields.rd == ms_slot1_rf_waddr);
+wire rj_forward_from_ws_slot1 = ws_slot1_rf_we && (dec_fields.rj != 5'd0)
+                              && src_uses_rj_value && (dec_fields.rj == ws_slot1_rf_waddr);
+wire rk_forward_from_ws_slot1 = ws_slot1_rf_we && (dec_fields.rk != 5'd0)
+                              && src_uses_rk_value && (dec_fields.rk == ws_slot1_rf_waddr);
+wire rd_forward_from_ws_slot1 = ws_slot1_rf_we && (dec_fields.rd != 5'd0)
+                              && src_uses_rd_value && (dec_fields.rd == ws_slot1_rf_waddr);
+
 wire rj_forward_match = (dec_fields.rj != 5'd0) & src_uses_rj_value
                       & ((dec_fields.rj == es_to_ds_dest) | (dec_fields.rj == ms_to_ds_dest) | (dec_fields.rj == ws_to_ds_dest));
 wire rk_forward_match = (dec_fields.rk != 5'd0) & src_uses_rk_value
@@ -349,20 +377,29 @@ wire id_has_ms_hazard = rj_hazard_from_ms | rk_hazard_from_ms | rd_hazard_from_m
 
 // rj的值选择：ES > MS > WS > 寄存器堆。
 assign rj_value = rj_forward_from_slot1 ? slot1_commit_status.rf_wdata :
+                  rj_forward_from_es_slot1 ? es_slot1_rf_wdata :
                   rj_forward_from_es ? es_to_ds_value :
+                  rj_forward_from_ms_slot1 ? ms_slot1_rf_wdata :
                   rj_forward_from_ms ? ms_to_ds_value :
+                  rj_forward_from_ws_slot1 ? ws_slot1_rf_wdata :
                   rj_forward_from_ws ? ws_to_ds_value :
                   rf_rdata1;
 
 // rk/rd的值选择；两者都来自寄存器堆读口2，只是按指令格式解释成rk或rd。
 wire [31:0] rk_raw_value = rk_forward_from_slot1 ? slot1_commit_status.rf_wdata :
+                           rk_forward_from_es_slot1 ? es_slot1_rf_wdata :
                            rk_forward_from_es ? es_to_ds_value :
+                           rk_forward_from_ms_slot1 ? ms_slot1_rf_wdata :
                            rk_forward_from_ms ? ms_to_ds_value :
+                           rk_forward_from_ws_slot1 ? ws_slot1_rf_wdata :
                            rk_forward_from_ws ? ws_to_ds_value :
                            rf_rdata2;
 wire [31:0] rd_raw_value = rd_forward_from_slot1 ? slot1_commit_status.rf_wdata :
+                           rd_forward_from_es_slot1 ? es_slot1_rf_wdata :
                            rd_forward_from_es ? es_to_ds_value :
+                           rd_forward_from_ms_slot1 ? ms_slot1_rf_wdata :
                            rd_forward_from_ms ? ms_to_ds_value :
+                           rd_forward_from_ws_slot1 ? ws_slot1_rf_wdata :
                            rd_forward_from_ws ? ws_to_ds_value :
                            rf_rdata2;
 	
@@ -559,6 +596,11 @@ wire pair_slot0_csr_tlb = pair_slot0_dec.csr | pair_slot0_dec.tlb
                         | pair_slot0_dec.cache | pair_slot0_dec.barrier;
 wire pair_slot1_csr_tlb = pair_slot1_dec.csr | pair_slot1_dec.tlb
                         | pair_slot1_dec.cache | pair_slot1_dec.barrier;
+// Serializing slot0 instructions keep their full single-issue behavior.  Do
+// not attach a younger slot1 until their refetch/side-effect kill semantics
+// are explicitly represented in the slot1 metadata.
+wire pair_slot0_serializing = pair_slot0_csr_tlb | pair_slot0_inst_dec.ertn;
+wire pair_serializing = pair_slot0_serializing | pair_slot1_csr_tlb;
 
 wire pair_slot0_gr_we = !pair_slot0_dec.store_no_result
                       && !(pair_slot0_inst_dec.b | pair_slot0_dec.branch_cmp)
@@ -600,16 +642,25 @@ wire slot1_rj_inflight_hazard = pair_slot1_uses_rj && (pair_slot1_fields.rj != 5
                               && ((pair_slot1_fields.rj == es_to_ds_dest)
                                || (pair_slot1_fields.rj == ms_to_ds_dest)
                                || (pair_slot1_fields.rj == ws_to_ds_dest)
+                               || (es_slot1_rf_we && (pair_slot1_fields.rj == es_slot1_rf_waddr))
+                               || (ms_slot1_rf_we && (pair_slot1_fields.rj == ms_slot1_rf_waddr))
+                               || (ws_slot1_rf_we && (pair_slot1_fields.rj == ws_slot1_rf_waddr))
                                || (ds_valid && ds_rf_we && (pair_slot1_fields.rj == dest)));
 wire slot1_rk_inflight_hazard = pair_slot1_uses_rk && (pair_slot1_fields.rk != 5'd0)
                               && ((pair_slot1_fields.rk == es_to_ds_dest)
                                || (pair_slot1_fields.rk == ms_to_ds_dest)
                                || (pair_slot1_fields.rk == ws_to_ds_dest)
+                               || (es_slot1_rf_we && (pair_slot1_fields.rk == es_slot1_rf_waddr))
+                               || (ms_slot1_rf_we && (pair_slot1_fields.rk == ms_slot1_rf_waddr))
+                               || (ws_slot1_rf_we && (pair_slot1_fields.rk == ws_slot1_rf_waddr))
                                || (ds_valid && ds_rf_we && (pair_slot1_fields.rk == dest)));
 wire slot1_rd_inflight_hazard = pair_slot1_uses_rd && (pair_slot1_fields.rd != 5'd0)
                               && ((pair_slot1_fields.rd == es_to_ds_dest)
                                || (pair_slot1_fields.rd == ms_to_ds_dest)
                                || (pair_slot1_fields.rd == ws_to_ds_dest)
+                               || (es_slot1_rf_we && (pair_slot1_fields.rd == es_slot1_rf_waddr))
+                               || (ms_slot1_rf_we && (pair_slot1_fields.rd == ms_slot1_rf_waddr))
+                               || (ws_slot1_rf_we && (pair_slot1_fields.rd == ws_slot1_rf_waddr))
                                || (ds_valid && ds_rf_we && (pair_slot1_fields.rd == dest)));
 wire slot1_inflight_hazard = slot1_rj_inflight_hazard
                            || slot1_rk_inflight_hazard
@@ -627,38 +678,38 @@ wire pair_block_exception_like = pair_event && !pair_block_branch
                                && (pair_slot0_exception_like | pair_slot1_exception_like);
 wire pair_block_csr_tlb = pair_event && !pair_block_branch
                         && !(pair_slot0_exception_like | pair_slot1_exception_like)
-                        && pair_slot1_csr_tlb;
+                        && pair_serializing;
 wire pair_block_mem = pair_event && !pair_block_branch
                     && !(pair_slot0_exception_like | pair_slot1_exception_like)
-                    && !pair_slot1_csr_tlb
+                    && !pair_serializing
                     && pair_slot1_dec.mem;
 wire pair_block_muldiv = pair_event && !pair_block_branch
                        && !(pair_slot0_exception_like | pair_slot1_exception_like)
-                       && !pair_slot1_csr_tlb
+                       && !pair_serializing
                        && !pair_slot1_dec.mem
                        && pair_slot1_muldiv;
 wire pair_block_raw = pair_event && !pair_block_branch
                     && !(pair_slot0_exception_like | pair_slot1_exception_like)
-                    && !pair_slot1_csr_tlb
+                    && !pair_serializing
                     && !pair_slot1_dec.mem
                     && !pair_slot1_muldiv
                     && (pair_raw || slot1_inflight_hazard);
 wire pair_block_waw = pair_event && !pair_block_branch
                     && !(pair_slot0_exception_like | pair_slot1_exception_like)
-                    && !pair_slot1_csr_tlb
+                    && !pair_serializing
                     && !pair_slot1_dec.mem
                     && !pair_slot1_muldiv
                     && !pair_raw && pair_waw;
 wire pair_block_slot1_type = pair_event && !pair_block_branch
                            && !(pair_slot0_exception_like | pair_slot1_exception_like)
-                           && !pair_slot1_csr_tlb
+                           && !pair_serializing
                            && !pair_slot1_dec.mem
                            && !pair_slot1_muldiv
                            && !pair_raw && !pair_waw
                            && !pair_slot1_simple_alu;
 wire pair_block_other = pair_event && !pair_block_branch
                       && !(pair_slot0_exception_like | pair_slot1_exception_like)
-                      && !pair_slot1_csr_tlb
+                      && !pair_serializing
                       && !pair_slot1_dec.mem
                       && !pair_slot1_muldiv
                       && !pair_raw && !pair_waw
@@ -681,7 +732,7 @@ assign perf_pair_dual_eligible           = pair_event
                                          && pair_slot1_simple_alu
                                          && pair_pc_sequential
                                          && !(pair_slot0_exception_like | pair_slot1_exception_like)
-                                         && !pair_slot1_csr_tlb
+                                         && !pair_serializing
                                          && !pair_slot1_dec.mem
                                          && !pair_slot1_muldiv
                                          && !pair_raw && !pair_waw
@@ -716,7 +767,7 @@ assign pair_issue_legal = pair_event
                        && pair_slot1_simple_alu
                        && pair_pc_sequential
                        && !(pair_slot0_exception_like | pair_slot1_exception_like)
-                       && !pair_slot1_csr_tlb
+                       && !pair_serializing
                        && !pair_slot1_dec.mem
                        && !pair_slot1_muldiv
                        && !pair_raw && !pair_waw
@@ -729,14 +780,26 @@ assign pair_issue_fire = pair_issue_legal;
 `endif
 assign ds_pop_two = pair_issue_fire;
 assign slot1_commit_entry.valid    = pair_issue_fire;
+`ifdef SIMULATION
+reg [31:0] slot1_verify_next_id;
+reg [15:0] slot1_verify_generation;
+assign slot1_commit_entry.verify_id         = slot1_verify_next_id;
+assign slot1_commit_entry.verify_generation = slot1_verify_generation;
+`endif
 assign slot1_commit_entry.wait_pc  = fs_to_ds_bus.pc;
 assign slot1_commit_entry.pc       = fs_to_ds_slot1_bus.pc;
+assign slot1_commit_entry.inst     = fs_to_ds_slot1_bus.inst;
 assign slot1_commit_entry.rf_we    = pair_slot1_gr_we && (pair_slot1_dest != 5'd0);
 assign slot1_commit_entry.rf_waddr = pair_slot1_dest;
 assign slot1_commit_entry.rf_wdata = slot1_alu_result;
 
 assign ds_to_es_bus.slot1_valid    = slot1_ds_entry_r.valid;
+`ifdef SIMULATION
+assign ds_to_es_bus.slot1_verify_id         = slot1_ds_entry_r.verify_id;
+assign ds_to_es_bus.slot1_verify_generation = slot1_ds_entry_r.verify_generation;
+`endif
 assign ds_to_es_bus.slot1_pc       = slot1_ds_entry_r.pc;
+assign ds_to_es_bus.slot1_inst     = slot1_ds_entry_r.inst;
 assign ds_to_es_bus.slot1_rf_we    = slot1_ds_entry_r.rf_we;
 assign ds_to_es_bus.slot1_rf_waddr = slot1_ds_entry_r.rf_waddr;
 assign ds_to_es_bus.slot1_rf_wdata = slot1_ds_entry_r.rf_wdata;
@@ -1058,6 +1121,58 @@ always @(posedge clk) begin
     end
 end
 
+`ifdef SIMULATION
+always @(posedge clk) begin
+    if (reset) begin
+        slot1_verify_next_id     <= 32'd1;
+        slot1_verify_generation <= 16'd0;
+    end else begin
+        if (pair_issue_fire)
+            slot1_verify_next_id <= slot1_verify_next_id + 32'd1;
+        if (ds_flush_req)
+            slot1_verify_generation <= slot1_verify_generation + 16'd1;
+    end
+end
+`endif
+
+// synthesis translate_off
+always @(posedge clk) begin
+    if (!reset) begin
+        if (pair_issue_fire && (!pair_pc_sequential || pair_raw || pair_waw
+            || pair_slot0_exception_like || pair_slot1_exception_like
+            || pair_serializing || pair_slot1_dec.mem || pair_slot1_muldiv
+            || !pair_slot1_simple_alu))
+            $fatal(1, "slot1 issued outside the simple-ALU legality envelope");
+`ifdef SIMULATION
+        if (ds_to_es_valid && es_allowin && ds_to_es_bus.slot1_valid
+            && (ds_to_es_bus.slot1_verify_generation != slot1_verify_generation))
+            $fatal(1, "slot1 from a flushed generation reached EX");
+`endif
+        if (ds_issue && !rj_forward_from_slot1 && rj_forward_from_es_slot1
+            && (rj_value != es_slot1_rf_wdata))
+            $fatal(1, "slot1 EX rj forwarding mismatch");
+        if (ds_issue && !rj_forward_from_slot1 && !rj_forward_from_es_slot1
+            && !rj_forward_from_es && rj_forward_from_ms_slot1
+            && (rj_value != ms_slot1_rf_wdata))
+            $fatal(1, "slot1 MEM rj forwarding mismatch");
+        if (ds_issue && src_reg_is_rd && !rd_forward_from_slot1
+            && rd_forward_from_es_slot1 && (rkd_value != es_slot1_rf_wdata))
+            $fatal(1, "slot1 EX rd forwarding mismatch");
+        if (ds_issue && src_reg_is_rd && !rd_forward_from_slot1
+            && !rd_forward_from_es_slot1 && !rd_forward_from_es
+            && rd_forward_from_ms_slot1 && (rkd_value != ms_slot1_rf_wdata))
+            $fatal(1, "slot1 MEM rd forwarding mismatch");
+        if (ds_issue && !src_reg_is_rd && !rk_forward_from_slot1
+            && rk_forward_from_es_slot1 && (rkd_value != es_slot1_rf_wdata))
+            $fatal(1, "slot1 EX rk forwarding mismatch");
+        if (ds_issue && !src_reg_is_rd && !rk_forward_from_slot1
+            && !rk_forward_from_es_slot1 && !rk_forward_from_es
+            && rk_forward_from_ms_slot1 && (rkd_value != ms_slot1_rf_wdata))
+            $fatal(1, "slot1 MEM rk forwarding mismatch");
+    end
+end
+// synthesis translate_on
+
 endmodule
 
 // Slot1 result follows its older slot0 to WB.  This small scoreboard keeps the
@@ -1132,6 +1247,7 @@ assign commit_debug_wb_rf_wdata = slot1_commit_fire ? slot1_pending_entry.rf_wda
 wire [`DIFFTEST_COMMIT_BUS_WD-1:0] slot1_difftest_commit_bus = {
     1'b1, 1'b0, 1'b0, 6'b0,
     slot1_pending_entry.pc,
+    slot1_pending_entry.inst,
     {4{slot1_pending_entry.rf_we}},
     slot1_pending_entry.rf_waddr,
     slot1_pending_entry.rf_wdata,

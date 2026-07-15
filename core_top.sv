@@ -87,8 +87,13 @@ wire [31:0] debug_wb_pc;
 wire [ 3:0] debug_wb_rf_we;
 wire [ 4:0] debug_wb_rf_wnum;
 wire [31:0] debug_wb_rf_wdata;
+wire [31:0] debug1_wb_pc_int;
+wire        debug1_wb_rf_we_int;
+wire [ 4:0] debug1_wb_rf_wnum_int;
+wire [31:0] debug1_wb_rf_wdata_int;
 
 wire [`DIFFTEST_COMMIT_BUS_WD -1:0] difftest_commit_bus;
+wire [`DIFFTEST_COMMIT_BUS_WD -1:0] difftest_commit1_bus;
 wire [`DIFFTEST_CSR_BUS_WD    -1:0] difftest_csr_bus;
 wire [`DIFFTEST_GPR_BUS_WD    -1:0] difftest_gpr_bus;
 `ifdef MYCPU_ENABLE_PERF_COUNTER
@@ -102,10 +107,10 @@ assign debug0_wb_rf_wnum  = debug_wb_rf_wnum;
 assign debug0_wb_rf_wdata = debug_wb_rf_wdata;
 
 `ifdef CPU_2CMT
-assign debug1_wb_pc       = 32'b0;
-assign debug1_wb_rf_wen   = 1'b0;
-assign debug1_wb_rf_wnum  = 5'b0;
-assign debug1_wb_rf_wdata = 32'b0;
+assign debug1_wb_pc       = debug1_wb_pc_int;
+assign debug1_wb_rf_wen   = debug1_wb_rf_we_int;
+assign debug1_wb_rf_wnum  = debug1_wb_rf_wnum_int;
+assign debug1_wb_rf_wdata = debug1_wb_rf_wdata_int;
 `endif
 
 // =============================================================================
@@ -187,9 +192,14 @@ core_cache_wrap core_with_caches(
 
     .debug_wb_pc            (debug_wb_pc      ),
     .debug_wb_rf_we         (debug_wb_rf_we   ),
-    .debug_wb_rf_wnum       (debug_wb_rf_wnum ),
-    .debug_wb_rf_wdata      (debug_wb_rf_wdata),
-	    .difftest_commit_bus    (difftest_commit_bus),
+	    .debug_wb_rf_wnum       (debug_wb_rf_wnum ),
+	    .debug_wb_rf_wdata      (debug_wb_rf_wdata),
+	    .debug1_wb_pc           (debug1_wb_pc_int),
+	    .debug1_wb_rf_we        (debug1_wb_rf_we_int),
+	    .debug1_wb_rf_wnum      (debug1_wb_rf_wnum_int),
+	    .debug1_wb_rf_wdata     (debug1_wb_rf_wdata_int),
+		    .difftest_commit_bus    (difftest_commit_bus),
+		    .difftest_commit1_bus   (difftest_commit1_bus),
 	    .difftest_csr_bus       (difftest_csr_bus   ),
 	    .difftest_gpr_bus       (difftest_gpr_bus   ),
 `ifdef MYCPU_ENABLE_PERF_COUNTER
@@ -291,6 +301,7 @@ wire        wb_ws_ex;
 wire        wb_ertn_flush;
 wire [ 5:0] wb_ecode;
 wire [31:0] wb_pc;
+wire [31:0] wb_inst;
 wire [ 3:0] wb_rf_we;
 wire [ 4:0] wb_rf_wnum;
 wire [31:0] wb_rf_wdata;
@@ -311,6 +322,7 @@ assign {
     wb_ertn_flush,
     wb_ecode,
     wb_pc,
+    wb_inst,
     wb_rf_we,
     wb_rf_wnum,
     wb_rf_wdata,
@@ -325,6 +337,48 @@ assign {
     wb_st_data,
     wb_timer_64
 } = difftest_commit_bus;
+
+wire        wb1_ws_valid;
+wire        wb1_ws_ex;
+wire        wb1_ertn_flush;
+wire [ 5:0] wb1_ecode;
+wire [31:0] wb1_pc;
+wire [31:0] wb1_inst;
+wire [ 3:0] wb1_rf_we;
+wire [ 4:0] wb1_rf_wnum;
+wire [31:0] wb1_rf_wdata;
+wire        wb1_is_cnt_inst;
+wire        wb1_is_csr_rstat;
+wire        wb1_is_tlbfill;
+wire [ 4:0] wb1_tlbfill_idx;
+wire        wb1_res_from_mem;
+wire [31:0] wb1_data_addr_pa;
+wire [ 7:0] wb1_inst_st_en;
+wire [31:0] wb1_st_vaddr;
+wire [31:0] wb1_st_data;
+wire [63:0] wb1_timer_64;
+
+assign {
+    wb1_ws_valid,
+    wb1_ws_ex,
+    wb1_ertn_flush,
+    wb1_ecode,
+    wb1_pc,
+    wb1_inst,
+    wb1_rf_we,
+    wb1_rf_wnum,
+    wb1_rf_wdata,
+    wb1_is_cnt_inst,
+    wb1_is_csr_rstat,
+    wb1_is_tlbfill,
+    wb1_tlbfill_idx,
+    wb1_res_from_mem,
+    wb1_data_addr_pa,
+    wb1_inst_st_en,
+    wb1_st_vaddr,
+    wb1_st_data,
+    wb1_timer_64
+} = difftest_commit1_bus;
 
 wire [31:0] csr_crmd       = difftest_csr_bus[ 0*32 +: 32];
 wire [31:0] csr_prmd       = difftest_csr_bus[ 1*32 +: 32];
@@ -366,6 +420,7 @@ reg         cmt_valid;       // 正常提交
 reg         cmt_ex;          // 异常提交
 reg         cmt_ertn;        // ERTN 返回
 reg [31:0]  cmt_pc;
+reg [31:0]  cmt_inst;
 reg         cmt_rf_wen;
 reg [ 4:0]  cmt_rf_wnum;
 reg [31:0]  cmt_rf_wdata;
@@ -383,6 +438,12 @@ reg [ 7:0]  cmt_st_en;       // store 指令提交
 reg [31:0]  cmt_st_paddr;    // store 物理地址
 reg [31:0]  cmt_st_vaddr;    // store 虚拟地址
 reg [31:0]  cmt_st_data;     // store 有效字节数据
+reg         cmt1_valid;
+reg [31:0]  cmt1_pc;
+reg [31:0]  cmt1_inst;
+reg         cmt1_rf_wen;
+reg [ 4:0]  cmt1_rf_wnum;
+reg [31:0]  cmt1_rf_wdata;
 
 always @(posedge aclk) begin
     if (!aresetn) begin
@@ -390,6 +451,7 @@ always @(posedge aclk) begin
         cmt_ex       <= 1'b0;
         cmt_ertn     <= 1'b0;
         cmt_pc       <= 32'd0;
+        cmt_inst     <= 32'd0;
         cmt_rf_wen   <= 1'b0;
         cmt_rf_wnum  <= 5'd0;
         cmt_rf_wdata <= 32'd0;
@@ -407,11 +469,18 @@ always @(posedge aclk) begin
         cmt_st_paddr    <= 32'd0;
         cmt_st_vaddr    <= 32'd0;
         cmt_st_data     <= 32'd0;
+        cmt1_valid      <= 1'b0;
+        cmt1_pc         <= 32'd0;
+        cmt1_inst       <= 32'd0;
+        cmt1_rf_wen     <= 1'b0;
+        cmt1_rf_wnum    <= 5'd0;
+        cmt1_rf_wdata   <= 32'd0;
     end else begin
         cmt_valid    <= wb_ws_valid && !wb_ws_ex;
         cmt_ex       <= wb_ws_valid && wb_ws_ex;
         cmt_ertn     <= wb_ws_valid && wb_ertn_flush;
         cmt_pc       <= wb_pc;
+        cmt_inst     <= wb_inst;
         cmt_rf_wen   <= wb_ws_valid && (|wb_rf_we) && !wb_ws_ex && !wb_ertn_flush;
         cmt_rf_wnum  <= wb_rf_wnum;
         cmt_rf_wdata <= wb_rf_wdata;
@@ -430,6 +499,12 @@ always @(posedge aclk) begin
         cmt_st_paddr    <= wb_data_addr_pa;
         cmt_st_vaddr    <= wb_st_vaddr;
         cmt_st_data     <= wb_st_data;
+        cmt1_valid      <= wb1_ws_valid && !wb1_ws_ex && !wb1_ertn_flush;
+        cmt1_pc         <= wb1_pc;
+        cmt1_inst       <= wb1_inst;
+        cmt1_rf_wen     <= wb1_ws_valid && (|wb1_rf_we) && !wb1_ws_ex && !wb1_ertn_flush;
+        cmt1_rf_wnum    <= wb1_rf_wnum;
+        cmt1_rf_wdata   <= wb1_rf_wdata;
     end
 end
 
@@ -446,7 +521,7 @@ DifftestInstrCommit u_difftest_commit(
     .index          (8'd0                         ),
     .valid          (cmt_valid                    ),
     .pc             ({32'd0, cmt_pc}              ),
-    .instr          (32'd0                        ),
+    .instr          (cmt_inst                     ),
     .skip           (1'b0                         ),
     .is_TLBFILL     (cmt_is_tlbfill               ),
     .TLBFILL_index  (cmt_tlbfill_idx              ),
@@ -457,6 +532,25 @@ DifftestInstrCommit u_difftest_commit(
     .wdata          ({32'd0, cmt_rf_wdata}        ),
     .csr_rstat      (cmt_csr_rstat                ),
     .csr_data       (cmt_csr_data                 )
+);
+
+DifftestInstrCommit u_difftest_commit1(
+    .clock          (aclk                         ),
+    .coreid         (8'd0                         ),
+    .index          (8'd1                         ),
+    .valid          (cmt1_valid                   ),
+    .pc             ({32'd0, cmt1_pc}             ),
+    .instr          (cmt1_inst                    ),
+    .skip           (1'b0                         ),
+    .is_TLBFILL     (1'b0                         ),
+    .TLBFILL_index  (5'd0                         ),
+    .is_CNTinst     (1'b0                         ),
+    .timer_64_value (64'd0                        ),
+    .wen            (cmt1_rf_wen                  ),
+    .wdest          ({3'd0, cmt1_rf_wnum}         ),
+    .wdata          ({32'd0, cmt1_rf_wdata}       ),
+    .csr_rstat      (1'b0                         ),
+    .csr_data       (32'd0                        )
 );
 
 // 异常事件：延后一拍上报

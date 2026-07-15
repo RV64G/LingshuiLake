@@ -21,6 +21,9 @@ module mem_stage(
     //to ds(stall)
     output wire[4                  :0] ms_to_ds_dest  ,
     output wire[31                 :0] ms_to_ds_value ,
+    output wire                        ms_slot1_rf_we   ,
+    output wire[4                  :0] ms_slot1_rf_waddr,
+    output wire[31                 :0] ms_slot1_rf_wdata,
     output wire                        ms_ld_valid    ,
     //ex
     input  wire                        wb_redirect_req          ,
@@ -31,6 +34,12 @@ module mem_stage(
     output wire[15:0]                  ms_csr_wnum    ,
     // TLB operation flag for stall detection at ID stage
     output wire                        ms_has_tlb_op
+`ifdef SIMULATION
+    ,
+    output wire                        verify_slot1_kill_valid,
+    output wire [31:0]                 verify_slot1_kill_id,
+    output wire [15:0]                 verify_slot1_kill_generation
+`endif
 `ifdef MYCPU_ENABLE_PERF_COUNTER
     ,
     // 性能计数事件：只提供组合脉冲，真正计数器集中在core里。
@@ -165,13 +174,28 @@ assign ms_to_ws_bus_pack.dest          = ms_dest;
 assign ms_to_ws_bus_pack.final_result  = ms_final_result;
 assign ms_to_ws_bus_pack.pc            = ms_pc;
 assign ms_to_ws_bus_pack.slot1_valid    = es_to_ms_bus_r.slot1_valid && !ms_ex;
+`ifdef SIMULATION
+assign ms_to_ws_bus_pack.slot1_verify_id         = es_to_ms_bus_r.slot1_verify_id;
+assign ms_to_ws_bus_pack.slot1_verify_generation = es_to_ms_bus_r.slot1_verify_generation;
+`endif
 assign ms_to_ws_bus_pack.slot1_pc       = es_to_ms_bus_r.slot1_pc;
+assign ms_to_ws_bus_pack.slot1_inst     = es_to_ms_bus_r.slot1_inst;
 assign ms_to_ws_bus_pack.slot1_rf_we    = es_to_ms_bus_r.slot1_rf_we;
 assign ms_to_ws_bus_pack.slot1_rf_waddr = es_to_ms_bus_r.slot1_rf_waddr;
 assign ms_to_ws_bus_pack.slot1_rf_wdata = es_to_ms_bus_r.slot1_rf_wdata;
 
 assign ms_to_ds_value = ms_bus_reg_valid ? ms_to_ds_value_r
                                          : ms_final_result;
+assign ms_slot1_rf_we = ms_valid && es_to_ms_bus_r.slot1_valid
+                      && es_to_ms_bus_r.slot1_rf_we && !ms_ex;
+assign ms_slot1_rf_waddr = es_to_ms_bus_r.slot1_rf_waddr;
+assign ms_slot1_rf_wdata = es_to_ms_bus_r.slot1_rf_wdata;
+`ifdef SIMULATION
+assign verify_slot1_kill_valid = ms_to_ws_valid && ws_allowin
+                               && es_to_ms_bus_r.slot1_valid && ms_ex;
+assign verify_slot1_kill_id = es_to_ms_bus_r.slot1_verify_id;
+assign verify_slot1_kill_generation = es_to_ms_bus_r.slot1_verify_generation;
+`endif
 
 // MEM级握手：load/CACOP等待data_ok；普通ALU/CSR类一拍可走。
 assign ms_ready_go    = (ms_sram_req | cacop_valid) ? (data_sram_data_ok | ms_bus_reg_valid)
@@ -223,6 +247,11 @@ always @(posedge clk) begin
 end
 
 // synthesis translate_off
+always @(posedge clk) begin
+    if (!reset && ms_valid && es_to_ms_bus_r.slot1_valid
+        && ms_ex && ms_to_ws_bus_pack.slot1_valid)
+        $fatal(1, "slot0 MEM exception did not invalidate attached slot1");
+end
 // synthesis translate_on
 
 wire [31:0] data_h;

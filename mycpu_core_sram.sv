@@ -57,7 +57,12 @@ module mycpu_core #
     output wire [ 3:0] debug_wb_rf_we   ,
     output wire [ 4:0] debug_wb_rf_wnum ,
     output wire [31:0] debug_wb_rf_wdata,
+    output wire [31:0] debug1_wb_pc      ,
+    output wire        debug1_wb_rf_we   ,
+    output wire [ 4:0] debug1_wb_rf_wnum ,
+    output wire [31:0] debug1_wb_rf_wdata,
     output wire [`DIFFTEST_COMMIT_BUS_WD -1:0] difftest_commit_bus,
+    output wire [`DIFFTEST_COMMIT_BUS_WD -1:0] difftest_commit1_bus,
     output wire [`DIFFTEST_CSR_BUS_WD    -1:0] difftest_csr_bus,
     output wire [`DIFFTEST_GPR_BUS_WD    -1:0] difftest_gpr_bus
 `ifdef MYCPU_ENABLE_PERF_COUNTER
@@ -1398,7 +1403,9 @@ wire ds_to_es_bus_t ds_to_es_bus;
 wire es_to_ms_bus_t es_to_ms_bus;
 wire ms_to_ws_bus_t ms_to_ws_bus;
 wire ws_to_rf_bus_t ws_to_rf_bus;
+wire ws_to_rf_bus_t ws_to_rf_bus1;
 wire ws_to_rf_bus_t wb_ws_to_rf_bus;
+wire ws_to_rf_bus_t wb_ws_to_rf_bus1;
 wire [ 4:0] rf_raddr1;
 wire [31:0] rf_rdata1;
 wire [ 4:0] rf_raddr2;
@@ -1415,7 +1422,12 @@ wire [31:0] wb_debug_wb_pc;
 wire [ 3:0] wb_debug_wb_rf_we;
 wire [ 4:0] wb_debug_wb_rf_wnum;
 wire [31:0] wb_debug_wb_rf_wdata;
+wire [31:0] wb_debug1_wb_pc;
+wire        wb_debug1_wb_rf_we;
+wire [ 4:0] wb_debug1_wb_rf_wnum;
+wire [31:0] wb_debug1_wb_rf_wdata;
 wire [`DIFFTEST_COMMIT_BUS_WD -1:0] wb_difftest_commit_bus;
+wire [`DIFFTEST_COMMIT_BUS_WD -1:0] wb_difftest_commit1_bus;
 // ID级前递和数据冒险判断用的目的寄存器/结果值。
 wire [ 4:0] es_to_ds_dest;
 wire [ 4:0] ms_to_ds_dest;
@@ -1423,6 +1435,26 @@ wire [ 4:0] ws_to_ds_dest;
 wire [31:0] es_to_ds_value;
 wire [31:0] ms_to_ds_value;
 wire [31:0] ws_to_ds_value;
+wire es_slot1_rf_we;
+wire [4:0] es_slot1_rf_waddr;
+wire [31:0] es_slot1_rf_wdata;
+wire ms_slot1_rf_we;
+wire [4:0] ms_slot1_rf_waddr;
+wire [31:0] ms_slot1_rf_wdata;
+wire ws_slot1_rf_we = wb_ws_to_rf_bus1.rf_we;
+wire [4:0] ws_slot1_rf_waddr = wb_ws_to_rf_bus1.rf_waddr;
+wire [31:0] ws_slot1_rf_wdata = wb_ws_to_rf_bus1.rf_wdata;
+`ifdef SIMULATION
+wire        verify_commit1_valid;
+wire [31:0] verify_commit1_id;
+wire [15:0] verify_commit1_generation;
+wire        verify_slot1_ex_kill;
+wire [31:0] verify_slot1_ex_kill_id;
+wire [15:0] verify_slot1_ex_kill_generation;
+wire        verify_slot1_mem_kill;
+wire [31:0] verify_slot1_mem_kill_id;
+wire [15:0] verify_slot1_mem_kill_generation;
+`endif
 wire        mem_data;
 wire        ms_ld_valid;
 
@@ -1703,6 +1735,7 @@ assign fetch_tlb_resp.v     = s0_v;
 wire slot1_flush_pending = wb_redirect_req | ws_idle_op
                          | addr_trans_refetch_req | es_br_flush;
 
+`ifdef MYCPU_USE_SERIAL_SLOT1_REPLAY
 slot1_commit_queue u_slot1_commit_queue(
     .clk                         (clk),
     .reset                       (reset),
@@ -1725,6 +1758,27 @@ slot1_commit_queue u_slot1_commit_queue(
     .commit_debug_wb_rf_wdata    (debug_wb_rf_wdata),
     .commit_difftest_commit_bus  (difftest_commit_bus)
 );
+assign ws_to_rf_bus1       = '0;
+assign debug1_wb_pc        = 32'b0;
+assign debug1_wb_rf_we     = 1'b0;
+assign debug1_wb_rf_wnum   = 5'b0;
+assign debug1_wb_rf_wdata  = 32'b0;
+assign difftest_commit1_bus = '0;
+`else
+assign slot1_commit_status = '0;
+assign ws_to_rf_bus         = wb_ws_to_rf_bus;
+assign ws_to_rf_bus1        = wb_ws_to_rf_bus1;
+assign debug_wb_pc          = wb_debug_wb_pc;
+assign debug_wb_rf_we       = wb_debug_wb_rf_we;
+assign debug_wb_rf_wnum     = wb_debug_wb_rf_wnum;
+assign debug_wb_rf_wdata    = wb_debug_wb_rf_wdata;
+assign debug1_wb_pc         = wb_debug1_wb_pc;
+assign debug1_wb_rf_we      = wb_debug1_wb_rf_we;
+assign debug1_wb_rf_wnum    = wb_debug1_wb_rf_wnum;
+assign debug1_wb_rf_wdata   = wb_debug1_wb_rf_wdata;
+assign difftest_commit_bus  = wb_difftest_commit_bus;
+assign difftest_commit1_bus = wb_difftest_commit1_bus;
+`endif
 
 // IF级
 if_stage if_stage(
@@ -1856,6 +1910,15 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
     .es_to_ds_value  (es_to_ds_value ),
     .ms_to_ds_value  (ms_to_ds_value ),
     .ws_to_ds_value  (ws_to_ds_value ),
+    .es_slot1_rf_we   (es_slot1_rf_we),
+    .es_slot1_rf_waddr(es_slot1_rf_waddr),
+    .es_slot1_rf_wdata(es_slot1_rf_wdata),
+    .ms_slot1_rf_we   (ms_slot1_rf_we),
+    .ms_slot1_rf_waddr(ms_slot1_rf_waddr),
+    .ms_slot1_rf_wdata(ms_slot1_rf_wdata),
+    .ws_slot1_rf_we   (ws_slot1_rf_we),
+    .ws_slot1_rf_waddr(ws_slot1_rf_waddr),
+    .ws_slot1_rf_wdata(ws_slot1_rf_wdata),
     .mem_data        (mem_data       ),
     .ms_ld_valid     (ms_ld_valid    ),
     //about cnt & exception
@@ -1978,6 +2041,9 @@ exe_stage #(.TLBNUM(TLBNUM)) exe_stage(
     
     .es_to_ds_dest  (es_to_ds_dest  ),
     .es_to_ds_value (es_to_ds_value ),
+    .es_slot1_rf_we   (es_slot1_rf_we),
+    .es_slot1_rf_waddr(es_slot1_rf_waddr),
+    .es_slot1_rf_wdata(es_slot1_rf_wdata),
     .mem_data       (mem_data       ),
     .es_csr_we      (csr_we         ),
     .es_csr_wnum    (csr_wnum       ),
@@ -2029,8 +2095,14 @@ exe_stage #(.TLBNUM(TLBNUM)) exe_stage(
 	    .addr_trans_refetch_pc (addr_trans_refetch_pc ),
 	    .es_br_flush    (es_br_flush    ),
 	    .es_br_target   (es_br_target   ),
-	    .bpu_update     (bpu_update     ),
-	    .LLbit          (LLbit_fwd      )
+		    .bpu_update     (bpu_update     ),
+		    .LLbit          (LLbit_fwd      )
+`ifdef SIMULATION
+        ,
+        .verify_slot1_kill_valid     (verify_slot1_ex_kill),
+        .verify_slot1_kill_id        (verify_slot1_ex_kill_id),
+        .verify_slot1_kill_generation(verify_slot1_ex_kill_generation)
+`endif
 `ifdef MYCPU_ENABLE_PERF_COUNTER
         ,
 	    .perf_ex_wait_addr_ok(perf_ex_wait_addr_ok),
@@ -2132,13 +2204,22 @@ mem_stage mem_stage(
     
     .ms_to_ds_dest  (ms_to_ds_dest  ),
     .ms_to_ds_value (ms_to_ds_value ),
+    .ms_slot1_rf_we   (ms_slot1_rf_we),
+    .ms_slot1_rf_waddr(ms_slot1_rf_waddr),
+    .ms_slot1_rf_wdata(ms_slot1_rf_wdata),
     .ms_ld_valid    (ms_ld_valid    ),
     .wb_redirect_req(wb_redirect_req),
     .ms_is_ex       (ms_is_ex       ),
 	    .ws_idle_op      (ws_idle_op     ),
 	    .ms_csr_we      (ms_csr_we      ),
-	    .ms_csr_wnum    (ms_csr_wnum    ),
-	    .ms_has_tlb_op  (ms_has_tlb_op  )
+		    .ms_csr_wnum    (ms_csr_wnum    ),
+		    .ms_has_tlb_op  (ms_has_tlb_op  )
+`ifdef SIMULATION
+        ,
+        .verify_slot1_kill_valid     (verify_slot1_mem_kill),
+        .verify_slot1_kill_id        (verify_slot1_mem_kill_id),
+        .verify_slot1_kill_generation(verify_slot1_mem_kill_generation)
+`endif
 `ifdef MYCPU_ENABLE_PERF_COUNTER
         ,
 	    .perf_mem_wait_data_ok(perf_mem_wait_data_ok),
@@ -2166,11 +2247,16 @@ wb_stage wb_stage(
     .ms_to_ws_bus   (ms_to_ws_bus   ),
     // 写回寄存器堆
     .ws_to_rf_bus   (wb_ws_to_rf_bus),
+    .ws_to_rf_bus1  (wb_ws_to_rf_bus1),
     // trace debug接口
     .debug_wb_pc      (wb_debug_wb_pc      ),
     .debug_wb_rf_we   (wb_debug_wb_rf_we   ),
     .debug_wb_rf_wnum (wb_debug_wb_rf_wnum ),
     .debug_wb_rf_wdata(wb_debug_wb_rf_wdata),
+    .debug1_wb_pc      (wb_debug1_wb_pc      ),
+    .debug1_wb_rf_we   (wb_debug1_wb_rf_we   ),
+    .debug1_wb_rf_wnum (wb_debug1_wb_rf_wnum ),
+    .debug1_wb_rf_wdata(wb_debug1_wb_rf_wdata),
     .slot1_replay_fire(slot1_replay_fire),
     .ws_to_ds_dest    (ws_to_ds_dest    ),
     .ws_to_ds_value   (ws_to_ds_value   ),
@@ -2217,8 +2303,15 @@ wb_stage wb_stage(
     .ws_wd_tlbelo1    (wd_tlbelo1      ),
     .ws_wd_asid       (wd_asid         ),
 `endif
-		    .difftest_timer_64({cntvh, cntvl}   ),
-		    .difftest_commit_bus(wb_difftest_commit_bus)
+			    .difftest_timer_64({cntvh, cntvl}   ),
+			    .difftest_commit_bus(wb_difftest_commit_bus),
+			    .difftest_commit1_bus(wb_difftest_commit1_bus)
+`ifdef SIMULATION
+            ,
+            .verify_commit1_valid     (verify_commit1_valid),
+            .verify_commit1_id        (verify_commit1_id),
+            .verify_commit1_generation(verify_commit1_generation)
+`endif
 `ifdef MYCPU_ENABLE_PERF_COUNTER
             ,
 		    .perf_commit_valid(perf_commit_valid),
@@ -2227,6 +2320,32 @@ wb_stage wb_stage(
 		    .perf_ws_load_uncached(perf_ws_load_uncached)
 `endif
 		);
+
+`ifdef SIMULATION
+`ifndef MYCPU_USE_SERIAL_SLOT1_REPLAY
+wire verify_slot1_issue = ds_to_es_valid && es_allowin
+                        && ds_to_es_bus.slot1_valid;
+
+dual_commit_verify_monitor u_dual_commit_verify_monitor(
+    .clk                (clk),
+    .reset              (reset),
+    .issue_valid        (verify_slot1_issue),
+    .issue_id           (ds_to_es_bus.slot1_verify_id),
+    .issue_generation   (ds_to_es_bus.slot1_verify_generation),
+    .ex_kill_valid      (verify_slot1_ex_kill),
+    .ex_kill_id         (verify_slot1_ex_kill_id),
+    .ex_kill_generation (verify_slot1_ex_kill_generation),
+    .mem_kill_valid     (verify_slot1_mem_kill),
+    .mem_kill_id        (verify_slot1_mem_kill_id),
+    .mem_kill_generation(verify_slot1_mem_kill_generation),
+    .global_flush       (wb_redirect_req | ws_idle_op),
+    .commit_valid       (verify_commit1_valid),
+    .commit_id          (verify_commit1_id),
+    .commit_generation  (verify_commit1_generation)
+);
+`endif
+`endif
+
 // GPR regfile
 regfile u_regfile(
     .clk    (clk      ),
@@ -2238,9 +2357,12 @@ regfile u_regfile(
     .rdata3 (rf_rdata3),
     .raddr4 (rf_raddr4),
     .rdata4 (rf_rdata4),
-    .we     (ws_to_rf_bus.rf_we   ),
-    .waddr  (ws_to_rf_bus.rf_waddr),
-    .wdata  (ws_to_rf_bus.rf_wdata),
+    .we0    (ws_to_rf_bus.rf_we   ),
+    .waddr0 (ws_to_rf_bus.rf_waddr),
+    .wdata0 (ws_to_rf_bus.rf_wdata),
+    .we1    (ws_to_rf_bus1.rf_we   ),
+    .waddr1 (ws_to_rf_bus1.rf_waddr),
+    .wdata1 (ws_to_rf_bus1.rf_wdata),
     .difftest_gpr_bus(difftest_gpr_bus)
 );
 
@@ -2433,3 +2555,141 @@ tlb #(.TLBNUM(TLBNUM)) tlb (
 `endif
 
 endmodule
+
+`ifdef SIMULATION
+// Simulation-only liveness/order scoreboard. IDs are monotonic issue tokens,
+// never PCs; generation changes identify instructions accepted after a flush.
+module dual_commit_verify_monitor(
+    input wire        clk,
+    input wire        reset,
+    input wire        issue_valid,
+    input wire [31:0] issue_id,
+    input wire [15:0] issue_generation,
+    input wire        ex_kill_valid,
+    input wire [31:0] ex_kill_id,
+    input wire [15:0] ex_kill_generation,
+    input wire        mem_kill_valid,
+    input wire [31:0] mem_kill_id,
+    input wire [15:0] mem_kill_generation,
+    input wire        global_flush,
+    input wire        commit_valid,
+    input wire [31:0] commit_id,
+    input wire [15:0] commit_generation
+);
+
+localparam integer DEPTH = 16;
+localparam integer MAX_WAIT_CYCLES = 5_000_000;
+reg [31:0] entry_id [0:DEPTH-1];
+reg [15:0] entry_generation [0:DEPTH-1];
+reg [31:0] entry_wait [0:DEPTH-1];
+reg        entry_killed [0:DEPTH-1];
+integer count;
+integer i;
+integer found;
+reg [31:0] last_issued_id;
+reg [31:0] last_resolved_id;
+
+task automatic pop_front;
+    integer j;
+    begin
+        last_resolved_id = entry_id[0];
+        for (j = 0; j < DEPTH-1; j = j + 1) begin
+            entry_id[j]         = entry_id[j+1];
+            entry_generation[j] = entry_generation[j+1];
+            entry_wait[j]       = entry_wait[j+1];
+            entry_killed[j]     = entry_killed[j+1];
+        end
+        entry_id[DEPTH-1]         = 32'd0;
+        entry_generation[DEPTH-1] = 16'd0;
+        entry_wait[DEPTH-1]       = 32'd0;
+        entry_killed[DEPTH-1]     = 1'b0;
+        count = count - 1;
+    end
+endtask
+
+task automatic mark_killed;
+    input [31:0] kill_id;
+    input [15:0] kill_generation;
+    input integer kill_source;
+    integer j;
+    begin
+        found = 0;
+        for (j = 0; j < DEPTH; j = j + 1) begin
+            if ((j < count) && (entry_id[j] == kill_id)) begin
+                if (entry_generation[j] != kill_generation)
+                    $fatal(1, "slot1 kill generation mismatch id=%0d", kill_id);
+                entry_killed[j] = 1'b1;
+                found = 1;
+            end
+        end
+        if (!found)
+            $fatal(1, "slot1 legal-flush token not outstanding source=%0d id=%0d gen=%0d count=%0d head=%0d/%0d",
+                   kill_source, kill_id, kill_generation, count,
+                   entry_id[0], entry_generation[0]);
+    end
+endtask
+
+always @(negedge clk) begin
+    if (reset) begin
+        count = 0;
+        last_issued_id = 32'd0;
+        last_resolved_id = 32'd0;
+        for (i = 0; i < DEPTH; i = i + 1) begin
+            entry_id[i] = 32'd0;
+            entry_generation[i] = 16'd0;
+            entry_wait[i] = 32'd0;
+            entry_killed[i] = 1'b0;
+        end
+    end else begin
+        for (i = 0; i < DEPTH; i = i + 1) begin
+            if (i < count) begin
+                entry_wait[i] = entry_wait[i] + 32'd1;
+                if (entry_wait[i] > MAX_WAIT_CYCLES)
+                    $fatal(1, "slot1 neither committed nor legally flushed id=%0d gen=%0d",
+                           entry_id[i], entry_generation[i]);
+            end
+        end
+
+        if (global_flush) begin
+            count = 0;
+            last_resolved_id = last_issued_id;
+            for (i = 0; i < DEPTH; i = i + 1) begin
+                entry_id[i] = 32'd0;
+                entry_generation[i] = 16'd0;
+                entry_wait[i] = 32'd0;
+                entry_killed[i] = 1'b0;
+            end
+        end else begin
+            if (commit_valid) begin
+                if ((count == 0) || entry_killed[0]
+                    || (entry_id[0] != commit_id)
+                    || (entry_generation[0] != commit_generation))
+                    $fatal(1, "slot1 duplicate/out-of-order/old-generation commit id=%0d gen=%0d",
+                           commit_id, commit_generation);
+                pop_front();
+            end
+
+            if (ex_kill_valid)
+                mark_killed(ex_kill_id, ex_kill_generation, 1);
+            if (mem_kill_valid)
+                mark_killed(mem_kill_id, mem_kill_generation, 2);
+            while ((count > 0) && entry_killed[0])
+                pop_front();
+
+            if (issue_valid) begin
+                if ((issue_id == 32'd0) || (issue_id <= last_issued_id)
+                    || (issue_id <= last_resolved_id) || (count >= DEPTH))
+                    $fatal(1, "slot1 duplicate/non-monotonic issue id=%0d", issue_id);
+                entry_id[count] = issue_id;
+                entry_generation[count] = issue_generation;
+                entry_wait[count] = 32'd0;
+                entry_killed[count] = 1'b0;
+                count = count + 1;
+                last_issued_id = issue_id;
+            end
+        end
+    end
+end
+
+endmodule
+`endif

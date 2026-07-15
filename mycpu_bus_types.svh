@@ -248,7 +248,12 @@ typedef struct packed {
 // ID -> EX流水线总线。字段顺序保持旧{...}打包顺序。
 typedef struct packed {
     reg        slot1_valid;
+`ifdef SIMULATION
+    reg [31:0] slot1_verify_id;
+    reg [15:0] slot1_verify_generation;
+`endif
     reg [31:0] slot1_pc;
+    reg [31:0] slot1_inst;
     reg        slot1_rf_we;
     reg [ 4:0] slot1_rf_waddr;
     reg [31:0] slot1_rf_wdata;
@@ -338,7 +343,12 @@ typedef struct packed {
 // EX -> MEM流水线总线。字段顺序保持旧{...}打包顺序。
 typedef struct packed {
     reg        slot1_valid;
+`ifdef SIMULATION
+    reg [31:0] slot1_verify_id;
+    reg [15:0] slot1_verify_generation;
+`endif
     reg [31:0] slot1_pc;
+    reg [31:0] slot1_inst;
     reg        slot1_rf_we;
     reg [ 4:0] slot1_rf_waddr;
     reg [31:0] slot1_rf_wdata;
@@ -410,7 +420,12 @@ typedef struct packed {
 // MEM -> WB流水线总线。字段顺序保持旧{...}打包顺序。
 typedef struct packed {
     reg        slot1_valid;
+`ifdef SIMULATION
+    reg [31:0] slot1_verify_id;
+    reg [15:0] slot1_verify_generation;
+`endif
     reg [31:0] slot1_pc;
+    reg [31:0] slot1_inst;
     reg        slot1_rf_we;
     reg [ 4:0] slot1_rf_waddr;
     reg [31:0] slot1_rf_wdata;
@@ -484,8 +499,13 @@ typedef struct packed {
 // must retire before this side-effect-free slot1 result may be exposed.
 typedef struct packed {
     reg        valid;
+`ifdef SIMULATION
+    reg [31:0] verify_id;
+    reg [15:0] verify_generation;
+`endif
     reg [31:0] wait_pc;
     reg [31:0] pc;
+    reg [31:0] inst;
     reg        rf_we;
     reg [ 4:0] rf_waddr;
     reg [31:0] rf_wdata;
