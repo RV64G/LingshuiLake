@@ -177,6 +177,7 @@ assign ms_to_ws_bus_pack.slot1_valid    = es_to_ms_bus_r.slot1_valid && !ms_ex;
 `ifdef SIMULATION
 assign ms_to_ws_bus_pack.slot1_verify_id         = es_to_ms_bus_r.slot1_verify_id;
 assign ms_to_ws_bus_pack.slot1_verify_generation = es_to_ms_bus_r.slot1_verify_generation;
+assign ms_to_ws_bus_pack.inst                    = es_to_ms_bus_r.inst;
 `endif
 assign ms_to_ws_bus_pack.slot1_pc       = es_to_ms_bus_r.slot1_pc;
 assign ms_to_ws_bus_pack.slot1_inst     = es_to_ms_bus_r.slot1_inst;

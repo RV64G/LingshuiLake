@@ -67,24 +67,63 @@
 
 ## Standalone benchmark
 
-| 项目 | attached M0 | dual-commit v2 | 快速对比 |
+最终源码重新构建 Verilator 模型后，使用 AXI 随机延迟种子 `5570815` 复测：
+
+| 项目 | cycles/ticks | instructions/score | 结果 |
+| --- | ---: | ---: | --- |
+| Dhrystone | 16,027,850 cycles | 5,368,942 inst，IPC 0.334976 | 所有 should-be 值一致，到达 test end |
+| CoreMark（10 iterations） | 5,017,387 ticks | 1.993069 CoreMark/MHz | `Correct operation validated`，PASS |
+
+CoreMark CRC 为 `e714/1fd7/8e3a/fcaf`。最终 10 轮 CoreMark 与早期 1 轮快速
+smoke 的计时窗口不同，不直接拿 ticks 做倍率比较；正式性能判断采用下面同一
+bitstream 的 20 项板测。
+
+## 官方功能与性能测试
+
+`nscscc_func` 使用当前源码生成的功能仿真镜像，58/58 全部 PASS，最终打印
+`Test end!` 和 `----PASS!!!`。
+
+`nscscc_perf` 使用同一个 bitstream 连续上板两次，两次均为 20/20 正确：
+
+| 对比 | SoC count 几何均值 | CPU count 几何均值 | CPU count 改善项 |
 | --- | ---: | ---: | ---: |
-| Dhrystone sim cycles | 16,029,093 | 15,763,090 | cycles -1.66% |
-| Dhrystone IPC | 0.334682 | 0.335160 | +0.14% |
-| CoreMark ticks | 518,077 | 499,656 | ticks -3.56% |
-| CoreMark/MHz | 1.930215 | 2.001377 | +3.69% |
-| CoreMark sim cycles | 10,158,002 | 10,134,912 | cycles -0.23% |
-| CoreMark IPC | 0.344464 | 0.345422 | +0.28% |
+| run1 / attached M0 | +0.8086% | +0.7909% | 17/20 |
+| run2 / attached M0 | +0.8914% | +0.8745% | 19/20 |
+| run1 / b40016c | - | +0.2144% | 17/20 |
+| run2 / b40016c | - | +0.2976% | 16/20 |
 
-Dhrystone 所有校验值正确；CoreMark 为 `Correct operation validated`，CRC 为
-`e714/1fd7/8e3a/e714`。ticks 来自软件 benchmark 计时窗口，sim cycles 来自整个
-仿真，两者窗口不同，因此分别列出，不混成一个结论。
+两次 v2 自身的 CPU count 几何均值只相差 0.0830%，而 v2 相对 attached M0
+提升 0.79%--0.87%，约为本轮聚合波动的 9.5--10.5 倍。因此真双提交相对
+attached replay 的正收益稳定，且也小幅超过 b40016c。单项 CPU count 最好为
+`select_sort`（+2.66%--+2.88%）；最差波动为 run1 的 `fireye_D1`（-0.57%），
+run2 仅 `crc32` 低 0.0009%。
 
-上述结果是 M2/M3 快速 smoke 的正信号，不是正式性能结论。是否超过噪声必须等
-同一 bitstream 两次运行的 `nscscc_perf` 20 项，以及 b40016c/attached/v2 三方
-A/B 后再判断。
+## 实现与系统验证
+
+| 工程 | WNS | WHS | 核心资源 | 结果 |
+| --- | ---: | ---: | --- | --- |
+| nscscc-team 性能工程，60 MHz | +0.196 ns | +0.051 ns | 17,533 LUT，12,550 FF，4 BRAM18，8 DSP | bitstream 成功 |
+| Linux 工程，40 MHz | +0.978 ns | +0.050 ns | 17,712 LUT，13,889 FF，4 BRAM18，8 DSP | bitstream 成功 |
+
+两套工程均满足全部时序约束。性能工程 CPU 域最差路径仍有 +0.573 ns 裕量，
+无需为了本版增加流水切分。
+
+Linux 位流下载后从 NAND 自动加载内核，Linux 5.14 完成内存、时钟、串口、NAND、
+MTD 和网络协议栈初始化，执行 `/init`、处理 `/etc/profile`，最终进入 `/ #` shell；
+未观察到 panic 或异常陷入。
 
 ## 已修复问题
+
+### 连续双发包之间的 slot1 RAW 遗漏
+
+官方 CoreMark 首次停在循环中。定位到前一包 slot1 写 r1，后一包 slot1 紧接着读
+r1；配对合法性检查覆盖了 EX/MEM/WB 的在途 slot1，却漏掉同拍即将离开 DS 的
+resident slot1。后一包因此读取旧值。当前检查显式纳入 DS slot1 的 rj/rk/rd
+相关，并增加 `pair_issue_fire` 断言；修复后 10 轮 CoreMark、58 项功能测试、
+20 项性能测试和 Linux 均通过。
+
+为使双提交 Difftest 能准确报告 slot0 指令，仿真专用总线同步携带 slot0 inst；
+该字段位于 `SIMULATION` 条件编译内，不进入综合硬件，也未新增外部调试接口。
 
 ### uncached store 后 slot1 前递遗漏
 
@@ -104,13 +143,12 @@ ES/MEM resident valid 后 CoreMark 自校验恢复。
 断言改为只检查 mux 实际选择的最高优先级来源，并覆盖 rj/rk/rd 后，`func_lab9`
 及后续回归通过。
 
-## 尚未完成
+## 里程碑结论
 
-- 官方 `nscscc_func` 58/58；
-- 官方 `nscscc_perf` 20/20，且同 bitstream 重复两次；
-- Linux boot-progress；
-- Vivado synth/impl/bitstream、WNS/WHS、LUT/FF/BRAM；
-- b40016c、attached replay、dual-commit v2 三方正式 A/B。
+真 4R2W、双写回、双提交路线已完成 M0--M4：默认 attached replay 关闭，独立
+benchmark、官方 58 项功能测试、官方 20 项性能测试、双工程时序收敛和 Linux
+shell 均通过。正式 A/B 显示相对 attached M0 有稳定正收益，因此保留本路线。
 
-因此当前达到 M2 并完成 M3 的 Verilator/Dhrystone/CoreMark 子项，不能宣称长期
-目标完成。
+下一阶段不再改提交结构，先统计配对候选被各类条件阻塞的比例，再由数据选择
+slot1 行为扩展；仍保持 slot1 仅 simple ALU，CSR/TLB/CACOP/异常等特殊指令在
+slot0 单发。

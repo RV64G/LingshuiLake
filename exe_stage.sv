@@ -419,6 +419,7 @@ assign es_to_ms_bus.slot1_valid     = ds_to_es_bus_r.slot1_valid
 `ifdef SIMULATION
 assign es_to_ms_bus.slot1_verify_id         = ds_to_es_bus_r.slot1_verify_id;
 assign es_to_ms_bus.slot1_verify_generation = ds_to_es_bus_r.slot1_verify_generation;
+assign es_to_ms_bus.inst                    = ds_to_es_bus_r.inst;
 `endif
 assign es_to_ms_bus.slot1_pc        = ds_to_es_bus_r.slot1_pc;
 assign es_to_ms_bus.slot1_inst      = ds_to_es_bus_r.slot1_inst;

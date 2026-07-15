@@ -125,6 +125,9 @@ wire        ws_slot1_valid = ms_to_ws_bus_r.slot1_valid;
 `ifdef SIMULATION
 wire [31:0] ws_slot1_verify_id = ms_to_ws_bus_r.slot1_verify_id;
 wire [15:0] ws_slot1_verify_generation = ms_to_ws_bus_r.slot1_verify_generation;
+wire [31:0] ws_inst = ms_to_ws_bus_r.inst;
+`else
+wire [31:0] ws_inst = 32'b0;
 `endif
 wire [31:0] ws_slot1_pc = ms_to_ws_bus_r.slot1_pc;
 wire [31:0] ws_slot1_inst = ms_to_ws_bus_r.slot1_inst;
@@ -332,7 +335,7 @@ assign difftest_commit_bus = {
     ws_ertn_flush,
     ws_ecode,
     debug_wb_pc,
-    32'b0,
+    ws_inst,
     debug_wb_rf_we,
     debug_wb_rf_wnum,
     debug_wb_rf_wdata,

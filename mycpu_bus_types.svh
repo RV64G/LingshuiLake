@@ -251,6 +251,7 @@ typedef struct packed {
 `ifdef SIMULATION
     reg [31:0] slot1_verify_id;
     reg [15:0] slot1_verify_generation;
+    reg [31:0] inst;
 `endif
     reg [31:0] slot1_pc;
     reg [31:0] slot1_inst;
@@ -346,6 +347,7 @@ typedef struct packed {
 `ifdef SIMULATION
     reg [31:0] slot1_verify_id;
     reg [15:0] slot1_verify_generation;
+    reg [31:0] inst;
 `endif
     reg [31:0] slot1_pc;
     reg [31:0] slot1_inst;
@@ -423,6 +425,7 @@ typedef struct packed {
 `ifdef SIMULATION
     reg [31:0] slot1_verify_id;
     reg [15:0] slot1_verify_generation;
+    reg [31:0] inst;
 `endif
     reg [31:0] slot1_pc;
     reg [31:0] slot1_inst;

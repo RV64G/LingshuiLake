@@ -638,10 +638,15 @@ wire pair_slot1_uses_rd = pair_slot1_dec.rd_source;
 assign rf_raddr3 = pair_slot1_fields.rj;
 assign rf_raddr4 = pair_slot1_uses_rd ? pair_slot1_fields.rd : pair_slot1_fields.rk;
 
+// pair_issue_legal is evaluated while the current DS packet may leave for EX
+// on the same edge.  Its resident slot1 is not visible through the EX slot1
+// forwarding inputs yet, so include it explicitly in the next pair's RAW test.
+wire ds_slot1_rf_we = slot1_ds_entry_r.valid && slot1_ds_entry_r.rf_we;
 wire slot1_rj_inflight_hazard = pair_slot1_uses_rj && (pair_slot1_fields.rj != 5'd0)
                               && ((pair_slot1_fields.rj == es_to_ds_dest)
                                || (pair_slot1_fields.rj == ms_to_ds_dest)
                                || (pair_slot1_fields.rj == ws_to_ds_dest)
+                               || (ds_slot1_rf_we && (pair_slot1_fields.rj == slot1_ds_entry_r.rf_waddr))
                                || (es_slot1_rf_we && (pair_slot1_fields.rj == es_slot1_rf_waddr))
                                || (ms_slot1_rf_we && (pair_slot1_fields.rj == ms_slot1_rf_waddr))
                                || (ws_slot1_rf_we && (pair_slot1_fields.rj == ws_slot1_rf_waddr))
@@ -650,6 +655,7 @@ wire slot1_rk_inflight_hazard = pair_slot1_uses_rk && (pair_slot1_fields.rk != 5
                               && ((pair_slot1_fields.rk == es_to_ds_dest)
                                || (pair_slot1_fields.rk == ms_to_ds_dest)
                                || (pair_slot1_fields.rk == ws_to_ds_dest)
+                               || (ds_slot1_rf_we && (pair_slot1_fields.rk == slot1_ds_entry_r.rf_waddr))
                                || (es_slot1_rf_we && (pair_slot1_fields.rk == es_slot1_rf_waddr))
                                || (ms_slot1_rf_we && (pair_slot1_fields.rk == ms_slot1_rf_waddr))
                                || (ws_slot1_rf_we && (pair_slot1_fields.rk == ws_slot1_rf_waddr))
@@ -658,6 +664,7 @@ wire slot1_rd_inflight_hazard = pair_slot1_uses_rd && (pair_slot1_fields.rd != 5
                               && ((pair_slot1_fields.rd == es_to_ds_dest)
                                || (pair_slot1_fields.rd == ms_to_ds_dest)
                                || (pair_slot1_fields.rd == ws_to_ds_dest)
+                               || (ds_slot1_rf_we && (pair_slot1_fields.rd == slot1_ds_entry_r.rf_waddr))
                                || (es_slot1_rf_we && (pair_slot1_fields.rd == es_slot1_rf_waddr))
                                || (ms_slot1_rf_we && (pair_slot1_fields.rd == ms_slot1_rf_waddr))
                                || (ws_slot1_rf_we && (pair_slot1_fields.rd == ws_slot1_rf_waddr))
@@ -797,6 +804,7 @@ assign ds_to_es_bus.slot1_valid    = slot1_ds_entry_r.valid;
 `ifdef SIMULATION
 assign ds_to_es_bus.slot1_verify_id         = slot1_ds_entry_r.verify_id;
 assign ds_to_es_bus.slot1_verify_generation = slot1_ds_entry_r.verify_generation;
+assign ds_to_es_bus.inst                    = ds_inst;
 `endif
 assign ds_to_es_bus.slot1_pc       = slot1_ds_entry_r.pc;
 assign ds_to_es_bus.slot1_inst     = slot1_ds_entry_r.inst;
@@ -1139,6 +1147,7 @@ end
 always @(posedge clk) begin
     if (!reset) begin
         if (pair_issue_fire && (!pair_pc_sequential || pair_raw || pair_waw
+            || slot1_inflight_hazard
             || pair_slot0_exception_like || pair_slot1_exception_like
             || pair_serializing || pair_slot1_dec.mem || pair_slot1_muldiv
             || !pair_slot1_simple_alu))
