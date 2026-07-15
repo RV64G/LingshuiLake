@@ -371,6 +371,21 @@ wire [31:0] es_alu_src2   ;
 wire [31:0] es_alu1_result;
 wire [31:0] es_alu2_result;
 wire [31:0] es_addr_result;
+`ifndef MYCPU_USE_SERIAL_SLOT1_REPLAY
+wire [31:0] es_slot1_alu_src1 = ds_to_es_bus_r.slot1_src1_from_slot0
+                               ? es_alu1_result : ds_to_es_bus_r.slot1_alu_src1;
+wire [31:0] es_slot1_alu_src2 = ds_to_es_bus_r.slot1_src2_from_slot0
+                               ? es_alu1_result : ds_to_es_bus_r.slot1_alu_src2;
+wire [31:0] es_slot1_alu_result;
+alu u_slot1_alu(
+    .alu_op     (ds_to_es_bus_r.slot1_alu_op),
+    .alu_src1   (es_slot1_alu_src1),
+    .alu_src2   (es_slot1_alu_src2),
+    .alu_result (es_slot1_alu_result)
+);
+`else
+wire [31:0] es_slot1_alu_result = ds_to_es_bus_r.slot1_rf_wdata;
+`endif
 wire [ 1:0] byte_addr = es_addr_result[1:0]; // 访存地址低两位，用来选择字节/半字写使能
 
 assign mem_data = es_valid & es_res_from_mem;
@@ -425,14 +440,14 @@ assign es_to_ms_bus.slot1_pc        = ds_to_es_bus_r.slot1_pc;
 assign es_to_ms_bus.slot1_inst      = ds_to_es_bus_r.slot1_inst;
 assign es_to_ms_bus.slot1_rf_we     = ds_to_es_bus_r.slot1_rf_we;
 assign es_to_ms_bus.slot1_rf_waddr  = ds_to_es_bus_r.slot1_rf_waddr;
-assign es_to_ms_bus.slot1_rf_wdata  = ds_to_es_bus_r.slot1_rf_wdata;
+assign es_to_ms_bus.slot1_rf_wdata  = es_slot1_alu_result;
 
 assign es_to_ds_value = es_result;
 assign es_slot1_rf_we = es_valid && ds_to_es_bus_r.slot1_valid
                       && ds_to_es_bus_r.slot1_rf_we
                       && !es_ex && !es_br_flush;
 assign es_slot1_rf_waddr = ds_to_es_bus_r.slot1_rf_waddr;
-assign es_slot1_rf_wdata = ds_to_es_bus_r.slot1_rf_wdata;
+assign es_slot1_rf_wdata = es_slot1_alu_result;
 `ifdef SIMULATION
 assign verify_slot1_kill_valid = es_to_ms_valid && ms_allowin
                                && ds_to_es_bus_r.slot1_valid

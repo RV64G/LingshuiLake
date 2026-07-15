@@ -677,6 +677,17 @@ wire pair_raw = pair_slot0_gr_we && (pair_slot0_dest != 5'd0)
               && ((pair_slot1_uses_rj && (pair_slot1_fields.rj == pair_slot0_dest))
                || (pair_slot1_uses_rk && (pair_slot1_fields.rk == pair_slot0_dest))
                || (pair_slot1_uses_rd && (pair_slot1_fields.rd == pair_slot0_dest)));
+wire pair_slot1_src1_from_slot0 = pair_slot0_gr_we && (pair_slot0_dest != 5'd0)
+                                 && pair_slot1_uses_rj
+                                 && (pair_slot1_fields.rj == pair_slot0_dest);
+wire pair_slot1_src2_from_slot0 = pair_slot0_gr_we && (pair_slot0_dest != 5'd0)
+                                 && ((pair_slot1_uses_rk && (pair_slot1_fields.rk == pair_slot0_dest))
+                                  || (pair_slot1_uses_rd && (pair_slot1_fields.rd == pair_slot0_dest)));
+`ifdef MYCPU_USE_SERIAL_SLOT1_REPLAY
+wire pair_raw_allowed = !pair_raw;
+`else
+wire pair_raw_allowed = !pair_raw || pair_slot0_simple_alu;
+`endif
 wire pair_waw = pair_slot0_gr_we && pair_slot1_gr_we && (pair_slot0_dest != 5'd0)
               && (pair_slot0_dest == pair_slot1_dest);
 
@@ -695,31 +706,36 @@ wire pair_block_muldiv = pair_event && !pair_block_branch
                        && !pair_serializing
                        && !pair_slot1_dec.mem
                        && pair_slot1_muldiv;
-wire pair_block_raw = pair_event && !pair_block_branch
-                    && !(pair_slot0_exception_like | pair_slot1_exception_like)
-                    && !pair_serializing
-                    && !pair_slot1_dec.mem
-                    && !pair_slot1_muldiv
-                    && (pair_raw || slot1_inflight_hazard);
+wire pair_raw_class_base = pair_event && !pair_block_branch
+                         && !(pair_slot0_exception_like | pair_slot1_exception_like)
+                         && !pair_serializing
+                         && !pair_slot1_dec.mem
+                         && !pair_slot1_muldiv;
+wire pair_block_same_packet_raw = pair_raw_class_base && !pair_raw_allowed;
+wire pair_forward_same_packet_raw = pair_raw_class_base && pair_raw
+                                  && pair_raw_allowed;
+wire pair_block_inflight_raw = pair_raw_class_base && !pair_raw
+                             && slot1_inflight_hazard;
+wire pair_block_raw = pair_block_same_packet_raw || pair_block_inflight_raw;
 wire pair_block_waw = pair_event && !pair_block_branch
                     && !(pair_slot0_exception_like | pair_slot1_exception_like)
                     && !pair_serializing
                     && !pair_slot1_dec.mem
                     && !pair_slot1_muldiv
-                    && !pair_raw && pair_waw;
+                    && !pair_raw && !slot1_inflight_hazard && pair_waw;
 wire pair_block_slot1_type = pair_event && !pair_block_branch
                            && !(pair_slot0_exception_like | pair_slot1_exception_like)
                            && !pair_serializing
                            && !pair_slot1_dec.mem
                            && !pair_slot1_muldiv
-                           && !pair_raw && !pair_waw
+                           && !pair_raw && !slot1_inflight_hazard && !pair_waw
                            && !pair_slot1_simple_alu;
 wire pair_block_other = pair_event && !pair_block_branch
                       && !(pair_slot0_exception_like | pair_slot1_exception_like)
                       && !pair_serializing
                       && !pair_slot1_dec.mem
                       && !pair_slot1_muldiv
-                      && !pair_raw && !pair_waw
+                      && !pair_raw && !slot1_inflight_hazard && !pair_waw
                       && pair_slot1_simple_alu
                       && (!pair_slot0_can_head || !pair_pc_sequential || slot1_retire_policy_block_pair);
 
@@ -742,9 +758,44 @@ assign perf_pair_dual_eligible           = pair_event
                                          && !pair_serializing
                                          && !pair_slot1_dec.mem
                                          && !pair_slot1_muldiv
-                                         && !pair_raw && !pair_waw
+                                         && pair_raw_allowed && !pair_waw
                                          && !slot1_inflight_hazard
                                          && !slot1_retire_policy_block_pair;
+
+`ifndef SYNTHESIS
+reg [31:0] perf_pair_block_same_packet_raw_cnt;
+reg [31:0] perf_pair_block_inflight_raw_cnt;
+reg [31:0] perf_pair_forward_same_packet_raw_cnt;
+reg        perf_pair_raw_split_dump_enabled;
+
+initial begin
+    perf_pair_raw_split_dump_enabled = $test$plusargs("MYCPU_DUMP_PERF");
+end
+
+always @(posedge clk) begin
+    if (reset) begin
+        perf_pair_block_same_packet_raw_cnt <= 32'b0;
+        perf_pair_block_inflight_raw_cnt    <= 32'b0;
+        perf_pair_forward_same_packet_raw_cnt <= 32'b0;
+    end
+    else begin
+        if (pair_block_same_packet_raw)
+            perf_pair_block_same_packet_raw_cnt <= perf_pair_block_same_packet_raw_cnt + 32'b1;
+        if (pair_block_inflight_raw)
+            perf_pair_block_inflight_raw_cnt <= perf_pair_block_inflight_raw_cnt + 32'b1;
+        if (pair_forward_same_packet_raw)
+            perf_pair_forward_same_packet_raw_cnt <= perf_pair_forward_same_packet_raw_cnt + 32'b1;
+    end
+end
+
+final begin
+    if (perf_pair_raw_split_dump_enabled) begin
+        $display("MYCPU_PERF pair_block_by_same_packet_raw=%0d", perf_pair_block_same_packet_raw_cnt);
+        $display("MYCPU_PERF pair_block_by_inflight_raw=%0d", perf_pair_block_inflight_raw_cnt);
+        $display("MYCPU_PERF pair_forward_same_packet_raw=%0d", perf_pair_forward_same_packet_raw_cnt);
+    end
+end
+`endif
 `endif
 
 wire [31:0] slot1_imm = pair_slot1_ctrl.src2_is_4 ? 32'h4
@@ -761,6 +812,7 @@ wire [31:0] slot1_alu_src1 = pair_slot1_ctrl.src1_is_0 ? 32'b0
 wire [31:0] slot1_alu_src2 = pair_slot1_ctrl.src2_is_0 ? 32'b0
                              : pair_slot1_ctrl.src2_is_imm ? slot1_imm
                                                            : slot1_rkd_value;
+`ifdef MYCPU_USE_SERIAL_SLOT1_REPLAY
 wire [31:0] slot1_alu_result;
 alu u_slot1_alu(
     .alu_op     (pair_slot1_ctrl.alu_op),
@@ -768,6 +820,9 @@ alu u_slot1_alu(
     .alu_src2   (slot1_alu_src2        ),
     .alu_result (slot1_alu_result      )
 );
+`else
+wire [31:0] slot1_alu_result = 32'b0;
+`endif
 
 assign pair_issue_legal = pair_event
                        && pair_slot0_can_head
@@ -777,7 +832,7 @@ assign pair_issue_legal = pair_event
                        && !pair_serializing
                        && !pair_slot1_dec.mem
                        && !pair_slot1_muldiv
-                       && !pair_raw && !pair_waw
+                       && pair_raw_allowed && !pair_waw
                        && !slot1_inflight_hazard
                        && !slot1_retire_policy_block_pair;
 `ifdef MYCPU_DISABLE_SLOT1_DUAL_ISSUE
@@ -799,6 +854,11 @@ assign slot1_commit_entry.inst     = fs_to_ds_slot1_bus.inst;
 assign slot1_commit_entry.rf_we    = pair_slot1_gr_we && (pair_slot1_dest != 5'd0);
 assign slot1_commit_entry.rf_waddr = pair_slot1_dest;
 assign slot1_commit_entry.rf_wdata = slot1_alu_result;
+assign slot1_commit_entry.alu_op   = pair_slot1_ctrl.alu_op;
+assign slot1_commit_entry.alu_src1 = slot1_alu_src1;
+assign slot1_commit_entry.alu_src2 = slot1_alu_src2;
+assign slot1_commit_entry.src1_from_slot0 = pair_slot1_src1_from_slot0;
+assign slot1_commit_entry.src2_from_slot0 = pair_slot1_src2_from_slot0;
 
 assign ds_to_es_bus.slot1_valid    = slot1_ds_entry_r.valid;
 `ifdef SIMULATION
@@ -811,6 +871,11 @@ assign ds_to_es_bus.slot1_inst     = slot1_ds_entry_r.inst;
 assign ds_to_es_bus.slot1_rf_we    = slot1_ds_entry_r.rf_we;
 assign ds_to_es_bus.slot1_rf_waddr = slot1_ds_entry_r.rf_waddr;
 assign ds_to_es_bus.slot1_rf_wdata = slot1_ds_entry_r.rf_wdata;
+assign ds_to_es_bus.slot1_alu_op   = slot1_ds_entry_r.alu_op;
+assign ds_to_es_bus.slot1_alu_src1 = slot1_ds_entry_r.alu_src1;
+assign ds_to_es_bus.slot1_alu_src2 = slot1_ds_entry_r.alu_src2;
+assign ds_to_es_bus.slot1_src1_from_slot0 = slot1_ds_entry_r.src1_from_slot0;
+assign ds_to_es_bus.slot1_src2_from_slot0 = slot1_ds_entry_r.src2_from_slot0;
 
 // 写回/CSR控制依赖异常优先级，必须放在ds_ex/error_inst/inst_priv_err之后生成。
 assign ds_rf_we = ~dec.store_no_result
@@ -1146,7 +1211,7 @@ end
 // synthesis translate_off
 always @(posedge clk) begin
     if (!reset) begin
-        if (pair_issue_fire && (!pair_pc_sequential || pair_raw || pair_waw
+        if (pair_issue_fire && (!pair_pc_sequential || !pair_raw_allowed || pair_waw
             || slot1_inflight_hazard
             || pair_slot0_exception_like || pair_slot1_exception_like
             || pair_serializing || pair_slot1_dec.mem || pair_slot1_muldiv

@@ -258,6 +258,11 @@ typedef struct packed {
     reg        slot1_rf_we;
     reg [ 4:0] slot1_rf_waddr;
     reg [31:0] slot1_rf_wdata;
+    alu_op_t   slot1_alu_op;
+    reg [31:0] slot1_alu_src1;
+    reg [31:0] slot1_alu_src2;
+    reg        slot1_src1_from_slot0;
+    reg        slot1_src2_from_slot0;
 `ifndef MYCPU_DISABLE_TLB_MMU
     reg        invtlb;       // INVTLB指令有效：提交时按op/asid/vppn使TLB项失效
     reg [ 4:0] invtlb_op;    // INVTLB失效范围选择，合法op为0..6
@@ -512,6 +517,11 @@ typedef struct packed {
     reg        rf_we;
     reg [ 4:0] rf_waddr;
     reg [31:0] rf_wdata;
+    alu_op_t   alu_op;
+    reg [31:0] alu_src1;
+    reg [31:0] alu_src2;
+    reg        src1_from_slot0;
+    reg        src2_from_slot0;
 } slot1_commit_entry_t;
 
 // Slot1 commit queue status exposed to ID.  Today ID still treats any pending
