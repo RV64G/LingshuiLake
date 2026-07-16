@@ -22,7 +22,7 @@ openLA500 是 LoongArch32R 单发五级流水。这里用于核对 LoongArch 语
 | `IP/theirCPU/btb.v` | BTB 记录 PC、target、2-bit counter、valid；RAS 单独维护 call/return。 | 当前路线可先保持 BTB+RAS，gshare 只替换/增强条件分支方向。 | 后续 gshare 不改变 target/RAS 责任划分。 |
 | `IP/theirCPU/addr_trans.v` | DMW 与 TLB/MAT 分离；DMW 命中时拼接 PSEG，TLB 命中时用 PPN/MAT/PLV。 | 不应为了性能改 DMW/TLB MAT 或把设备窗口改 cached。双发不碰地址翻译语义。 | 无 RTL 修改。 |
 | `IP/theirCPU/id_stage.v` | ID 译码同时处理 branch 修正、CSR/TLB/特权/异常分类，并因依赖或 TLB/CSR side effect 阻塞。 | 当前 myCPU 已有结构化 `decode_unit`，双发 ID1 应复用它做两路预译码和 pair legality，而不是再写散乱 one-hot。 | 后续实现 two-decode 时复用 `decode_unit`。 |
-| `IP/theirCPU/mycpu_top.v` | 顶层 trace/debug 是单提交接口。 | 当前 myCPU 也只有 debug0 实接、debug1 置零。双发 v1 必须先做 commit/debug 方案，不能让 architectural state 每拍提交两条而 Difftest 只看到一条。 | 需要新增 `dual_issue_commit_debug_plan.md`。 |
+| `IP/theirCPU/mycpu_top.v` | 顶层 trace/debug 是单提交接口。 | 双发提交必须让 architectural state 与 Difftest 两个 commit index 一致。 | 已由 `docs/perf/dual_commit_v2_results.md` 的真双提交方案落实。 |
 
 ## 对当前双发 v1 的硬约束
 
@@ -30,7 +30,7 @@ openLA500 是 LoongArch32R 单发五级流水。这里用于核对 LoongArch 语
 2. slot1 v1 只允许普通 simple ALU。
 3. slot1 不允许任何可能产生异常、CSR/TLB/cache/barrier/LLSC/IDLE/ERTN/branch/muldiv/load/store 副作用的指令。
 4. 若 slot0 异常、ERTN、redirect、refetch 或 branch flush，slot1 必须被冲掉。
-5. 提交/debug 方案没定之前，不做真正每拍两条外部提交。
+5. 真双提交实现与验证结果以 `docs/perf/dual_commit_v2_results.md` 为准。
 
 ## 不能照抄的原因
 

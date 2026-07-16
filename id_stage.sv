@@ -118,6 +118,7 @@ module id_stage #
     input  wire         es_br_flush
 `ifdef MYCPU_ENABLE_PERF_COUNTER
     ,
+    input  wire         perf_window_count_en,
     // 性能计数事件：只提供组合脉冲，真正计数器集中在core里。
     output wire         perf_id_stall_total,
     output wire         perf_id_stall_load_use,
@@ -174,6 +175,19 @@ slot1_retire_policy u_slot1_retire_policy(
 
 fs_to_ds_bus_t fs_to_ds_bus_r;
 slot1_commit_entry_t slot1_ds_entry_r;
+
+// The compatibility replay path consumes slot1 operands at pair selection
+// time, so keep the original conservative dependency policy for that mode.
+`ifdef MYCPU_DISABLE_SLOT1_INFLIGHT_FORWARD
+wire slot1_inflight_forward_enabled = 1'b0;
+`else
+`ifdef MYCPU_USE_SERIAL_SLOT1_REPLAY
+wire slot1_inflight_forward_enabled = 1'b0;
+`else
+wire slot1_inflight_forward_enabled = 1'b1;
+`endif
+`endif
+wire slot1_forward_data_wait;
 
 wire [31:0] ds_inst              = fs_to_ds_bus_r.inst;
 wire [31:0] ds_pc                = fs_to_ds_bus_r.pc;
@@ -504,6 +518,7 @@ wire mem_addr_or_store_data_wait_ex_forward = ~(wb_redirect_req | addr_trans_ref
                                            && (((res_from_mem | mem_we | dec.cache) && rj_hazard_from_es)
                                             || (mem_we && src_reg_is_rd && rd_hazard_from_es));
 assign ds_ready_go = ~load_use_data_wait & ~mem_addr_or_store_data_wait_ex_forward
+                   & ~slot1_forward_data_wait
                    & ~tlb_stall & ~csr_stall;
 
 `ifdef MYCPU_ENABLE_PERF_COUNTER
@@ -635,8 +650,14 @@ wire pair_slot1_uses_rj = pair_slot1_dec.alu_reg | pair_slot1_dec.alu_imm_rj
 wire pair_slot1_uses_rk = pair_slot1_dec.alu_reg | pair_slot1_inst_dec.invtlb;
 wire pair_slot1_uses_rd = pair_slot1_dec.rd_source;
 
-assign rf_raddr3 = pair_slot1_fields.rj;
-assign rf_raddr4 = pair_slot1_uses_rd ? pair_slot1_fields.rd : pair_slot1_fields.rk;
+// With deferred forwarding enabled, ports 3/4 follow the resident slot1 while
+// it is in ID.  Otherwise they preserve the pair-selection-time read used by
+// the compatibility replay path and by the disable-macro A/B baseline.
+assign rf_raddr3 = slot1_inflight_forward_enabled && slot1_ds_entry_r.valid
+                 ? slot1_ds_entry_r.src1_raddr : pair_slot1_fields.rj;
+assign rf_raddr4 = slot1_inflight_forward_enabled && slot1_ds_entry_r.valid
+                 ? slot1_ds_entry_r.src2_raddr
+                 : (pair_slot1_uses_rd ? pair_slot1_fields.rd : pair_slot1_fields.rk);
 
 // pair_issue_legal is evaluated while the current DS packet may leave for EX
 // on the same edge.  Its resident slot1 is not visible through the EX slot1
@@ -672,6 +693,21 @@ wire slot1_rd_inflight_hazard = pair_slot1_uses_rd && (pair_slot1_fields.rd != 5
 wire slot1_inflight_hazard = slot1_rj_inflight_hazard
                            || slot1_rk_inflight_hazard
                            || slot1_rd_inflight_hazard;
+// If the producer is the current ID slot0 load, accepting the new pair would
+// make its independent slot0 wait for the younger slot1's load result.  Keep
+// that case single-issued; all other tracked producers can be observed when
+// the pair reaches its resident ID cycle without adding a new stall.
+wire slot1_dep_on_current_ds_load = ds_valid && ds_rf_we && res_from_mem
+                                  && (dest != 5'd0)
+                                  && ((pair_slot1_uses_rj
+                                     && (pair_slot1_fields.rj == dest))
+                                   || (pair_slot1_uses_rk
+                                     && (pair_slot1_fields.rk == dest))
+                                   || (pair_slot1_uses_rd
+                                     && (pair_slot1_fields.rd == dest)));
+wire slot1_inflight_block = slot1_inflight_hazard
+                          && (!slot1_inflight_forward_enabled
+                           || slot1_dep_on_current_ds_load);
 
 wire pair_raw = pair_slot0_gr_we && (pair_slot0_dest != 5'd0)
               && ((pair_slot1_uses_rj && (pair_slot1_fields.rj == pair_slot0_dest))
@@ -715,27 +751,27 @@ wire pair_block_same_packet_raw = pair_raw_class_base && !pair_raw_allowed;
 wire pair_forward_same_packet_raw = pair_raw_class_base && pair_raw
                                   && pair_raw_allowed;
 wire pair_block_inflight_raw = pair_raw_class_base && !pair_raw
-                             && slot1_inflight_hazard;
+                             && slot1_inflight_block;
 wire pair_block_raw = pair_block_same_packet_raw || pair_block_inflight_raw;
 wire pair_block_waw = pair_event && !pair_block_branch
                     && !(pair_slot0_exception_like | pair_slot1_exception_like)
                     && !pair_serializing
                     && !pair_slot1_dec.mem
                     && !pair_slot1_muldiv
-                    && !pair_raw && !slot1_inflight_hazard && pair_waw;
+                    && !pair_raw && !slot1_inflight_block && pair_waw;
 wire pair_block_slot1_type = pair_event && !pair_block_branch
                            && !(pair_slot0_exception_like | pair_slot1_exception_like)
                            && !pair_serializing
                            && !pair_slot1_dec.mem
                            && !pair_slot1_muldiv
-                           && !pair_raw && !slot1_inflight_hazard && !pair_waw
+                           && !pair_raw && !slot1_inflight_block && !pair_waw
                            && !pair_slot1_simple_alu;
 wire pair_block_other = pair_event && !pair_block_branch
                       && !(pair_slot0_exception_like | pair_slot1_exception_like)
                       && !pair_serializing
                       && !pair_slot1_dec.mem
                       && !pair_slot1_muldiv
-                      && !pair_raw && !slot1_inflight_hazard && !pair_waw
+                      && !pair_raw && !slot1_inflight_block && !pair_waw
                       && pair_slot1_simple_alu
                       && (!pair_slot0_can_head || !pair_pc_sequential || slot1_retire_policy_block_pair);
 
@@ -759,7 +795,7 @@ assign perf_pair_dual_eligible           = pair_event
                                          && !pair_slot1_dec.mem
                                          && !pair_slot1_muldiv
                                          && pair_raw_allowed && !pair_waw
-                                         && !slot1_inflight_hazard
+                                         && !slot1_inflight_block
                                          && !slot1_retire_policy_block_pair;
 
 `ifndef SYNTHESIS
@@ -806,12 +842,109 @@ wire [31:0] slot1_imm = pair_slot1_ctrl.src2_is_4 ? 32'h4
                                                    : {{20{pair_slot1_fields.i12[11]}}, pair_slot1_fields.i12[11:0]};
 wire [31:0] slot1_rj_value = rf_rdata3;
 wire [31:0] slot1_rkd_value = (pair_slot1_uses_rd ? rf_rdata4 : rf_rdata4);
+wire slot1_src1_uses_reg = !pair_slot1_ctrl.src1_is_0
+                         && !pair_slot1_ctrl.src1_is_pc;
+wire slot1_src2_uses_reg = !pair_slot1_ctrl.src2_is_0
+                         && !pair_slot1_ctrl.src2_is_imm;
 wire [31:0] slot1_alu_src1 = pair_slot1_ctrl.src1_is_0 ? 32'b0
                              : pair_slot1_ctrl.src1_is_pc ? fs_to_ds_slot1_bus.pc
                                                           : slot1_rj_value;
 wire [31:0] slot1_alu_src2 = pair_slot1_ctrl.src2_is_0 ? 32'b0
                              : pair_slot1_ctrl.src2_is_imm ? slot1_imm
                                                            : slot1_rkd_value;
+
+// A pair spends one cycle resident in ID before entering EX.  Resolve its
+// register operands there, after older producers have advanced one stage.
+// Within each stage slot1 is younger than slot0, and stages are ordered
+// EX > MEM > WB > RF.
+wire slot1_ds_src1_forwardable = slot1_inflight_forward_enabled
+                               && slot1_ds_entry_r.valid
+                               && slot1_ds_entry_r.src1_uses_reg
+                               && !slot1_ds_entry_r.src1_from_slot0
+                               && (slot1_ds_entry_r.src1_raddr != 5'd0);
+wire slot1_ds_src2_forwardable = slot1_inflight_forward_enabled
+                               && slot1_ds_entry_r.valid
+                               && slot1_ds_entry_r.src2_uses_reg
+                               && !slot1_ds_entry_r.src2_from_slot0
+                               && (slot1_ds_entry_r.src2_raddr != 5'd0);
+
+wire slot1_src1_from_es1 = slot1_ds_src1_forwardable && es_slot1_rf_we
+                          && (slot1_ds_entry_r.src1_raddr == es_slot1_rf_waddr);
+wire slot1_src1_from_es0 = slot1_ds_src1_forwardable && !slot1_src1_from_es1
+                          && (es_to_ds_dest != 5'd0)
+                          && (slot1_ds_entry_r.src1_raddr == es_to_ds_dest);
+wire slot1_src1_from_ms1 = slot1_ds_src1_forwardable
+                          && !slot1_src1_from_es1 && !slot1_src1_from_es0
+                          && ms_slot1_rf_we
+                          && (slot1_ds_entry_r.src1_raddr == ms_slot1_rf_waddr);
+wire slot1_src1_from_ms0 = slot1_ds_src1_forwardable
+                          && !slot1_src1_from_es1 && !slot1_src1_from_es0
+                          && !slot1_src1_from_ms1 && (ms_to_ds_dest != 5'd0)
+                          && (slot1_ds_entry_r.src1_raddr == ms_to_ds_dest);
+wire slot1_src1_from_ws1 = slot1_ds_src1_forwardable
+                          && !slot1_src1_from_es1 && !slot1_src1_from_es0
+                          && !slot1_src1_from_ms1 && !slot1_src1_from_ms0
+                          && ws_slot1_rf_we
+                          && (slot1_ds_entry_r.src1_raddr == ws_slot1_rf_waddr);
+wire slot1_src1_from_ws0 = slot1_ds_src1_forwardable
+                          && !slot1_src1_from_es1 && !slot1_src1_from_es0
+                          && !slot1_src1_from_ms1 && !slot1_src1_from_ms0
+                          && !slot1_src1_from_ws1 && (ws_to_ds_dest != 5'd0)
+                          && (slot1_ds_entry_r.src1_raddr == ws_to_ds_dest);
+
+wire slot1_src2_from_es1 = slot1_ds_src2_forwardable && es_slot1_rf_we
+                          && (slot1_ds_entry_r.src2_raddr == es_slot1_rf_waddr);
+wire slot1_src2_from_es0 = slot1_ds_src2_forwardable && !slot1_src2_from_es1
+                          && (es_to_ds_dest != 5'd0)
+                          && (slot1_ds_entry_r.src2_raddr == es_to_ds_dest);
+wire slot1_src2_from_ms1 = slot1_ds_src2_forwardable
+                          && !slot1_src2_from_es1 && !slot1_src2_from_es0
+                          && ms_slot1_rf_we
+                          && (slot1_ds_entry_r.src2_raddr == ms_slot1_rf_waddr);
+wire slot1_src2_from_ms0 = slot1_ds_src2_forwardable
+                          && !slot1_src2_from_es1 && !slot1_src2_from_es0
+                          && !slot1_src2_from_ms1 && (ms_to_ds_dest != 5'd0)
+                          && (slot1_ds_entry_r.src2_raddr == ms_to_ds_dest);
+wire slot1_src2_from_ws1 = slot1_ds_src2_forwardable
+                          && !slot1_src2_from_es1 && !slot1_src2_from_es0
+                          && !slot1_src2_from_ms1 && !slot1_src2_from_ms0
+                          && ws_slot1_rf_we
+                          && (slot1_ds_entry_r.src2_raddr == ws_slot1_rf_waddr);
+wire slot1_src2_from_ws0 = slot1_ds_src2_forwardable
+                          && !slot1_src2_from_es1 && !slot1_src2_from_es0
+                          && !slot1_src2_from_ms1 && !slot1_src2_from_ms0
+                          && !slot1_src2_from_ws1 && (ws_to_ds_dest != 5'd0)
+                          && (slot1_ds_entry_r.src2_raddr == ws_to_ds_dest);
+
+wire [31:0] slot1_ds_reg_src1 = slot1_src1_from_es1 ? es_slot1_rf_wdata
+                                  : slot1_src1_from_es0 ? es_to_ds_value
+                                  : slot1_src1_from_ms1 ? ms_slot1_rf_wdata
+                                  : slot1_src1_from_ms0 ? ms_to_ds_value
+                                  : slot1_src1_from_ws1 ? ws_slot1_rf_wdata
+                                  : slot1_src1_from_ws0 ? ws_to_ds_value
+                                                       : rf_rdata3;
+wire [31:0] slot1_ds_reg_src2 = slot1_src2_from_es1 ? es_slot1_rf_wdata
+                                  : slot1_src2_from_es0 ? es_to_ds_value
+                                  : slot1_src2_from_ms1 ? ms_slot1_rf_wdata
+                                  : slot1_src2_from_ms0 ? ms_to_ds_value
+                                  : slot1_src2_from_ws1 ? ws_slot1_rf_wdata
+                                  : slot1_src2_from_ws0 ? ws_to_ds_value
+                                                       : rf_rdata4;
+wire [31:0] slot1_ds_alu_src1 = slot1_inflight_forward_enabled
+                               && slot1_ds_entry_r.src1_uses_reg
+                               && !slot1_ds_entry_r.src1_from_slot0
+                               ? slot1_ds_reg_src1 : slot1_ds_entry_r.alu_src1;
+wire [31:0] slot1_ds_alu_src2 = slot1_inflight_forward_enabled
+                               && slot1_ds_entry_r.src2_uses_reg
+                               && !slot1_ds_entry_r.src2_from_slot0
+                               ? slot1_ds_reg_src2 : slot1_ds_entry_r.alu_src2;
+
+// A previous load is the only ordinary producer whose value can be absent
+// when the consumer pair is otherwise ready to enter EX.
+assign slot1_forward_data_wait = slot1_inflight_forward_enabled
+                               && slot1_ds_entry_r.valid
+                               && ((mem_data && (slot1_src1_from_es0 || slot1_src2_from_es0))
+                                || (!ms_ld_valid && (slot1_src1_from_ms0 || slot1_src2_from_ms0)));
 `ifdef MYCPU_USE_SERIAL_SLOT1_REPLAY
 wire [31:0] slot1_alu_result;
 alu u_slot1_alu(
@@ -833,12 +966,337 @@ assign pair_issue_legal = pair_event
                        && !pair_slot1_dec.mem
                        && !pair_slot1_muldiv
                        && pair_raw_allowed && !pair_waw
-                       && !slot1_inflight_hazard
+                       && !slot1_inflight_block
                        && !slot1_retire_policy_block_pair;
 `ifdef MYCPU_DISABLE_SLOT1_DUAL_ISSUE
 assign pair_issue_fire = 1'b0;
 `else
 assign pair_issue_fire = pair_issue_legal;
+`endif
+
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+`ifndef SYNTHESIS
+// M1采用固定优先级的排他归因。total_adjacent_pair表示FQ头被ID接受的
+// 一次配对决策，因此即使FQ没有head+1，也会归入no_slot1_candidate。
+wire perf_v3_slot0_pairable_before_prediction = pair_slot0_dec.valid_inst
+                                               && !pair_slot0_exception_like
+                                               && !pair_slot0_serializing;
+wire perf_v3_pair_accept = perf_window_count_en && pair_accept;
+wire perf_v3_primary_no_slot1 = perf_v3_pair_accept && !fs_to_ds_slot1_valid;
+wire perf_v3_primary_pc = perf_v3_pair_accept && fs_to_ds_slot1_valid
+                         && !pair_pc_sequential;
+wire perf_v3_primary_slot0 = perf_v3_pair_accept && fs_to_ds_slot1_valid
+                            && pair_pc_sequential
+                            && !perf_v3_slot0_pairable_before_prediction;
+wire perf_v3_primary_type = perf_v3_pair_accept && fs_to_ds_slot1_valid
+                           && pair_pc_sequential
+                           && perf_v3_slot0_pairable_before_prediction
+                           && !pair_slot1_simple_alu;
+wire perf_v3_primary_raw = perf_v3_pair_accept && fs_to_ds_slot1_valid
+                          && pair_pc_sequential
+                          && perf_v3_slot0_pairable_before_prediction
+                          && pair_slot1_simple_alu
+                          && !pair_raw_allowed;
+wire perf_v3_primary_waw = perf_v3_pair_accept && fs_to_ds_slot1_valid
+                          && pair_pc_sequential
+                          && perf_v3_slot0_pairable_before_prediction
+                          && pair_slot1_simple_alu
+                          && pair_raw_allowed
+                          && pair_waw;
+wire perf_v3_primary_inflight = perf_v3_pair_accept && fs_to_ds_slot1_valid
+                               && pair_pc_sequential
+                               && perf_v3_slot0_pairable_before_prediction
+                               && pair_slot1_simple_alu
+                               && pair_raw_allowed && !pair_waw
+                               && slot1_inflight_block;
+wire perf_v3_after_inflight = perf_v3_pair_accept && fs_to_ds_slot1_valid
+                             && pair_pc_sequential
+                             && perf_v3_slot0_pairable_before_prediction
+                             && pair_slot1_simple_alu
+                             && pair_raw_allowed && !pair_waw
+                             && !slot1_inflight_block;
+`ifdef MYCPU_DISABLE_SLOT1_DUAL_ISSUE
+wire perf_v3_primary_structural = perf_v3_after_inflight;
+`else
+wire perf_v3_primary_structural = 1'b0;
+`endif
+wire perf_v3_primary_prediction = perf_v3_after_inflight
+                                  && !perf_v3_primary_structural
+                                  && fs_to_ds_bus.br_pred_taken;
+wire perf_v3_primary_backpressure = perf_v3_after_inflight
+                                    && !perf_v3_primary_structural
+                                    && !fs_to_ds_bus.br_pred_taken
+                                    && slot1_retire_policy_block_pair;
+
+// slot1 unsupported type标签只在type成为primary reason时计数。
+wire perf_v3_type_cond_branch = perf_v3_primary_type && pair_slot1_dec.branch_cmp;
+wire perf_v3_type_uncond_branch = perf_v3_primary_type
+                                 && (pair_slot1_inst_dec.b
+                                  || pair_slot1_inst_dec.bl
+                                  || pair_slot1_inst_dec.jirl);
+wire perf_v3_type_load = perf_v3_primary_type && pair_slot1_dec.load;
+wire perf_v3_type_store = perf_v3_primary_type && pair_slot1_dec.store;
+wire perf_v3_type_muldiv = perf_v3_primary_type && pair_slot1_muldiv;
+wire perf_v3_type_special = perf_v3_primary_type
+                           && (pair_slot1_dec.csr || pair_slot1_dec.tlb
+                            || pair_slot1_dec.cache || pair_slot1_dec.barrier);
+wire perf_v3_type_other = perf_v3_primary_type
+                         && !(pair_slot1_dec.branch_cmp
+                           || pair_slot1_inst_dec.b || pair_slot1_inst_dec.bl
+                           || pair_slot1_inst_dec.jirl || pair_slot1_dec.load
+                           || pair_slot1_dec.store || pair_slot1_muldiv
+                           || pair_slot1_dec.csr || pair_slot1_dec.tlb
+                           || pair_slot1_dec.cache || pair_slot1_dec.barrier);
+
+wire perf_v3_raw_prod_simple_alu = perf_v3_primary_raw && pair_slot0_simple_alu;
+wire perf_v3_raw_prod_load = perf_v3_primary_raw && !pair_slot0_simple_alu
+                            && pair_slot0_dec.load;
+wire perf_v3_raw_prod_muldiv = perf_v3_primary_raw && !pair_slot0_simple_alu
+                              && !pair_slot0_dec.load && pair_slot0_muldiv;
+wire perf_v3_raw_prod_csr_special = perf_v3_primary_raw && !pair_slot0_simple_alu
+                                   && !pair_slot0_dec.load && !pair_slot0_muldiv
+                                   && pair_slot0_gr_we;
+wire perf_v3_raw_prod_no_result = perf_v3_primary_raw && !pair_slot0_gr_we;
+
+// 一个consumer可能同时命中多个在途位置；标签按最新producer优先且保持排他。
+wire perf_v3_dep_resident_ds_slot1 = ds_slot1_rf_we
+    && ((pair_slot1_uses_rj && (pair_slot1_fields.rj != 5'd0)
+         && (pair_slot1_fields.rj == slot1_ds_entry_r.rf_waddr))
+     || (pair_slot1_uses_rk && (pair_slot1_fields.rk != 5'd0)
+         && (pair_slot1_fields.rk == slot1_ds_entry_r.rf_waddr))
+     || (pair_slot1_uses_rd && (pair_slot1_fields.rd != 5'd0)
+         && (pair_slot1_fields.rd == slot1_ds_entry_r.rf_waddr)));
+wire perf_v3_dep_ex_slot0 = ((es_to_ds_dest != 5'd0)
+    && ((pair_slot1_uses_rj && (pair_slot1_fields.rj == es_to_ds_dest))
+     || (pair_slot1_uses_rk && (pair_slot1_fields.rk == es_to_ds_dest))
+     || (pair_slot1_uses_rd && (pair_slot1_fields.rd == es_to_ds_dest))))
+    || (ds_valid && ds_rf_we && (dest != 5'd0)
+    && ((pair_slot1_uses_rj && (pair_slot1_fields.rj == dest))
+     || (pair_slot1_uses_rk && (pair_slot1_fields.rk == dest))
+     || (pair_slot1_uses_rd && (pair_slot1_fields.rd == dest))));
+wire perf_v3_dep_ex_slot1 = es_slot1_rf_we && (es_slot1_rf_waddr != 5'd0)
+    && ((pair_slot1_uses_rj && (pair_slot1_fields.rj == es_slot1_rf_waddr))
+     || (pair_slot1_uses_rk && (pair_slot1_fields.rk == es_slot1_rf_waddr))
+     || (pair_slot1_uses_rd && (pair_slot1_fields.rd == es_slot1_rf_waddr)));
+wire perf_v3_dep_mem_slot0 = (ms_to_ds_dest != 5'd0)
+    && ((pair_slot1_uses_rj && (pair_slot1_fields.rj == ms_to_ds_dest))
+     || (pair_slot1_uses_rk && (pair_slot1_fields.rk == ms_to_ds_dest))
+     || (pair_slot1_uses_rd && (pair_slot1_fields.rd == ms_to_ds_dest)));
+wire perf_v3_dep_mem_slot1 = ms_slot1_rf_we && (ms_slot1_rf_waddr != 5'd0)
+    && ((pair_slot1_uses_rj && (pair_slot1_fields.rj == ms_slot1_rf_waddr))
+     || (pair_slot1_uses_rk && (pair_slot1_fields.rk == ms_slot1_rf_waddr))
+     || (pair_slot1_uses_rd && (pair_slot1_fields.rd == ms_slot1_rf_waddr)));
+wire perf_v3_dep_wb_slot0 = (ws_to_ds_dest != 5'd0)
+    && ((pair_slot1_uses_rj && (pair_slot1_fields.rj == ws_to_ds_dest))
+     || (pair_slot1_uses_rk && (pair_slot1_fields.rk == ws_to_ds_dest))
+     || (pair_slot1_uses_rd && (pair_slot1_fields.rd == ws_to_ds_dest)));
+wire perf_v3_dep_wb_slot1 = ws_slot1_rf_we && (ws_slot1_rf_waddr != 5'd0)
+    && ((pair_slot1_uses_rj && (pair_slot1_fields.rj == ws_slot1_rf_waddr))
+     || (pair_slot1_uses_rk && (pair_slot1_fields.rk == ws_slot1_rf_waddr))
+     || (pair_slot1_uses_rd && (pair_slot1_fields.rd == ws_slot1_rf_waddr)));
+
+wire perf_v3_inflight_resident_ds_slot1 = perf_v3_primary_inflight
+                                         && perf_v3_dep_resident_ds_slot1;
+wire perf_v3_inflight_ex_slot0 = perf_v3_primary_inflight
+                                && !perf_v3_dep_resident_ds_slot1
+                                && perf_v3_dep_ex_slot0;
+wire perf_v3_inflight_ex_slot1 = perf_v3_primary_inflight
+                                && !perf_v3_dep_resident_ds_slot1
+                                && !perf_v3_dep_ex_slot0 && perf_v3_dep_ex_slot1;
+wire perf_v3_inflight_mem_slot0 = perf_v3_primary_inflight
+                                 && !perf_v3_dep_resident_ds_slot1
+                                 && !perf_v3_dep_ex_slot0 && !perf_v3_dep_ex_slot1
+                                 && perf_v3_dep_mem_slot0;
+wire perf_v3_inflight_mem_slot1 = perf_v3_primary_inflight
+                                 && !perf_v3_dep_resident_ds_slot1
+                                 && !perf_v3_dep_ex_slot0 && !perf_v3_dep_ex_slot1
+                                 && !perf_v3_dep_mem_slot0 && perf_v3_dep_mem_slot1;
+wire perf_v3_inflight_wb_slot0 = perf_v3_primary_inflight
+                                && !perf_v3_dep_resident_ds_slot1
+                                && !perf_v3_dep_ex_slot0 && !perf_v3_dep_ex_slot1
+                                && !perf_v3_dep_mem_slot0 && !perf_v3_dep_mem_slot1
+                                && perf_v3_dep_wb_slot0;
+wire perf_v3_inflight_wb_slot1 = perf_v3_primary_inflight
+                                && !perf_v3_dep_resident_ds_slot1
+                                && !perf_v3_dep_ex_slot0 && !perf_v3_dep_ex_slot1
+                                && !perf_v3_dep_mem_slot0 && !perf_v3_dep_mem_slot1
+                                && !perf_v3_dep_wb_slot0 && perf_v3_dep_wb_slot1;
+
+wire perf_v3_common_issue_context = perf_window_count_en
+                                  && pair_event && pair_pc_sequential
+                                  && perf_v3_slot0_pairable_before_prediction
+                                  && !fs_to_ds_bus.br_pred_taken
+                                  && !slot1_retire_policy_block_pair;
+wire perf_v3_opp_same_packet_raw = perf_v3_common_issue_context
+                                  && pair_slot1_simple_alu
+                                  && !pair_raw_allowed && !pair_waw
+                                  && !slot1_inflight_hazard;
+wire perf_v3_opp_inflight = perf_v3_common_issue_context
+                           && pair_slot1_simple_alu
+                           && pair_raw_allowed && !pair_waw
+                           && slot1_inflight_hazard;
+wire perf_v3_opp_cond_branch = perf_v3_common_issue_context
+                              && pair_slot0_simple_alu
+                              && pair_slot1_dec.branch_cmp
+                              && !pair_slot1_exception_like
+                              && !pair_raw && !slot1_inflight_hazard;
+wire perf_v3_opp_uncond_branch = perf_v3_common_issue_context
+                                && pair_slot0_simple_alu
+                                && (pair_slot1_inst_dec.b
+                                 || pair_slot1_inst_dec.bl
+                                 || pair_slot1_inst_dec.jirl)
+                                && !pair_raw && !pair_waw
+                                && !slot1_inflight_hazard;
+wire perf_v3_opp_load = perf_v3_common_issue_context
+                       && pair_slot0_simple_alu
+                       && pair_slot1_dec.load && !pair_slot1_inst_dec.ll_w
+                       && !pair_raw && !pair_waw && !slot1_inflight_hazard;
+wire perf_v3_opp_store = perf_v3_common_issue_context
+                        && pair_slot0_simple_alu
+                        && pair_slot1_dec.store_no_result
+                        && !pair_raw && !slot1_inflight_hazard;
+
+reg [31:0] perf_v3_total_cnt, perf_v3_issued_cnt;
+reg [31:0] perf_v3_no_slot1_cnt, perf_v3_pc_cnt, perf_v3_slot0_cnt;
+reg [31:0] perf_v3_type_cnt, perf_v3_raw_cnt, perf_v3_waw_cnt;
+reg [31:0] perf_v3_inflight_cnt, perf_v3_structural_cnt;
+reg [31:0] perf_v3_prediction_cnt, perf_v3_backpressure_cnt;
+reg [31:0] perf_v3_type_cond_cnt, perf_v3_type_uncond_cnt;
+reg [31:0] perf_v3_type_load_cnt, perf_v3_type_store_cnt;
+reg [31:0] perf_v3_type_muldiv_cnt, perf_v3_type_special_cnt, perf_v3_type_other_cnt;
+reg [31:0] perf_v3_raw_simple_cnt, perf_v3_raw_load_cnt, perf_v3_raw_muldiv_cnt;
+reg [31:0] perf_v3_raw_special_cnt, perf_v3_raw_no_result_cnt;
+reg [31:0] perf_v3_inflight_ds1_cnt, perf_v3_inflight_ex0_cnt, perf_v3_inflight_ex1_cnt;
+reg [31:0] perf_v3_inflight_mem0_cnt, perf_v3_inflight_mem1_cnt;
+reg [31:0] perf_v3_inflight_wb0_cnt, perf_v3_inflight_wb1_cnt;
+reg [31:0] perf_v3_opp_raw_cnt, perf_v3_opp_inflight_cnt;
+reg [31:0] perf_v3_opp_cond_cnt, perf_v3_opp_uncond_cnt;
+reg [31:0] perf_v3_opp_load_cnt, perf_v3_opp_store_cnt;
+reg        perf_v3_dump_enabled;
+
+initial begin
+    perf_v3_dump_enabled = $test$plusargs("MYCPU_DUMP_PERF");
+end
+
+always @(posedge clk) begin
+    if (reset) begin
+        perf_v3_total_cnt <= 0; perf_v3_issued_cnt <= 0;
+        perf_v3_no_slot1_cnt <= 0; perf_v3_pc_cnt <= 0; perf_v3_slot0_cnt <= 0;
+        perf_v3_type_cnt <= 0; perf_v3_raw_cnt <= 0; perf_v3_waw_cnt <= 0;
+        perf_v3_inflight_cnt <= 0; perf_v3_structural_cnt <= 0;
+        perf_v3_prediction_cnt <= 0; perf_v3_backpressure_cnt <= 0;
+        perf_v3_type_cond_cnt <= 0; perf_v3_type_uncond_cnt <= 0;
+        perf_v3_type_load_cnt <= 0; perf_v3_type_store_cnt <= 0;
+        perf_v3_type_muldiv_cnt <= 0; perf_v3_type_special_cnt <= 0; perf_v3_type_other_cnt <= 0;
+        perf_v3_raw_simple_cnt <= 0; perf_v3_raw_load_cnt <= 0; perf_v3_raw_muldiv_cnt <= 0;
+        perf_v3_raw_special_cnt <= 0; perf_v3_raw_no_result_cnt <= 0;
+        perf_v3_inflight_ds1_cnt <= 0; perf_v3_inflight_ex0_cnt <= 0; perf_v3_inflight_ex1_cnt <= 0;
+        perf_v3_inflight_mem0_cnt <= 0; perf_v3_inflight_mem1_cnt <= 0;
+        perf_v3_inflight_wb0_cnt <= 0; perf_v3_inflight_wb1_cnt <= 0;
+        perf_v3_opp_raw_cnt <= 0; perf_v3_opp_inflight_cnt <= 0;
+        perf_v3_opp_cond_cnt <= 0; perf_v3_opp_uncond_cnt <= 0;
+        perf_v3_opp_load_cnt <= 0; perf_v3_opp_store_cnt <= 0;
+    end
+    else begin
+        if (perf_v3_pair_accept) perf_v3_total_cnt <= perf_v3_total_cnt + 1;
+        if (perf_window_count_en && pair_issue_fire) perf_v3_issued_cnt <= perf_v3_issued_cnt + 1;
+        if (perf_v3_primary_no_slot1) perf_v3_no_slot1_cnt <= perf_v3_no_slot1_cnt + 1;
+        if (perf_v3_primary_pc) perf_v3_pc_cnt <= perf_v3_pc_cnt + 1;
+        if (perf_v3_primary_slot0) perf_v3_slot0_cnt <= perf_v3_slot0_cnt + 1;
+        if (perf_v3_primary_type) perf_v3_type_cnt <= perf_v3_type_cnt + 1;
+        if (perf_v3_primary_raw) perf_v3_raw_cnt <= perf_v3_raw_cnt + 1;
+        if (perf_v3_primary_waw) perf_v3_waw_cnt <= perf_v3_waw_cnt + 1;
+        if (perf_v3_primary_inflight) perf_v3_inflight_cnt <= perf_v3_inflight_cnt + 1;
+        if (perf_v3_primary_structural) perf_v3_structural_cnt <= perf_v3_structural_cnt + 1;
+        if (perf_v3_primary_prediction) perf_v3_prediction_cnt <= perf_v3_prediction_cnt + 1;
+        if (perf_v3_primary_backpressure) perf_v3_backpressure_cnt <= perf_v3_backpressure_cnt + 1;
+        if (perf_v3_type_cond_branch) perf_v3_type_cond_cnt <= perf_v3_type_cond_cnt + 1;
+        if (perf_v3_type_uncond_branch) perf_v3_type_uncond_cnt <= perf_v3_type_uncond_cnt + 1;
+        if (perf_v3_type_load) perf_v3_type_load_cnt <= perf_v3_type_load_cnt + 1;
+        if (perf_v3_type_store) perf_v3_type_store_cnt <= perf_v3_type_store_cnt + 1;
+        if (perf_v3_type_muldiv) perf_v3_type_muldiv_cnt <= perf_v3_type_muldiv_cnt + 1;
+        if (perf_v3_type_special) perf_v3_type_special_cnt <= perf_v3_type_special_cnt + 1;
+        if (perf_v3_type_other) perf_v3_type_other_cnt <= perf_v3_type_other_cnt + 1;
+        if (perf_v3_raw_prod_simple_alu) perf_v3_raw_simple_cnt <= perf_v3_raw_simple_cnt + 1;
+        if (perf_v3_raw_prod_load) perf_v3_raw_load_cnt <= perf_v3_raw_load_cnt + 1;
+        if (perf_v3_raw_prod_muldiv) perf_v3_raw_muldiv_cnt <= perf_v3_raw_muldiv_cnt + 1;
+        if (perf_v3_raw_prod_csr_special) perf_v3_raw_special_cnt <= perf_v3_raw_special_cnt + 1;
+        if (perf_v3_raw_prod_no_result) perf_v3_raw_no_result_cnt <= perf_v3_raw_no_result_cnt + 1;
+        if (perf_v3_inflight_resident_ds_slot1) perf_v3_inflight_ds1_cnt <= perf_v3_inflight_ds1_cnt + 1;
+        if (perf_v3_inflight_ex_slot0) perf_v3_inflight_ex0_cnt <= perf_v3_inflight_ex0_cnt + 1;
+        if (perf_v3_inflight_ex_slot1) perf_v3_inflight_ex1_cnt <= perf_v3_inflight_ex1_cnt + 1;
+        if (perf_v3_inflight_mem_slot0) perf_v3_inflight_mem0_cnt <= perf_v3_inflight_mem0_cnt + 1;
+        if (perf_v3_inflight_mem_slot1) perf_v3_inflight_mem1_cnt <= perf_v3_inflight_mem1_cnt + 1;
+        if (perf_v3_inflight_wb_slot0) perf_v3_inflight_wb0_cnt <= perf_v3_inflight_wb0_cnt + 1;
+        if (perf_v3_inflight_wb_slot1) perf_v3_inflight_wb1_cnt <= perf_v3_inflight_wb1_cnt + 1;
+        if (perf_v3_opp_same_packet_raw) perf_v3_opp_raw_cnt <= perf_v3_opp_raw_cnt + 1;
+        if (perf_v3_opp_inflight) perf_v3_opp_inflight_cnt <= perf_v3_opp_inflight_cnt + 1;
+        if (perf_v3_opp_cond_branch) perf_v3_opp_cond_cnt <= perf_v3_opp_cond_cnt + 1;
+        if (perf_v3_opp_uncond_branch) perf_v3_opp_uncond_cnt <= perf_v3_opp_uncond_cnt + 1;
+        if (perf_v3_opp_load) perf_v3_opp_load_cnt <= perf_v3_opp_load_cnt + 1;
+        if (perf_v3_opp_store) perf_v3_opp_store_cnt <= perf_v3_opp_store_cnt + 1;
+    end
+end
+
+always @(posedge clk) begin
+    if (!reset && perf_window_count_en && pair_accept) begin
+        if ((pair_issue_fire + perf_v3_primary_no_slot1 + perf_v3_primary_pc
+             + perf_v3_primary_slot0 + perf_v3_primary_type + perf_v3_primary_raw
+             + perf_v3_primary_waw + perf_v3_primary_inflight
+             + perf_v3_primary_structural + perf_v3_primary_prediction
+             + perf_v3_primary_backpressure) != 1)
+            $fatal(1, "M1 pair primary reason is not one-hot/exhaustive");
+    end
+    if (!reset && perf_v3_primary_inflight
+        && !(perf_v3_inflight_resident_ds_slot1 || perf_v3_inflight_ex_slot0
+          || perf_v3_inflight_ex_slot1 || perf_v3_inflight_mem_slot0
+          || perf_v3_inflight_mem_slot1 || perf_v3_inflight_wb_slot0
+          || perf_v3_inflight_wb_slot1))
+        $fatal(1, "M1 inflight producer location is missing");
+end
+
+final begin
+    if (perf_v3_dump_enabled) begin
+        $display("MYCPU_PERF_V3 total_adjacent_pair=%0d", perf_v3_total_cnt);
+        $display("MYCPU_PERF_V3 pair_issued=%0d", perf_v3_issued_cnt);
+        $display("MYCPU_PERF_V3 primary_no_slot1_candidate=%0d", perf_v3_no_slot1_cnt);
+        $display("MYCPU_PERF_V3 primary_pc_not_contiguous=%0d", perf_v3_pc_cnt);
+        $display("MYCPU_PERF_V3 primary_slot0_not_pairable=%0d", perf_v3_slot0_cnt);
+        $display("MYCPU_PERF_V3 primary_slot1_type_unsupported=%0d", perf_v3_type_cnt);
+        $display("MYCPU_PERF_V3 primary_same_packet_RAW_not_bypassable=%0d", perf_v3_raw_cnt);
+        $display("MYCPU_PERF_V3 primary_WAW=%0d", perf_v3_waw_cnt);
+        $display("MYCPU_PERF_V3 primary_inflight_dependency=%0d", perf_v3_inflight_cnt);
+        $display("MYCPU_PERF_V3 primary_structural_conflict=%0d", perf_v3_structural_cnt);
+        $display("MYCPU_PERF_V3 primary_prediction_or_redirect_constraint=%0d", perf_v3_prediction_cnt);
+        $display("MYCPU_PERF_V3 primary_commit_or_backpressure_constraint=%0d", perf_v3_backpressure_cnt);
+        $display("MYCPU_PERF_V3 type_conditional_branch=%0d", perf_v3_type_cond_cnt);
+        $display("MYCPU_PERF_V3 type_unconditional_branch=%0d", perf_v3_type_uncond_cnt);
+        $display("MYCPU_PERF_V3 type_load=%0d", perf_v3_type_load_cnt);
+        $display("MYCPU_PERF_V3 type_store=%0d", perf_v3_type_store_cnt);
+        $display("MYCPU_PERF_V3 type_muldiv=%0d", perf_v3_type_muldiv_cnt);
+        $display("MYCPU_PERF_V3 type_CSR_TLB_cache_barrier=%0d", perf_v3_type_special_cnt);
+        $display("MYCPU_PERF_V3 type_other_special=%0d", perf_v3_type_other_cnt);
+        $display("MYCPU_PERF_V3 raw_producer_simple_ALU=%0d", perf_v3_raw_simple_cnt);
+        $display("MYCPU_PERF_V3 raw_producer_load=%0d", perf_v3_raw_load_cnt);
+        $display("MYCPU_PERF_V3 raw_producer_muldiv=%0d", perf_v3_raw_muldiv_cnt);
+        $display("MYCPU_PERF_V3 raw_producer_CSR_or_special=%0d", perf_v3_raw_special_cnt);
+        $display("MYCPU_PERF_V3 raw_producer_no_GPR_result=%0d", perf_v3_raw_no_result_cnt);
+        $display("MYCPU_PERF_V3 inflight_resident_DS_slot1=%0d", perf_v3_inflight_ds1_cnt);
+        $display("MYCPU_PERF_V3 inflight_EX_slot0=%0d", perf_v3_inflight_ex0_cnt);
+        $display("MYCPU_PERF_V3 inflight_EX_slot1=%0d", perf_v3_inflight_ex1_cnt);
+        $display("MYCPU_PERF_V3 inflight_MEM_slot0=%0d", perf_v3_inflight_mem0_cnt);
+        $display("MYCPU_PERF_V3 inflight_MEM_slot1=%0d", perf_v3_inflight_mem1_cnt);
+        $display("MYCPU_PERF_V3 inflight_WB_slot0=%0d", perf_v3_inflight_wb0_cnt);
+        $display("MYCPU_PERF_V3 inflight_WB_slot1=%0d", perf_v3_inflight_wb1_cnt);
+        $display("MYCPU_PERF_V3 opportunity_same_packet_RAW=%0d", perf_v3_opp_raw_cnt);
+        $display("MYCPU_PERF_V3 opportunity_inflight_dependency=%0d", perf_v3_opp_inflight_cnt);
+        $display("MYCPU_PERF_V3 opportunity_conditional_branch=%0d", perf_v3_opp_cond_cnt);
+        $display("MYCPU_PERF_V3 opportunity_unconditional_branch=%0d", perf_v3_opp_uncond_cnt);
+        $display("MYCPU_PERF_V3 opportunity_load=%0d", perf_v3_opp_load_cnt);
+        $display("MYCPU_PERF_V3 opportunity_store=%0d", perf_v3_opp_store_cnt);
+    end
+end
+`endif
 `endif
 assign ds_pop_two = pair_issue_fire;
 assign slot1_commit_entry.valid    = pair_issue_fire;
@@ -857,6 +1315,11 @@ assign slot1_commit_entry.rf_wdata = slot1_alu_result;
 assign slot1_commit_entry.alu_op   = pair_slot1_ctrl.alu_op;
 assign slot1_commit_entry.alu_src1 = slot1_alu_src1;
 assign slot1_commit_entry.alu_src2 = slot1_alu_src2;
+assign slot1_commit_entry.src1_uses_reg = slot1_src1_uses_reg;
+assign slot1_commit_entry.src2_uses_reg = slot1_src2_uses_reg;
+assign slot1_commit_entry.src1_raddr = pair_slot1_fields.rj;
+assign slot1_commit_entry.src2_raddr = pair_slot1_uses_rd
+                                     ? pair_slot1_fields.rd : pair_slot1_fields.rk;
 assign slot1_commit_entry.src1_from_slot0 = pair_slot1_src1_from_slot0;
 assign slot1_commit_entry.src2_from_slot0 = pair_slot1_src2_from_slot0;
 
@@ -872,8 +1335,8 @@ assign ds_to_es_bus.slot1_rf_we    = slot1_ds_entry_r.rf_we;
 assign ds_to_es_bus.slot1_rf_waddr = slot1_ds_entry_r.rf_waddr;
 assign ds_to_es_bus.slot1_rf_wdata = slot1_ds_entry_r.rf_wdata;
 assign ds_to_es_bus.slot1_alu_op   = slot1_ds_entry_r.alu_op;
-assign ds_to_es_bus.slot1_alu_src1 = slot1_ds_entry_r.alu_src1;
-assign ds_to_es_bus.slot1_alu_src2 = slot1_ds_entry_r.alu_src2;
+assign ds_to_es_bus.slot1_alu_src1 = slot1_ds_alu_src1;
+assign ds_to_es_bus.slot1_alu_src2 = slot1_ds_alu_src2;
 assign ds_to_es_bus.slot1_src1_from_slot0 = slot1_ds_entry_r.src1_from_slot0;
 assign ds_to_es_bus.slot1_src2_from_slot0 = slot1_ds_entry_r.src2_from_slot0;
 
@@ -1212,11 +1675,49 @@ end
 always @(posedge clk) begin
     if (!reset) begin
         if (pair_issue_fire && (!pair_pc_sequential || !pair_raw_allowed || pair_waw
-            || slot1_inflight_hazard
+            || slot1_inflight_block
             || pair_slot0_exception_like || pair_slot1_exception_like
             || pair_serializing || pair_slot1_dec.mem || pair_slot1_muldiv
             || !pair_slot1_simple_alu))
             $fatal(1, "slot1 issued outside the simple-ALU legality envelope");
+        if (ds_issue && slot1_ds_entry_r.valid && slot1_forward_data_wait)
+            $fatal(1, "slot1 issued before an older load result became valid");
+        if (ds_issue && slot1_ds_entry_r.valid && slot1_src1_from_es1
+            && (slot1_ds_alu_src1 != es_slot1_rf_wdata))
+            $fatal(1, "slot1 src1 EX slot1 forwarding mismatch");
+        if (ds_issue && slot1_ds_entry_r.valid && slot1_src1_from_es0
+            && (slot1_ds_alu_src1 != es_to_ds_value))
+            $fatal(1, "slot1 src1 EX slot0 forwarding mismatch");
+        if (ds_issue && slot1_ds_entry_r.valid && slot1_src1_from_ms1
+            && (slot1_ds_alu_src1 != ms_slot1_rf_wdata))
+            $fatal(1, "slot1 src1 MEM slot1 forwarding mismatch");
+        if (ds_issue && slot1_ds_entry_r.valid && slot1_src1_from_ms0
+            && (slot1_ds_alu_src1 != ms_to_ds_value))
+            $fatal(1, "slot1 src1 MEM slot0 forwarding mismatch");
+        if (ds_issue && slot1_ds_entry_r.valid && slot1_src1_from_ws1
+            && (slot1_ds_alu_src1 != ws_slot1_rf_wdata))
+            $fatal(1, "slot1 src1 WB slot1 forwarding mismatch");
+        if (ds_issue && slot1_ds_entry_r.valid && slot1_src1_from_ws0
+            && (slot1_ds_alu_src1 != ws_to_ds_value))
+            $fatal(1, "slot1 src1 WB slot0 forwarding mismatch");
+        if (ds_issue && slot1_ds_entry_r.valid && slot1_src2_from_es1
+            && (slot1_ds_alu_src2 != es_slot1_rf_wdata))
+            $fatal(1, "slot1 src2 EX slot1 forwarding mismatch");
+        if (ds_issue && slot1_ds_entry_r.valid && slot1_src2_from_es0
+            && (slot1_ds_alu_src2 != es_to_ds_value))
+            $fatal(1, "slot1 src2 EX slot0 forwarding mismatch");
+        if (ds_issue && slot1_ds_entry_r.valid && slot1_src2_from_ms1
+            && (slot1_ds_alu_src2 != ms_slot1_rf_wdata))
+            $fatal(1, "slot1 src2 MEM slot1 forwarding mismatch");
+        if (ds_issue && slot1_ds_entry_r.valid && slot1_src2_from_ms0
+            && (slot1_ds_alu_src2 != ms_to_ds_value))
+            $fatal(1, "slot1 src2 MEM slot0 forwarding mismatch");
+        if (ds_issue && slot1_ds_entry_r.valid && slot1_src2_from_ws1
+            && (slot1_ds_alu_src2 != ws_slot1_rf_wdata))
+            $fatal(1, "slot1 src2 WB slot1 forwarding mismatch");
+        if (ds_issue && slot1_ds_entry_r.valid && slot1_src2_from_ws0
+            && (slot1_ds_alu_src2 != ws_to_ds_value))
+            $fatal(1, "slot1 src2 WB slot0 forwarding mismatch");
 `ifdef SIMULATION
         if (ds_to_es_valid && es_allowin && ds_to_es_bus.slot1_valid
             && (ds_to_es_bus.slot1_verify_generation != slot1_verify_generation))

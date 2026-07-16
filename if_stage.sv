@@ -31,6 +31,7 @@ module if_stage(
     input  wire bpu_update_t        bpu_update
 `ifdef MYCPU_ENABLE_PERF_COUNTER
     ,
+    input  wire       perf_window_count_en,
     // 性能计数事件：只提供组合脉冲，真正计数器集中在core里。
     output wire       perf_if_wait_data,
     output wire       perf_if_backpressure,
@@ -636,6 +637,72 @@ wire                   perf_slot1_not_simple_other_w = perf_slot1_block_not_simp
                                                     && !perf_slot1_not_simple_store_w
                                                     && !perf_slot1_not_simple_csr_tlb_w
                                                     && !perf_slot1_not_simple_muldiv_w;
+
+`ifndef SYNTHESIS
+// ID只能观察已经进入FQ的slot1。这里额外记录满足其余双word取指条件、
+// 但因第二条指令类型被当前入队策略挡住的候选，作为扩展slot1类型的前端上界。
+wire perf_v3_frontend_candidate_base = perf_window_count_en
+                                      && perf_slot1_candidate
+                                      && fetchq_has_two_slots
+                                      && if_slot0_dual_fetch_safe
+                                      && !slot0_fetch_ex
+                                      && !fs_pred_taken;
+wire perf_v3_frontend_cond_branch = perf_v3_frontend_candidate_base
+                                   && if_slot1_dec.branch_cmp;
+wire perf_v3_frontend_uncond_branch = perf_v3_frontend_candidate_base
+                                     && (if_slot1_inst_dec.b
+                                      || if_slot1_inst_dec.bl
+                                      || if_slot1_inst_dec.jirl);
+wire perf_v3_frontend_load = perf_v3_frontend_candidate_base
+                            && if_slot1_plain_load_fetch_safe;
+wire perf_v3_frontend_store = perf_v3_frontend_candidate_base
+                             && if_slot1_plain_store_fetch_safe;
+wire perf_v3_frontend_muldiv = perf_v3_frontend_candidate_base
+                              && if_slot1_muldiv;
+
+reg [31:0] perf_v3_frontend_cond_branch_cnt;
+reg [31:0] perf_v3_frontend_uncond_branch_cnt;
+reg [31:0] perf_v3_frontend_load_cnt;
+reg [31:0] perf_v3_frontend_store_cnt;
+reg [31:0] perf_v3_frontend_muldiv_cnt;
+reg        perf_v3_frontend_dump_enabled;
+
+initial begin
+    perf_v3_frontend_dump_enabled = $test$plusargs("MYCPU_DUMP_PERF");
+end
+
+always @(posedge clk) begin
+    if (reset) begin
+        perf_v3_frontend_cond_branch_cnt   <= 32'b0;
+        perf_v3_frontend_uncond_branch_cnt <= 32'b0;
+        perf_v3_frontend_load_cnt          <= 32'b0;
+        perf_v3_frontend_store_cnt         <= 32'b0;
+        perf_v3_frontend_muldiv_cnt        <= 32'b0;
+    end
+    else begin
+        if (perf_v3_frontend_cond_branch)
+            perf_v3_frontend_cond_branch_cnt <= perf_v3_frontend_cond_branch_cnt + 32'b1;
+        if (perf_v3_frontend_uncond_branch)
+            perf_v3_frontend_uncond_branch_cnt <= perf_v3_frontend_uncond_branch_cnt + 32'b1;
+        if (perf_v3_frontend_load)
+            perf_v3_frontend_load_cnt <= perf_v3_frontend_load_cnt + 32'b1;
+        if (perf_v3_frontend_store)
+            perf_v3_frontend_store_cnt <= perf_v3_frontend_store_cnt + 32'b1;
+        if (perf_v3_frontend_muldiv)
+            perf_v3_frontend_muldiv_cnt <= perf_v3_frontend_muldiv_cnt + 32'b1;
+    end
+end
+
+final begin
+    if (perf_v3_frontend_dump_enabled) begin
+        $display("MYCPU_PERF_V3 frontend_candidate_conditional_branch=%0d", perf_v3_frontend_cond_branch_cnt);
+        $display("MYCPU_PERF_V3 frontend_candidate_unconditional_branch=%0d", perf_v3_frontend_uncond_branch_cnt);
+        $display("MYCPU_PERF_V3 frontend_candidate_load=%0d", perf_v3_frontend_load_cnt);
+        $display("MYCPU_PERF_V3 frontend_candidate_store=%0d", perf_v3_frontend_store_cnt);
+        $display("MYCPU_PERF_V3 frontend_candidate_muldiv=%0d", perf_v3_frontend_muldiv_cnt);
+    end
+end
+`endif
 `endif
 wire [FETCHQ_IDX_W:0]  fetchq_push_count = {{FETCHQ_IDX_W{1'b0}}, fetchq_push0}
                                          + {{FETCHQ_IDX_W{1'b0}}, fetchq_push1};

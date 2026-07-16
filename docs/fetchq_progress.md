@@ -567,7 +567,8 @@ All user specified timing constraints are met. The flow still reports existing i
 
 Base commit: `146c628 perf: add conservative same-line two-word fetch`.
 
-Design document: [`docs/dual_issue_plan.md`](dual_issue_plan.md).
+该阶段的早期计划已由实际实现与验证记录
+[`docs/perf/dual_issue_v1_simple_alu.md`](perf/dual_issue_v1_simple_alu.md) 取代。
 
 Conclusion: do not implement full dual issue yet. The only RTL path that stays inside the current constraints is an asymmetric, in-order, conservative design:
 

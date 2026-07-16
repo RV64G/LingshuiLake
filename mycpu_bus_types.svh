@@ -520,6 +520,10 @@ typedef struct packed {
     alu_op_t   alu_op;
     reg [31:0] alu_src1;
     reg [31:0] alu_src2;
+    reg        src1_uses_reg;
+    reg        src2_uses_reg;
+    reg [ 4:0] src1_raddr;
+    reg [ 4:0] src2_raddr;
     reg        src1_from_slot0;
     reg        src2_from_slot0;
 } slot1_commit_entry_t;

@@ -88,6 +88,7 @@ module wb_stage(
 `endif
 `ifdef MYCPU_ENABLE_PERF_COUNTER
         ,
+	    input  wire       perf_window_count_en,
 	    // 性能计数事件：WB级有效表示本拍有一条指令到达精确提交点。
 	    output wire       perf_commit_valid,
 	    output wire       perf_ws_load_valid,
@@ -214,6 +215,26 @@ assign perf_commit_valid = ws_commit_valid;
 assign perf_ws_load_valid = ws_commit_valid && ws_res_from_mem_f;
 assign perf_ws_load_cached = perf_ws_load_valid && ms_to_ws_bus_r.data_mem_type;
 assign perf_ws_load_uncached = perf_ws_load_valid && !ms_to_ws_bus_r.data_mem_type;
+`ifndef SYNTHESIS
+reg [31:0] perf_v3_slot1_committed_cnt;
+reg        perf_v3_slot1_dump_enabled;
+
+initial begin
+    perf_v3_slot1_dump_enabled = $test$plusargs("MYCPU_DUMP_PERF");
+end
+
+always @(posedge clk) begin
+    if (reset)
+        perf_v3_slot1_committed_cnt <= 32'b0;
+    else if (perf_window_count_en && ws_commit1_valid)
+        perf_v3_slot1_committed_cnt <= perf_v3_slot1_committed_cnt + 32'b1;
+end
+
+final begin
+    if (perf_v3_slot1_dump_enabled)
+        $display("MYCPU_PERF_V3 slot1_committed=%0d", perf_v3_slot1_committed_cnt);
+end
+`endif
 `endif
 always @(posedge clk) begin
     if (reset) begin

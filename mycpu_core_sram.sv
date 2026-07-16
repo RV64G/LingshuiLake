@@ -1807,8 +1807,9 @@ if_stage if_stage(
 	    .fetch_tlb_resp  (fetch_tlb_resp  ),
 	    .bpu_update      (bpu_update      )
 `ifdef MYCPU_ENABLE_PERF_COUNTER
-        ,
-	    .perf_if_wait_data   (perf_if_wait_data   ),
+	        ,
+		    .perf_window_count_en(perf_window_count_en),
+		    .perf_if_wait_data   (perf_if_wait_data   ),
 	    .perf_if_backpressure(perf_if_backpressure),
 	    .perf_inst_req_fire  (perf_inst_req_fire  ),
 	    .perf_fetchq_push    (perf_fetchq_push    ),
@@ -1982,8 +1983,9 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
 	    .addr_trans_refetch_req      (addr_trans_refetch_req      ),
 	    .es_br_flush    (es_br_flush    )
 `ifdef MYCPU_ENABLE_PERF_COUNTER
-        ,
-	    .perf_id_stall_total     (perf_id_stall_total     ),
+	        ,
+		    .perf_window_count_en(perf_window_count_en),
+		    .perf_id_stall_total     (perf_id_stall_total     ),
 	    .perf_id_stall_load_use  (perf_id_stall_load_use  ),
 	    .perf_id_stall_ex_forward(perf_id_stall_ex_forward),
 	    .perf_id_stall_csr       (perf_id_stall_csr       ),
@@ -2314,7 +2316,8 @@ wb_stage wb_stage(
 `endif
 `ifdef MYCPU_ENABLE_PERF_COUNTER
             ,
-		    .perf_commit_valid(perf_commit_valid),
+			    .perf_window_count_en(perf_window_count_en),
+			    .perf_commit_valid(perf_commit_valid),
 		    .perf_ws_load_valid(perf_ws_load_valid),
 		    .perf_ws_load_cached(perf_ws_load_cached),
 		    .perf_ws_load_uncached(perf_ws_load_uncached)
