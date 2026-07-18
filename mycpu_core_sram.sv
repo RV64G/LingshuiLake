@@ -167,6 +167,10 @@ reg [31:0] perf_load_uncached_bucket_cnt [0:15];
 reg [31:0] perf_store_cached_bucket_cnt [0:15];
 reg [31:0] perf_store_uncached_bucket_cnt [0:15];
 reg        perf_window_active;
+`ifndef SYNTHESIS
+reg        perf_rdcnt_window_mode;
+reg        perf_rdcnt_window_active;
+`endif
 reg [31:0] perf_win_cycle_cnt;
 reg [31:0] perf_win_commit_cnt;
 reg [31:0] perf_win_branch_count_cnt;
@@ -313,7 +317,13 @@ reg [31:0] perf_io_other_wait_cnt;
 integer perf_bucket_i;
 
 wire perf_data_req_fire = data_sram_req && data_sram_addr_ok;
+`ifndef SYNTHESIS
+wire perf_window_count_en = perf_rdcnt_window_mode
+                          ? (perf_rdcnt_window_active && !perf_ws_rdcntvl_valid)
+                          : (perf_window_active && !perf_timer_load_req);
+`else
 wire perf_window_count_en = perf_window_active && !perf_timer_load_req;
+`endif
 wire perf_win_fetchq_empty_class_branch = perf_window_count_en && perf_fetchq_empty_cycle && es_br_flush;
 wire perf_win_fetchq_empty_class_old_resp = perf_window_count_en && perf_fetchq_empty_cycle
                                           && !perf_win_fetchq_empty_class_branch
@@ -438,6 +448,9 @@ always @(posedge clk) begin
         perf_load_cached_dmw_cnt      <= 32'b0;
         perf_load_cached_tlb_cnt      <= 32'b0;
         perf_window_active            <= 1'b0;
+`ifndef SYNTHESIS
+        perf_rdcnt_window_active      <= 1'b0;
+`endif
         perf_win_cycle_cnt            <= 32'b0;
         perf_win_commit_cnt           <= 32'b0;
         perf_win_branch_count_cnt     <= 32'b0;
@@ -685,6 +698,10 @@ always @(posedge clk) begin
                 perf_window_active <= 1'b1;
             end
         end
+`ifndef SYNTHESIS
+        if (perf_rdcnt_window_mode && perf_ws_rdcntvl_valid)
+            perf_rdcnt_window_active <= ~perf_rdcnt_window_active;
+`endif
         if (perf_window_count_en)                         perf_win_cycle_cnt <= perf_win_cycle_cnt + 32'b1;
         if (perf_window_count_en && perf_commit_valid)    perf_win_commit_cnt <= perf_win_commit_cnt + 32'b1;
         if (perf_window_count_en && bpu_update.valid && bpu_update.is_branch) perf_win_branch_count_cnt <= perf_win_branch_count_cnt + 32'b1;
@@ -940,6 +957,180 @@ assign perf_debug_bus = {
 reg perf_dump_enabled;
 initial begin
     perf_dump_enabled = $test$plusargs("MYCPU_DUMP_PERF");
+    perf_rdcnt_window_mode = $test$plusargs("MYCPU_PERF_RDCNT_WINDOW");
+end
+
+// M3只做仿真归因，不进入综合。延迟从EX请求被接受算到MEM看到data_ok。
+reg [31:0] perf_m3_cached_load_hit_wait_cnt;
+reg [31:0] perf_m3_cached_load_miss_wait_cnt;
+reg [31:0] perf_m3_uncached_load_wait_cnt;
+reg [31:0] perf_m3_refill_wait_cnt;
+reg [31:0] perf_m3_addr_ok_wait_cnt;
+reg [31:0] perf_m3_data_ok_wait_cnt;
+reg [31:0] perf_m3_memory_wait_cycle_cnt;
+reg [31:0] perf_m3_complete_backpressure_cnt;
+reg [31:0] perf_m3_load_use_ex_cnt;
+reg [31:0] perf_m3_load_use_mem_wait_cnt;
+reg [31:0] perf_m3_load_use_mem_ready_cnt;
+reg [31:0] perf_m3_load_use_wb_cnt;
+reg [31:0] perf_m3_store_wait_cnt;
+reg [31:0] perf_m3_cacop_wait_cnt;
+reg [31:0] perf_m3_tlb_wait_cnt;
+reg [31:0] perf_m3_handshake_bubble_savable_cnt;
+reg [31:0] perf_m3_store_wait_actionable_cnt;
+reg [31:0] perf_m3_latency_1_cnt;
+reg [31:0] perf_m3_latency_2_cnt;
+reg [31:0] perf_m3_latency_3_cnt;
+reg [31:0] perf_m3_latency_4_7_cnt;
+reg [31:0] perf_m3_latency_8_15_cnt;
+reg [31:0] perf_m3_latency_16_31_cnt;
+reg [31:0] perf_m3_latency_32_plus_cnt;
+reg [31:0] perf_m3_latency_complete_cnt;
+reg [63:0] perf_m3_latency_sum_cnt;
+reg [31:0] perf_m3_cached_load_complete_cnt;
+reg [63:0] perf_m3_cached_load_latency_sum_cnt;
+reg [31:0] perf_m3_uncached_load_complete_cnt;
+reg [63:0] perf_m3_uncached_load_latency_sum_cnt;
+reg        perf_m3_req_active;
+reg        perf_m3_req_is_load;
+reg        perf_m3_req_is_cached;
+reg [31:0] perf_m3_req_age;
+wire [32:0] perf_m3_completed_latency = {1'b0, perf_m3_req_age} + 33'd1;
+
+always @(posedge clk) begin
+    if (reset) begin
+        perf_m3_cached_load_hit_wait_cnt <= 0;
+        perf_m3_cached_load_miss_wait_cnt <= 0;
+        perf_m3_uncached_load_wait_cnt <= 0;
+        perf_m3_refill_wait_cnt <= 0;
+        perf_m3_addr_ok_wait_cnt <= 0;
+        perf_m3_data_ok_wait_cnt <= 0;
+        perf_m3_memory_wait_cycle_cnt <= 0;
+        perf_m3_complete_backpressure_cnt <= 0;
+        perf_m3_load_use_ex_cnt <= 0;
+        perf_m3_load_use_mem_wait_cnt <= 0;
+        perf_m3_load_use_mem_ready_cnt <= 0;
+        perf_m3_load_use_wb_cnt <= 0;
+        perf_m3_store_wait_cnt <= 0;
+        perf_m3_cacop_wait_cnt <= 0;
+        perf_m3_tlb_wait_cnt <= 0;
+        perf_m3_handshake_bubble_savable_cnt <= 0;
+        perf_m3_store_wait_actionable_cnt <= 0;
+        perf_m3_latency_1_cnt <= 0;
+        perf_m3_latency_2_cnt <= 0;
+        perf_m3_latency_3_cnt <= 0;
+        perf_m3_latency_4_7_cnt <= 0;
+        perf_m3_latency_8_15_cnt <= 0;
+        perf_m3_latency_16_31_cnt <= 0;
+        perf_m3_latency_32_plus_cnt <= 0;
+        perf_m3_latency_complete_cnt <= 0;
+        perf_m3_latency_sum_cnt <= 0;
+        perf_m3_cached_load_complete_cnt <= 0;
+        perf_m3_cached_load_latency_sum_cnt <= 0;
+        perf_m3_uncached_load_complete_cnt <= 0;
+        perf_m3_uncached_load_latency_sum_cnt <= 0;
+        perf_m3_req_active <= 1'b0;
+        perf_m3_req_is_load <= 1'b0;
+        perf_m3_req_is_cached <= 1'b0;
+        perf_m3_req_age <= 0;
+    end else begin
+        if (perf_window_count_en) begin
+            if (perf_dcache_load_hit_wait) perf_m3_cached_load_hit_wait_cnt <= perf_m3_cached_load_hit_wait_cnt + 1;
+            if (perf_dcache_load_miss_wait) perf_m3_cached_load_miss_wait_cnt <= perf_m3_cached_load_miss_wait_cnt + 1;
+            if (perf_dcache_uncached_load_wait) perf_m3_uncached_load_wait_cnt <= perf_m3_uncached_load_wait_cnt + 1;
+            if (perf_dcache_refill_wait) perf_m3_refill_wait_cnt <= perf_m3_refill_wait_cnt + 1;
+            if (perf_data_req_wait_addr_ok) perf_m3_addr_ok_wait_cnt <= perf_m3_addr_ok_wait_cnt + 1;
+            if (perf_data_req_wait_data_ok) perf_m3_data_ok_wait_cnt <= perf_m3_data_ok_wait_cnt + 1;
+            if (perf_ex_wait_addr_ok || perf_mem_wait_data_ok)
+                perf_m3_memory_wait_cycle_cnt <= perf_m3_memory_wait_cycle_cnt + 1;
+            if (perf_mem_complete_backpressure) perf_m3_complete_backpressure_cnt <= perf_m3_complete_backpressure_cnt + 1;
+            if (perf_load_use_from_ex) perf_m3_load_use_ex_cnt <= perf_m3_load_use_ex_cnt + 1;
+            if (perf_load_use_from_mem_waiting_data) perf_m3_load_use_mem_wait_cnt <= perf_m3_load_use_mem_wait_cnt + 1;
+            if (perf_load_use_from_mem_data_ready) perf_m3_load_use_mem_ready_cnt <= perf_m3_load_use_mem_ready_cnt + 1;
+            if (perf_load_use_from_wb) perf_m3_load_use_wb_cnt <= perf_m3_load_use_wb_cnt + 1;
+            if (perf_store_wait_total) perf_m3_store_wait_cnt <= perf_m3_store_wait_cnt + 1;
+            if (perf_dcache_cacop_wait) perf_m3_cacop_wait_cnt <= perf_m3_cacop_wait_cnt + 1;
+            if (perf_id_stall_tlb) perf_m3_tlb_wait_cnt <= perf_m3_tlb_wait_cnt + 1;
+            if (perf_ex_wait_addr_ok) perf_m3_handshake_bubble_savable_cnt <= perf_m3_handshake_bubble_savable_cnt + 1;
+            if (perf_store_wait_total || perf_store_blocked_by_cache_busy)
+                perf_m3_store_wait_actionable_cnt <= perf_m3_store_wait_actionable_cnt + 1;
+        end
+
+        if (perf_m3_req_active) begin
+            if (data_sram_data_ok) begin
+                if (perf_window_count_en) begin
+                    perf_m3_latency_complete_cnt <= perf_m3_latency_complete_cnt + 1;
+                    perf_m3_latency_sum_cnt <= perf_m3_latency_sum_cnt + perf_m3_completed_latency;
+                    if (perf_m3_completed_latency == 1) perf_m3_latency_1_cnt <= perf_m3_latency_1_cnt + 1;
+                    else if (perf_m3_completed_latency == 2) perf_m3_latency_2_cnt <= perf_m3_latency_2_cnt + 1;
+                    else if (perf_m3_completed_latency == 3) perf_m3_latency_3_cnt <= perf_m3_latency_3_cnt + 1;
+                    else if (perf_m3_completed_latency <= 7) perf_m3_latency_4_7_cnt <= perf_m3_latency_4_7_cnt + 1;
+                    else if (perf_m3_completed_latency <= 15) perf_m3_latency_8_15_cnt <= perf_m3_latency_8_15_cnt + 1;
+                    else if (perf_m3_completed_latency <= 31) perf_m3_latency_16_31_cnt <= perf_m3_latency_16_31_cnt + 1;
+                    else perf_m3_latency_32_plus_cnt <= perf_m3_latency_32_plus_cnt + 1;
+                    if (perf_m3_req_is_load && perf_m3_req_is_cached) begin
+                        perf_m3_cached_load_complete_cnt <= perf_m3_cached_load_complete_cnt + 1;
+                        perf_m3_cached_load_latency_sum_cnt <= perf_m3_cached_load_latency_sum_cnt + perf_m3_completed_latency;
+                    end
+                    if (perf_m3_req_is_load && !perf_m3_req_is_cached) begin
+                        perf_m3_uncached_load_complete_cnt <= perf_m3_uncached_load_complete_cnt + 1;
+                        perf_m3_uncached_load_latency_sum_cnt <= perf_m3_uncached_load_latency_sum_cnt + perf_m3_completed_latency;
+                    end
+                end
+                perf_m3_req_active <= perf_window_count_en && perf_lsu_req_total;
+                perf_m3_req_is_load <= perf_lsu_load_req;
+                perf_m3_req_is_cached <= perf_lsu_cached_load_req || perf_lsu_cached_store_req;
+                perf_m3_req_age <= 0;
+            end else begin
+                perf_m3_req_age <= perf_m3_req_age + 1;
+            end
+        end else if (perf_window_count_en && perf_lsu_req_total) begin
+            perf_m3_req_active <= 1'b1;
+            perf_m3_req_is_load <= perf_lsu_load_req;
+            perf_m3_req_is_cached <= perf_lsu_cached_load_req || perf_lsu_cached_store_req;
+            perf_m3_req_age <= 0;
+        end
+        if (!perf_window_count_en && !perf_rdcnt_window_active)
+            perf_m3_req_active <= 1'b0;
+    end
+end
+
+final begin
+    if (perf_dump_enabled) begin
+        $display("MYCPU_PERF_M3 cached_load_hit_wait=%0d", perf_m3_cached_load_hit_wait_cnt);
+        $display("MYCPU_PERF_M3 cached_load_miss_wait=%0d", perf_m3_cached_load_miss_wait_cnt);
+        $display("MYCPU_PERF_M3 uncached_load_wait=%0d", perf_m3_uncached_load_wait_cnt);
+        $display("MYCPU_PERF_M3 refill_wait=%0d", perf_m3_refill_wait_cnt);
+        $display("MYCPU_PERF_M3 addr_ok_wait=%0d", perf_m3_addr_ok_wait_cnt);
+        $display("MYCPU_PERF_M3 data_ok_wait=%0d", perf_m3_data_ok_wait_cnt);
+        $display("MYCPU_PERF_M3 memory_wait_cycle=%0d", perf_m3_memory_wait_cycle_cnt);
+        $display("MYCPU_PERF_M3 memory_complete_backpressure=%0d", perf_m3_complete_backpressure_cnt);
+        $display("MYCPU_PERF_M3 load_use_ex_data_not_returned=%0d", perf_m3_load_use_ex_cnt);
+        $display("MYCPU_PERF_M3 load_use_mem_data_not_returned=%0d", perf_m3_load_use_mem_wait_cnt);
+        $display("MYCPU_PERF_M3 load_use_mem_data_forwarded=%0d", perf_m3_load_use_mem_ready_cnt);
+        $display("MYCPU_PERF_M3 load_use_wb_dependency=%0d", perf_m3_load_use_wb_cnt);
+        $display("MYCPU_PERF_M3 store_wait=%0d", perf_m3_store_wait_cnt);
+        $display("MYCPU_PERF_M3 cacop_wait=%0d", perf_m3_cacop_wait_cnt);
+        $display("MYCPU_PERF_M3 tlb_wait=%0d", perf_m3_tlb_wait_cnt);
+        $display("MYCPU_PERF_M3 load_hit_early_return_savable=%0d", perf_m3_cached_load_hit_wait_cnt);
+        // MEM数据有效时现有ID前递不会产生load-use stall，因此严格可节省项为0。
+        $display("MYCPU_PERF_M3 load_forward_early_savable=0");
+        $display("MYCPU_PERF_M3 handshake_bubble_savable=%0d", perf_m3_handshake_bubble_savable_cnt);
+        $display("MYCPU_PERF_M3 store_wait_actionable=%0d", perf_m3_store_wait_actionable_cnt);
+        $display("MYCPU_PERF_M3 latency_1=%0d", perf_m3_latency_1_cnt);
+        $display("MYCPU_PERF_M3 latency_2=%0d", perf_m3_latency_2_cnt);
+        $display("MYCPU_PERF_M3 latency_3=%0d", perf_m3_latency_3_cnt);
+        $display("MYCPU_PERF_M3 latency_4_7=%0d", perf_m3_latency_4_7_cnt);
+        $display("MYCPU_PERF_M3 latency_8_15=%0d", perf_m3_latency_8_15_cnt);
+        $display("MYCPU_PERF_M3 latency_16_31=%0d", perf_m3_latency_16_31_cnt);
+        $display("MYCPU_PERF_M3 latency_32_plus=%0d", perf_m3_latency_32_plus_cnt);
+        $display("MYCPU_PERF_M3 latency_complete=%0d", perf_m3_latency_complete_cnt);
+        $display("MYCPU_PERF_M3 latency_sum=%0d", perf_m3_latency_sum_cnt);
+        $display("MYCPU_PERF_M3 cached_load_complete=%0d", perf_m3_cached_load_complete_cnt);
+        $display("MYCPU_PERF_M3 cached_load_latency_sum=%0d", perf_m3_cached_load_latency_sum_cnt);
+        $display("MYCPU_PERF_M3 uncached_load_complete=%0d", perf_m3_uncached_load_complete_cnt);
+        $display("MYCPU_PERF_M3 uncached_load_latency_sum=%0d", perf_m3_uncached_load_latency_sum_cnt);
+    end
 end
 
 final begin
@@ -1295,7 +1486,9 @@ wire         perf_id_stall_tlb;
 wire         perf_ex_wait_addr_ok;
 wire         perf_ex_wait_md;
 wire         perf_mem_wait_data_ok;
+wire         perf_mem_complete_backpressure;
 wire         perf_commit_valid;
+wire         perf_ws_rdcntvl_valid;
 wire         perf_lsu_req_total;
 wire         perf_lsu_load_req;
 wire         perf_lsu_store_req;
@@ -2235,6 +2428,7 @@ mem_stage mem_stage(
 	    .perf_store_wait_data_ok(perf_store_wait_data_ok),
 	    .perf_uncached_wait_data_ok(perf_uncached_wait_data_ok),
 	    .perf_store_wait_total(perf_store_wait_total),
+	    .perf_mem_complete_backpressure(perf_mem_complete_backpressure),
 	    .perf_ms_load_cached(perf_ms_load_cached),
 	    .perf_ms_load_uncached(perf_ms_load_uncached),
 	    .perf_io_confreg_wait(perf_io_confreg_wait),
@@ -2323,6 +2517,7 @@ wb_stage wb_stage(
             ,
 			    .perf_window_count_en(perf_window_count_en),
 			    .perf_commit_valid(perf_commit_valid),
+		    .perf_ws_rdcntvl_valid(perf_ws_rdcntvl_valid),
 		    .perf_ws_load_valid(perf_ws_load_valid),
 		    .perf_ws_load_cached(perf_ws_load_cached),
 		    .perf_ws_load_uncached(perf_ws_load_uncached)

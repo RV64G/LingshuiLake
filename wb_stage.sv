@@ -91,6 +91,7 @@ module wb_stage(
 	    input  wire       perf_window_count_en,
 	    // 性能计数事件：WB级有效表示本拍有一条指令到达精确提交点。
 	    output wire       perf_commit_valid,
+	    output wire       perf_ws_rdcntvl_valid,
 	    output wire       perf_ws_load_valid,
 	    output wire       perf_ws_load_cached,
 	    output wire       perf_ws_load_uncached
@@ -212,6 +213,13 @@ assign ws_allowin  = !ws_valid || ws_ready_go;
 `endif
 `ifdef MYCPU_ENABLE_PERF_COUNTER
 assign perf_commit_valid = ws_commit_valid;
+`ifndef SYNTHESIS
+// 团体赛性能程序用两次rdcntvl.w包住被测区间；只在仿真计数中识别该精确提交事件。
+assign perf_ws_rdcntvl_valid = ws_commit_valid && !ws_ex_f && !ws_ertn_flush_f
+                             && ((ws_inst & 32'hffffffe0) == 32'h00006000);
+`else
+assign perf_ws_rdcntvl_valid = 1'b0;
+`endif
 assign perf_ws_load_valid = ws_commit_valid && ws_res_from_mem_f;
 assign perf_ws_load_cached = perf_ws_load_valid && ms_to_ws_bus_r.data_mem_type;
 assign perf_ws_load_uncached = perf_ws_load_valid && !ms_to_ws_bus_r.data_mem_type;

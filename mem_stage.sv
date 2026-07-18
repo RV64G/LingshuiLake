@@ -49,6 +49,7 @@ module mem_stage(
     output wire                        perf_store_wait_data_ok,
     output wire                        perf_uncached_wait_data_ok,
     output wire                        perf_store_wait_total,
+    output wire                        perf_mem_complete_backpressure,
     output wire                        perf_ms_load_cached,
     output wire                        perf_ms_load_uncached,
     output wire                        perf_io_confreg_wait,
@@ -222,6 +223,9 @@ assign perf_load_wait_data_ok     = perf_mem_load_wait;
 assign perf_store_wait_data_ok    = perf_mem_store_wait;
 assign perf_uncached_wait_data_ok = perf_mem_data_wait && ms_sram_req && !ms_data_mem_type;
 assign perf_store_wait_total      = perf_mem_store_wait;
+assign perf_mem_complete_backpressure = ms_valid && (ms_sram_req | cacop_valid)
+                                      && (data_sram_data_ok | ms_bus_reg_valid)
+                                      && !ws_allowin;
 assign perf_ms_load_cached        = ms_valid && ms_sram_req && ms_res_from_mem && ms_data_mem_type;
 assign perf_ms_load_uncached      = ms_valid && ms_sram_req && ms_res_from_mem && !ms_data_mem_type;
 assign perf_io_confreg_wait       = perf_mem_data_wait && ms_sram_req && perf_ms_addr_confreg;
