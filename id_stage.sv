@@ -119,6 +119,7 @@ module id_stage #
 `ifdef MYCPU_ENABLE_PERF_COUNTER
     ,
     input  wire         perf_window_count_en,
+    input  wire [3:0]   perf_frontend_supply_reason,
     // 性能计数事件：只提供组合脉冲，真正计数器集中在core里。
     output wire         perf_id_stall_total,
     output wire         perf_id_stall_load_use,
@@ -1173,6 +1174,11 @@ reg [31:0] perf_v3_opp_raw_cnt, perf_v3_opp_inflight_cnt;
 reg [31:0] perf_v3_opp_cond_cnt, perf_v3_opp_uncond_cnt;
 reg [31:0] perf_v3_opp_load_cnt, perf_v3_opp_store_cnt;
 reg        perf_v3_dump_enabled;
+reg [3:0]  perf_m1_supply_reason_r;
+reg [31:0] perf_m1_slot0_ready_no_slot1_cnt;
+reg [31:0] perf_m1_supply_pair_actionable_cnt;
+reg [31:0] perf_m1_supply_reason_cnt [1:10];
+integer perf_m1_reason_i;
 
 initial begin
     perf_v3_dump_enabled = $test$plusargs("MYCPU_DUMP_PERF");
@@ -1294,6 +1300,18 @@ final begin
         $display("MYCPU_PERF_V3 opportunity_unconditional_branch=%0d", perf_v3_opp_uncond_cnt);
         $display("MYCPU_PERF_V3 opportunity_load=%0d", perf_v3_opp_load_cnt);
         $display("MYCPU_PERF_V3 opportunity_store=%0d", perf_v3_opp_store_cnt);
+        $display("MYCPU_PERF_M1 slot0_ready_but_no_slot1=%0d", perf_m1_slot0_ready_no_slot1_cnt);
+        $display("MYCPU_PERF_M1 supply_pair_actionable=%0d", perf_m1_supply_pair_actionable_cnt);
+        for (perf_m1_reason_i = 1; perf_m1_reason_i <= 10; perf_m1_reason_i = perf_m1_reason_i + 1)
+            $display("MYCPU_PERF_M1 supply_reason_%0d=%0d", perf_m1_reason_i,
+                     perf_m1_supply_reason_cnt[perf_m1_reason_i]);
+        if ((perf_m1_supply_reason_cnt[1] + perf_m1_supply_reason_cnt[2]
+           + perf_m1_supply_reason_cnt[3] + perf_m1_supply_reason_cnt[4]
+           + perf_m1_supply_reason_cnt[5] + perf_m1_supply_reason_cnt[6]
+           + perf_m1_supply_reason_cnt[7] + perf_m1_supply_reason_cnt[8]
+           + perf_m1_supply_reason_cnt[9] + perf_m1_supply_reason_cnt[10])
+            != perf_m1_slot0_ready_no_slot1_cnt)
+            $fatal(1, "M1 frontend supply reasons are not exhaustive");
     end
 end
 `endif
@@ -1631,6 +1649,34 @@ wire ds_retire_age_allows_issue = !slot1_commit_status.valid
 wire ds_issue = ds_valid && ds_ready_go && es_allowin && ~ds_flush_req
               && ds_retire_age_allows_issue;
 assign slot0_issue_fire = ds_issue && ds_pending_slot0;
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+`ifndef SYNTHESIS
+always @(posedge clk) begin
+    if (reset) begin
+        perf_m1_supply_reason_r <= 4'd0;
+        perf_m1_slot0_ready_no_slot1_cnt <= 32'b0;
+        perf_m1_supply_pair_actionable_cnt <= 32'b0;
+        for (perf_m1_reason_i = 1; perf_m1_reason_i <= 10; perf_m1_reason_i = perf_m1_reason_i + 1)
+            perf_m1_supply_reason_cnt[perf_m1_reason_i] <= 32'b0;
+    end
+    else begin
+        if (pair_accept)
+            perf_m1_supply_reason_r <= (fs_to_ds_slot1_valid && !pair_issue_fire)
+                                     ? 4'd8 : perf_frontend_supply_reason;
+        if (perf_window_count_en && ds_issue && !slot1_ds_entry_r.valid) begin
+            perf_m1_slot0_ready_no_slot1_cnt <= perf_m1_slot0_ready_no_slot1_cnt + 32'b1;
+            if ((perf_m1_supply_reason_r >= 4'd1) && (perf_m1_supply_reason_r <= 4'd10))
+                perf_m1_supply_reason_cnt[perf_m1_supply_reason_r]
+                    <= perf_m1_supply_reason_cnt[perf_m1_supply_reason_r] + 32'b1;
+            else
+                perf_m1_supply_reason_cnt[10] <= perf_m1_supply_reason_cnt[10] + 32'b1;
+        end
+        if (perf_window_count_en && ds_issue && slot1_ds_entry_r.valid)
+            perf_m1_supply_pair_actionable_cnt <= perf_m1_supply_pair_actionable_cnt + 32'b1;
+    end
+end
+`endif
+`endif
 assign ds_allowin     = !slot1_retire_policy_block_id
                       && (!ds_valid || ds_issue);
 // 冲刷信号组合门控ID->EX valid；ds_valid寄存器到时钟沿才清零，但本拍不会漏发年轻指令。

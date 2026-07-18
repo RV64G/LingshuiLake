@@ -32,6 +32,7 @@ module if_stage(
 `ifdef MYCPU_ENABLE_PERF_COUNTER
     ,
     input  wire       perf_window_count_en,
+    output wire[ 3:0] perf_frontend_supply_reason,
     // 性能计数事件：只提供组合脉冲，真正计数器集中在core里。
     output wire       perf_if_wait_data,
     output wire       perf_if_backpressure,
@@ -559,6 +560,24 @@ fs_to_ds_bus_t fetchq_mem [0:FETCHQ_ENTRIES-1];
 reg [FETCHQ_IDX_W-1:0] fetchq_head;
 reg [FETCHQ_IDX_W-1:0] fetchq_tail;
 reg [FETCHQ_IDX_W:0]   fetchq_count;
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+`ifndef SYNTHESIS
+localparam [3:0] PERF_SUPPLY_PAIR          = 4'd0;
+localparam [3:0] PERF_SUPPLY_FQ_ONE        = 4'd1;
+localparam [3:0] PERF_SUPPLY_ADJ_UNAVAIL   = 4'd2;
+localparam [3:0] PERF_SUPPLY_ICACHE        = 4'd3;
+localparam [3:0] PERF_SUPPLY_PRED_OR_EX    = 4'd4;
+localparam [3:0] PERF_SUPPLY_QUEUE_SPACE   = 4'd5;
+localparam [3:0] PERF_SUPPLY_REQUEST_GAP   = 4'd6;
+localparam [3:0] PERF_SUPPLY_REDIRECT      = 4'd7;
+localparam [3:0] PERF_SUPPLY_TYPE_DROP     = 4'd8;
+localparam [3:0] PERF_SUPPLY_STALE_CANCEL  = 4'd9;
+localparam [3:0] PERF_SUPPLY_OTHER         = 4'd10;
+reg [3:0] perf_supply_reason_mem [0:FETCHQ_ENTRIES-1];
+reg       perf_redirect_recovery;
+reg       perf_adjacent_refetch_pending;
+`endif
+`endif
 
 wire                   fetchq_empty = (fetchq_count == {FETCHQ_IDX_W+1{1'b0}});
 wire                   fetchq_full  = (fetchq_count == FETCHQ_DEPTH);
@@ -666,6 +685,14 @@ reg [31:0] perf_v3_frontend_load_cnt;
 reg [31:0] perf_v3_frontend_store_cnt;
 reg [31:0] perf_v3_frontend_muldiv_cnt;
 reg        perf_v3_frontend_dump_enabled;
+reg [31:0] perf_m1_fq_occupancy_cnt [0:FETCHQ_ENTRIES];
+reg [31:0] perf_m1_adjacent_available_cnt;
+reg [31:0] perf_m1_adjacent_enqueued_cnt;
+reg [31:0] perf_m1_adjacent_dropped_cnt;
+reg [31:0] perf_m1_adjacent_refetched_cnt;
+reg [31:0] perf_m1_frontend_single_issue_savable_cnt;
+reg [31:0] perf_m1_redirect_supply_loss_cnt;
+integer perf_m1_i;
 
 initial begin
     perf_v3_frontend_dump_enabled = $test$plusargs("MYCPU_DUMP_PERF");
@@ -678,6 +705,14 @@ always @(posedge clk) begin
         perf_v3_frontend_load_cnt          <= 32'b0;
         perf_v3_frontend_store_cnt         <= 32'b0;
         perf_v3_frontend_muldiv_cnt        <= 32'b0;
+        for (perf_m1_i = 0; perf_m1_i <= FETCHQ_ENTRIES; perf_m1_i = perf_m1_i + 1)
+            perf_m1_fq_occupancy_cnt[perf_m1_i] <= 32'b0;
+        perf_m1_adjacent_available_cnt <= 32'b0;
+        perf_m1_adjacent_enqueued_cnt <= 32'b0;
+        perf_m1_adjacent_dropped_cnt <= 32'b0;
+        perf_m1_adjacent_refetched_cnt <= 32'b0;
+        perf_m1_frontend_single_issue_savable_cnt <= 32'b0;
+        perf_m1_redirect_supply_loss_cnt <= 32'b0;
     end
     else begin
         if (perf_v3_frontend_cond_branch)
@@ -690,6 +725,21 @@ always @(posedge clk) begin
             perf_v3_frontend_store_cnt <= perf_v3_frontend_store_cnt + 32'b1;
         if (perf_v3_frontend_muldiv)
             perf_v3_frontend_muldiv_cnt <= perf_v3_frontend_muldiv_cnt + 32'b1;
+        if (perf_window_count_en) begin
+            perf_m1_fq_occupancy_cnt[fetchq_count] <= perf_m1_fq_occupancy_cnt[fetchq_count] + 32'b1;
+            if (perf_slot1_candidate)
+                perf_m1_adjacent_available_cnt <= perf_m1_adjacent_available_cnt + 32'b1;
+            if (fetchq_push1)
+                perf_m1_adjacent_enqueued_cnt <= perf_m1_adjacent_enqueued_cnt + 32'b1;
+            if (perf_slot1_candidate && !fetchq_push1)
+                perf_m1_adjacent_dropped_cnt <= perf_m1_adjacent_dropped_cnt + 32'b1;
+            if (perf_adjacent_refetch_pending && inst_fetch_accept)
+                perf_m1_adjacent_refetched_cnt <= perf_m1_adjacent_refetched_cnt + 32'b1;
+            if (perf_slot1_block_not_simple && !fetchq_push1)
+                perf_m1_frontend_single_issue_savable_cnt <= perf_m1_frontend_single_issue_savable_cnt + 32'b1;
+            if (perf_redirect_recovery && fetchq_empty)
+                perf_m1_redirect_supply_loss_cnt <= perf_m1_redirect_supply_loss_cnt + 32'b1;
+        end
     end
 end
 
@@ -700,6 +750,14 @@ final begin
         $display("MYCPU_PERF_V3 frontend_candidate_load=%0d", perf_v3_frontend_load_cnt);
         $display("MYCPU_PERF_V3 frontend_candidate_store=%0d", perf_v3_frontend_store_cnt);
         $display("MYCPU_PERF_V3 frontend_candidate_muldiv=%0d", perf_v3_frontend_muldiv_cnt);
+        for (perf_m1_i = 0; perf_m1_i <= FETCHQ_ENTRIES; perf_m1_i = perf_m1_i + 1)
+            $display("MYCPU_PERF_M1 fq_occupancy_%0d=%0d", perf_m1_i, perf_m1_fq_occupancy_cnt[perf_m1_i]);
+        $display("MYCPU_PERF_M1 adjacent_available=%0d", perf_m1_adjacent_available_cnt);
+        $display("MYCPU_PERF_M1 adjacent_enqueued=%0d", perf_m1_adjacent_enqueued_cnt);
+        $display("MYCPU_PERF_M1 adjacent_dropped=%0d", perf_m1_adjacent_dropped_cnt);
+        $display("MYCPU_PERF_M1 adjacent_refetched=%0d", perf_m1_adjacent_refetched_cnt);
+        $display("MYCPU_PERF_M1 frontend_single_issue_savable=%0d", perf_m1_frontend_single_issue_savable_cnt);
+        $display("MYCPU_PERF_M1 redirect_supply_loss=%0d", perf_m1_redirect_supply_loss_cnt);
     end
 end
 `endif
@@ -719,9 +777,24 @@ always @(posedge clk) begin
     else begin
         if (fetchq_push0) begin
             fetchq_mem[fetchq_tail] <= fs_to_ds_bus_slot0;
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+`ifndef SYNTHESIS
+            perf_supply_reason_mem[fetchq_tail] <= fetchq_push1 ? PERF_SUPPLY_PAIR
+                : !inst_sram_rdata_next_valid ? PERF_SUPPLY_ADJ_UNAVAIL
+                : !fetchq_has_two_slots ? PERF_SUPPLY_QUEUE_SPACE
+                : (fs_pred_taken || slot0_fetch_ex) ? PERF_SUPPLY_PRED_OR_EX
+                : !(if_slot0_dual_fetch_safe && if_slot1_fetch_queue_safe) ? PERF_SUPPLY_TYPE_DROP
+                : PERF_SUPPLY_OTHER;
+`endif
+`endif
         end
         if (fetchq_push1) begin
             fetchq_mem[fetchq_tail_plus1] <= fs_to_ds_bus_slot1;
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+`ifndef SYNTHESIS
+            perf_supply_reason_mem[fetchq_tail_plus1] <= PERF_SUPPLY_REQUEST_GAP;
+`endif
+`endif
         end
         if (fetchq_push0 || fetchq_push1) begin
             fetchq_tail <= fetchq_tail_next;
@@ -734,6 +807,40 @@ always @(posedge clk) begin
         fetchq_count <= fetchq_count_after_pop + fetchq_push_count;
     end
 end
+
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+`ifndef SYNTHESIS
+always @(posedge clk) begin
+    if (reset) begin
+        perf_redirect_recovery <= 1'b0;
+        perf_adjacent_refetch_pending <= 1'b0;
+    end
+    else begin
+        if (fetch_ctrl.cancel_req || fetch_ctrl.redirect_req) begin
+            perf_redirect_recovery <= 1'b1;
+            perf_adjacent_refetch_pending <= 1'b0;
+        end
+        else begin
+            if (perf_redirect_recovery && !fetchq_empty)
+                perf_redirect_recovery <= 1'b0;
+            if (perf_slot1_block_not_simple && !fetchq_push1)
+                perf_adjacent_refetch_pending <= 1'b1;
+            else if (perf_adjacent_refetch_pending && inst_fetch_accept)
+                perf_adjacent_refetch_pending <= 1'b0;
+        end
+    end
+end
+
+assign perf_frontend_supply_reason = (fetchq_count >= 2) ? PERF_SUPPLY_PAIR
+                                   : perf_redirect_recovery ? PERF_SUPPLY_REDIRECT
+                                   : (stale_fetch_pending || fetch_ctrl.cancel_req) ? PERF_SUPPLY_STALE_CANCEL
+                                   : (inst_req_pending && !inst_sram_data_ok) ? PERF_SUPPLY_ICACHE
+                                   : !fetchq_empty ? perf_supply_reason_mem[fetchq_head]
+                                   : PERF_SUPPLY_FQ_ONE;
+`else
+assign perf_frontend_supply_reason = 4'd0;
+`endif
+`endif
 
 `ifdef MYCPU_DEBUG_SLOT1_FETCH
 always @(posedge clk) begin

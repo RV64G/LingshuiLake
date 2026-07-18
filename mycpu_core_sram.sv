@@ -1399,6 +1399,9 @@ wire         perf_branch_mispredict_pc_bit2_1;
 wire fs_to_ds_bus_t fs_to_ds_slot1_bus;
 wire        fs_to_ds_slot1_valid;
 wire        ds_pop_two;
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+wire [3:0]  perf_frontend_supply_reason;
+`endif
 wire ds_to_es_bus_t ds_to_es_bus;
 wire es_to_ms_bus_t es_to_ms_bus;
 wire ms_to_ws_bus_t ms_to_ws_bus;
@@ -1809,6 +1812,7 @@ if_stage if_stage(
 `ifdef MYCPU_ENABLE_PERF_COUNTER
 	        ,
 		    .perf_window_count_en(perf_window_count_en),
+		    .perf_frontend_supply_reason(perf_frontend_supply_reason),
 		    .perf_if_wait_data   (perf_if_wait_data   ),
 	    .perf_if_backpressure(perf_if_backpressure),
 	    .perf_inst_req_fire  (perf_inst_req_fire  ),
@@ -1985,6 +1989,7 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
 `ifdef MYCPU_ENABLE_PERF_COUNTER
 	        ,
 		    .perf_window_count_en(perf_window_count_en),
+		    .perf_frontend_supply_reason(perf_frontend_supply_reason),
 		    .perf_id_stall_total     (perf_id_stall_total     ),
 	    .perf_id_stall_load_use  (perf_id_stall_load_use  ),
 	    .perf_id_stall_ex_forward(perf_id_stall_ex_forward),
