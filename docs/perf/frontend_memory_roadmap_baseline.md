@@ -76,3 +76,15 @@ Dhrystone 的计时窗口只有 1,776 cycles，冷启动占比过高；后续方
    slot0 发射脉冲做排他归因，并统计这些丢弃是否随后造成重新取指。
 4. 在完成前端归因和首个行为 A/B 后，再用同一计时窗口重做 memory wait
    分解；不从全程序 UART 轮询数据推断普通 cache 性能。
+
+## M4 后默认基线
+
+M3 后按 `store_wait_actionable` 实验了一项严格有序 store buffer，完整结果见
+`strict_ordered_store_buffer_v1.md`。六项定点仿真几何平均改善 `+0.9701%`，但官方
+20 项关闭/开启各两遍的 CPU/SoC count 几何平均仅改善 `+0.0091%/+0.0091%`，小于
+自身波动，并出现 fireye_A0 `-0.5970%` 回退。因此实验 RTL 已撤回，默认硬件行为仍为
+M3 基线；新默认不定义 `MYCPU_DISABLE_STORE_BUFFER`，因为 store buffer 本身不再保留。
+
+M4 的 10 项 Difftest、Dhrystone、CoreMark CRC、58/58、四轮 20/20、开关时序资源和
+Linux `/ #` 均已完成。下一里程碑从无 store buffer 的最新默认状态审计 slot1 load，
+不把定点程序收益冒充正式比赛收益。

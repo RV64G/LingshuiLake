@@ -128,3 +128,16 @@ load 越过可能别名的 store。提供独立关闭宏 `MYCPU_DISABLE_STORE_BU
 优先验证 inner_product、lookup_table、fireye_D1；若 store wait 明显下降但正式
 20 项无收益，则回退该行为，再单独评估 fireye_D1 的 critical-word-first/early
 restart。slot1 load 保留为后续候选，只有重新测量后仍是主要机会才进入 M5。
+
+## M4 回测
+
+严格有序 store buffer 开启后，Dhrystone/CoreMark/stream_copy/inner_product/
+lookup_table/fireye_D1 的 `memory_wait_cycle` 分别由
+`6499/171478/28117/1001267/236029/924740` 降为
+`5838/169854/28072/935110/222489/852371`，六项 `store_wait` 均降为 0；capture 与
+complete 严格相等，未接受响应前的误完成计数为 0。
+
+但官方 nscscc_perf 20 项两遍上板 CPU count 几何平均只改善 `+0.0091%`，低于
+自身波动，最大回退为 `-0.5970%`。因此 M4 已按本文件原定规则撤回该行为。当前默认
+memory 统计仍采用本文件的无 store buffer 数据；M5 先审计 slot1 load，不沿用开启
+store buffer 后发生归因转移的 `addr_ok` 数值。
