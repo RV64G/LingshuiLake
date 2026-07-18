@@ -92,3 +92,7 @@ Linux `/ #` 均已完成。下一里程碑从无 store buffer 的最新默认状
 M5 审计结果见 `slot1_load_v1.md`。严格 `slot1_load_actionable` 只有 stream_copy
 达到 2.76%，其余五项均低于 1%，不满足实现完整 slot1 load 的前置条件。默认 RTL
 未增加 slot1 load 请求、异常或提交状态，路线转入 M6 普通乘法与剩余依赖机会统计。
+
+M6 严格 slot1 普通乘法机会仅 fireye_D1 有 1,765 次，占周期 0.046%，其余五项为
+0；branch/store 严格机会也接近 0。结果见 `slot1_mul_opportunity.md`。这些方向均未
+进入默认 RTL，路线继续到 M7 的现有 slot0 分支方向错误和 redirect 损失审计。
