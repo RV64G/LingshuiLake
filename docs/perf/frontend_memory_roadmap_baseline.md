@@ -96,3 +96,8 @@ M5 审计结果见 `slot1_load_v1.md`。严格 `slot1_load_actionable` 只有 st
 M6 严格 slot1 普通乘法机会仅 fireye_D1 有 1,765 次，占周期 0.046%，其余五项为
 0；branch/store 严格机会也接近 0。结果见 `slot1_mul_opportunity.md`。这些方向均未
 进入默认 RTL，路线继续到 M7 的现有 slot0 分支方向错误和 redirect 损失审计。
+
+M7 按方向错误数据复测固定参数 gshare。六项仿真几何平均改善 `+0.3291%`，正式
+20 项两遍 CPU/SoC 几何平均仅 `+0.0318%/+0.0036%`，低于波动，且全设计 WNS
+只有 `+0.048 ns`。因此默认恢复 BHT，结果见 `branch_redirect_reevaluation_m7.md`；
+当前默认 RTL 与 M3 提交保持一致，M4～M7 都没有遗留未证明收益的行为变化。

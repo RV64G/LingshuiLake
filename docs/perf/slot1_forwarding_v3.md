@@ -143,3 +143,11 @@ Linux/systemrun 当前 RTL 的主 CPU 时钟域及全设计 routed WNS/WHS 均�
 正式 CPU count 收益 `+0.1934%` 并超过重复运行噪声，因此默认保留。主要在途 RAW
 限制已解除；下一轮应重新观察前端供给和 slot1 不支持类型，不在本轮继续叠加
 branch/load/store 能力。
+
+## 后续路线结论
+
+2026-07-18 的 M5/M6 严格统计显示：slot1 load 只有 stream_copy 达到 2.76%，其余
+五项低于 1%；slot1 普通乘法只有 fireye_D1 0.046%，严格 branch/store 机会接近
+0。因此没有在本优化之上继续放宽 slot1 类型，现有 simple ALU 白名单、真双提交和
+在途前递保持不变。详见 `slot1_load_v1.md`、`slot1_mul_opportunity.md` 和
+`frontend_memory_roadmap_completion.md`。

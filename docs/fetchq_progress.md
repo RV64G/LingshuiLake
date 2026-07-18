@@ -693,3 +693,11 @@ Fmax is not the immediate limiter for this stage: the latest routed implementati
 Recommended next direction: pause full dual issue and first split the memory/load-use bottleneck more precisely. The smallest useful next PR is a memory-stall breakdown counter set: load hit wait, load miss wait, store wait, CACOP wait, uncached wait, and load-use stall by producer stage. After that, optimize the dominant case, likely load-use forwarding/latency or DCache hit/handshake behavior.
 
 If dual issue must continue anyway, the minimum safe next PR is only the Fetch Queue two-peek plus ID pair-legality skeleton. It should still forbid slot1 execution and should only prove that the control boundary can decide one-pop vs two-pop cleanly.
+
+## 2026-07-18 前端与存储路线回写
+
+M1 证明相邻字丢弃会产生重复取指，但 M2 无损入队在官方 20 项 CPU count 几何平均
+回退 `-0.5892%`，已恢复原前端，不继续 line buffer 或跨 line。随后 M4 store
+buffer 和 M7 gshare 的正式收益都落在噪声内并回退。完整阶段结论见
+`docs/perf/frontend_memory_roadmap_completion.md`。当前 Fetch Queue 行为不再叠加
+未经正式收益证明的改动。

@@ -544,3 +544,12 @@ gshare 在 20 项中有 9 项 count 改善，但其聚合结果夹在同一 BHT 
 - 当前 `perf_vio.csv` 对应第二次默认 BHT 运行，板上最终也是默认 BHT bitstream。
 
 这满足本阶段“gshare 无收益则回退到 BPU v1、记录结果”的退出条件。
+
+## 2026-07-18 M7 最新路线复测
+
+前端和双发路线最新默认版本重新测得 CoreMark/fireye_D1 方向错误占误预测绝大多数，
+因此没有扫参，只复测现有 8-bit/256 项 weak-taken gshare。六项固定延迟仿真几何平均
+改善 `+0.3291%`，但 CoreMark 回退 `-0.7285%`。正式 20 项有效两遍均 20/20，CPU/
+SoC count 几何平均只改善 `+0.0318%/+0.0036%`，低于自身波动；全设计 WNS/WHS
+为 `+0.048/+0.028 ns`。默认继续使用 BHT，详见
+`branch_redirect_reevaluation_m7.md`。

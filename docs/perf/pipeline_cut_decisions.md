@@ -154,6 +154,11 @@ Linux `system_run` routed timing report
 
 当前已经打通 `slot0 full + slot1 simple ALU` 的功能测试、性能测试正确性和 bitstream/timing；metadata-only gshare 也已经通过 nscscc-team `RUN_PERF_TEST` bitstream/timing/上板 VIO 20 项。nscscc-team 功能/性能 bit 与 Linux system_run 的 WNS/WHS 均为正，提前切流水线会扩大 flush/exception/debug 状态空间，反而增加功能风险。第一版代码只预留 IF0/IF1、ID0/ID1、EX0/EX1 的组织边界，后续只有在真实 critical path 变成负 slack 时再定点处理。
 
+2026-07-18 M7 复测 gshare 的 routed 全设计 WNS 为 `+0.048 ns`，进入暂停叠加区，
+但该候选正式 20 项收益落在噪声内，已恢复 BHT。最终精确默认 BHT 强制重建的
+全设计/CPU 域 WNS 均为 `+0.134 ns`，仍属谨慎推进区，不因已回退候选切流水线。详见
+`timing_headroom_recovery.md`。
+
 ## 2026-07-12 时序复核
 
 WB attached replay 没有引入新的负时序，且本轮不因 WNS 为正而调整 PLL：
