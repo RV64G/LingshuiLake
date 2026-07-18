@@ -88,3 +88,7 @@ M3 基线；新默认不定义 `MYCPU_DISABLE_STORE_BUFFER`，因为 store buffe
 M4 的 10 项 Difftest、Dhrystone、CoreMark CRC、58/58、四轮 20/20、开关时序资源和
 Linux `/ #` 均已完成。下一里程碑从无 store buffer 的最新默认状态审计 slot1 load，
 不把定点程序收益冒充正式比赛收益。
+
+M5 审计结果见 `slot1_load_v1.md`。严格 `slot1_load_actionable` 只有 stream_copy
+达到 2.76%，其余五项均低于 1%，不满足实现完整 slot1 load 的前置条件。默认 RTL
+未增加 slot1 load 请求、异常或提交状态，路线转入 M6 普通乘法与剩余依赖机会统计。
