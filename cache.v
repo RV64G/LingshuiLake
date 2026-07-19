@@ -46,6 +46,12 @@ module cache #(
     input  wire [ 3:0]  offset,
     input  wire [ 3:0]  wstrb,
     input  wire [31:0]  wdata,
+    input  wire [15:0]  request_generation,
+    input  wire         request_kill_valid,
+    input  wire [15:0]  request_kill_generation,
+    input  wire [31:0]  trace_pc,
+    input  wire [31:0]  trace_vaddr,
+    input  wire [15:0]  trace_flush_generation,
     output wire         addr_ok,
     output wire         data_ok,
     output wire         cpu_data_ok,
@@ -153,6 +159,29 @@ reg  [19:0] rq_tag;
 reg  [ 3:0] rq_offset;
 reg  [ 3:0] rq_wstrb;
 reg  [31:0] rq_wdata;
+reg  [15:0] rq_generation;
+reg         rq_request_valid;
+reg         rq_request_killed;
+reg         rq_response_alive;
+reg         rq_response_sent;
+
+// synthesis translate_off
+integer cache_trace_fd;
+reg cache_trace_enabled;
+reg [8*256-1:0] cache_trace_path;
+reg [63:0] cache_trace_cycle;
+reg [63:0] rq_trace_accept_cycle;
+reg [31:0] rq_trace_pc;
+reg [31:0] rq_trace_vaddr;
+reg [15:0] rq_trace_flush_generation;
+reg rq_trace_hit;
+reg rq_trace_way;
+reg rq_trace_replacement_way;
+reg rq_trace_dirty_eviction;
+reg [27:0] cache_trace_previous_line;
+reg [7:0] cache_trace_previous_set;
+reg cache_trace_previous_valid;
+// synthesis translate_on
 // RAM为同步读。addr_ok当拍把新请求index送进RAM，下一拍LOOKUP时
 // crt_index_r==rq_index表示tag/data输出已经对应当前请求。
 assign lookup_data_ready = (main_state == LOOKUP) && (crt_index_r == rq_index);
@@ -402,6 +431,11 @@ always @(posedge clk) begin
         rq_offset <=  4'b0;
         rq_wstrb  <=  4'b0;
         rq_wdata  <= 32'b0;
+        rq_generation <= 16'b0;
+        rq_request_valid <= 1'b0;
+        rq_request_killed <= 1'b0;
+        rq_response_alive <= 1'b0;
+        rq_response_sent <= 1'b0;
         way0_tag  <= 20'b0;
         way0_v    <=  1'b0;
         way0_data <= 32'b0;
@@ -417,6 +451,15 @@ always @(posedge clk) begin
         reset_flush_pending <= 1'b1; // Both I$ and D$ auto-sweep tagv on reset
     end
     else begin
+        if (request_kill_match) begin
+            rq_request_killed <= 1'b1;
+            rq_response_alive <= 1'b0;
+        end
+        if (cpu_data_ok_raw && rq_request_valid) begin
+            rq_request_valid <= 1'b0;
+            if (rq_response_alive && !request_kill_match)
+                rq_response_sent <= 1'b1;
+        end
         case (main_state)
             IDLE:   begin
                 data_ok_f <= 1'b0;
@@ -429,6 +472,13 @@ always @(posedge clk) begin
                 rq_offset <= offset;
                 rq_wstrb  <= wstrb;
                 rq_wdata  <= wdata;
+                if (valid && addr_ok_r && !cacop_req_f) begin
+                    rq_generation <= request_generation;
+                    rq_request_valid <= 1'b1;
+                    rq_request_killed <= 1'b0;
+                    rq_response_alive <= 1'b1;
+                    rq_response_sent <= 1'b0;
+                end
                 // NOTE: Do NOT clear way_data/way_v/way_tag/way_d here.
                 // Multi-pass evaluation can process REFILL then IDLE
                 // in the same clock edge, clearing data set by REFILL
@@ -467,6 +517,11 @@ always @(posedge clk) begin
                     rq_offset <= offset;
                     rq_wstrb  <= wstrb;
                     rq_wdata  <= wdata;
+                    rq_generation <= request_generation;
+                    rq_request_valid <= 1'b1;
+                    rq_request_killed <= 1'b0;
+                    rq_response_alive <= 1'b1;
+                    rq_response_sent <= 1'b0;
                 end
             end
             INIT:   begin
@@ -780,12 +835,105 @@ wire init_maint_data_ok      = (main_state == INIT);
 wire inv_maint_data_ok       = (main_state == INV) && ~inv_needs_wr;
 wire wbwait_maint_data_ok    = (main_state == WBWAIT) && wr_rdy;
 
-assign cpu_data_ok   = lookup_read_data_ok | (data_ok_f & ~cache_maint_active) | data_ok_w;
+wire cpu_data_ok_raw = lookup_read_data_ok | (data_ok_f & ~cache_maint_active) | data_ok_w;
+wire request_kill_match = request_kill_valid && rq_request_valid
+                        && (request_kill_generation == rq_generation);
+assign cpu_data_ok   = cpu_data_ok_raw
+                     && (IS_ICACHE || (rq_response_alive && !request_kill_match));
 assign maint_data_ok = init_maint_data_ok | inv_maint_data_ok | wbwait_maint_data_ok
                      | (data_ok_f & cache_maint_active);
 assign perf_miss       = lookup_miss;
 assign perf_load_miss  = lookup_miss & ~rq_op;
 assign perf_store_miss = lookup_miss &  rq_op;
+
+// synthesis translate_off
+initial begin
+    cache_trace_enabled = 1'b0;
+    cache_trace_fd = 0;
+    if (IS_ICACHE) begin
+        if ($value$plusargs("MYCPU_ICACHE_TRACE=%s", cache_trace_path)) begin
+            cache_trace_fd = $fopen(cache_trace_path, "w");
+            cache_trace_enabled = cache_trace_fd != 0;
+        end
+    end
+    else if ($value$plusargs("MYCPU_DCACHE_TRACE=%s", cache_trace_path)) begin
+        cache_trace_fd = $fopen(cache_trace_path, "w");
+        cache_trace_enabled = cache_trace_fd != 0;
+    end
+end
+
+always @(posedge clk) begin
+    if (reset) begin
+        cache_trace_cycle <= 64'b0;
+        rq_trace_accept_cycle <= 64'b0;
+        rq_trace_pc <= 32'b0;
+        rq_trace_vaddr <= 32'b0;
+        rq_trace_flush_generation <= 16'b0;
+        rq_trace_hit <= 1'b0;
+        rq_trace_way <= 1'b0;
+        rq_trace_replacement_way <= 1'b0;
+        rq_trace_dirty_eviction <= 1'b0;
+        cache_trace_previous_line <= 28'b0;
+        cache_trace_previous_set <= 8'b0;
+        cache_trace_previous_valid <= 1'b0;
+    end
+    else begin
+        cache_trace_cycle <= cache_trace_cycle + 64'b1;
+        if (valid && addr_ok && !cacop_req_f) begin
+            rq_trace_accept_cycle <= cache_trace_cycle;
+            rq_trace_pc <= trace_pc;
+            rq_trace_vaddr <= trace_vaddr;
+            rq_trace_flush_generation <= trace_flush_generation;
+        end
+        if (lookup_data_ready && !cache_maint_active) begin
+            rq_trace_hit <= cache_hit;
+            rq_trace_way <= way1_hit;
+            rq_trace_replacement_way <= replace_way;
+            rq_trace_dirty_eviction <= !cache_hit
+                                     && (replace_way ? way1_dirty : way0_dirty);
+        end
+        if (cache_trace_enabled && cpu_data_ok_raw && rq_request_valid) begin
+            $fdisplay(cache_trace_fd,
+                "{\"event\":\"access\",\"cycle\":%0d,\"kind\":\"%s\",\"pc\":\"0x%08x\",\"vaddr\":\"0x%08x\",\"paddr\":\"0x%08x\",\"cached\":1,\"hit\":%0d,\"set\":%0d,\"way\":%0d,\"replacement_way\":%0d,\"dirty_eviction\":%0d,\"refill_latency\":%0d,\"line_offset\":%0d,\"generation\":%0d,\"flush_generation\":%0d,\"committed\":%0d,\"killed\":%0d,\"prefetch\":0,\"same_line_existing_miss\":0,\"relation_to_previous\":\"%s\"}",
+                cache_trace_cycle,
+                IS_ICACHE ? "fetch" : (rq_op ? "store" : "load"),
+                rq_trace_pc, rq_trace_vaddr, {rq_tag, rq_index, rq_offset},
+                lookup_data_ready ? cache_hit : rq_trace_hit,
+                rq_index,
+                lookup_data_ready ? way1_hit : rq_trace_way,
+                lookup_data_ready ? replace_way : rq_trace_replacement_way,
+                lookup_data_ready ? (!cache_hit && (replace_way ? way1_dirty : way0_dirty))
+                                  : rq_trace_dirty_eviction,
+                cache_trace_cycle - rq_trace_accept_cycle,
+                rq_offset,
+                rq_generation,
+                rq_trace_flush_generation,
+                rq_response_alive && !request_kill_match,
+                rq_request_killed || request_kill_match,
+                !cache_trace_previous_valid ? "first"
+                    : (cache_trace_previous_line == {rq_tag, rq_index}) ? "same-line"
+                    : (cache_trace_previous_set == rq_index) ? "same-set"
+                                                            : "different-set");
+            cache_trace_previous_line <= {rq_tag, rq_index};
+            cache_trace_previous_set <= rq_index;
+            cache_trace_previous_valid <= 1'b1;
+        end
+        if (rq_response_sent && cpu_data_ok_raw && rq_request_valid)
+            $fatal(1, "cache request generation %0d responded more than once", rq_generation);
+        if (!IS_ICACHE && rq_request_killed && cpu_data_ok)
+            $fatal(1, "killed cache request generation %0d produced cpu_data_ok", rq_generation);
+        if (request_kill_valid && rq_request_valid
+            && request_kill_generation != rq_generation)
+            $fatal(1, "cache kill generation mismatch pending=%0d kill=%0d",
+                   rq_generation, request_kill_generation);
+    end
+end
+
+final begin
+    if (cache_trace_fd != 0)
+        $fclose(cache_trace_fd);
+end
+// synthesis translate_on
 `ifdef MYCPU_ENABLE_PERF_COUNTER
 assign perf_cached_load_hit_wait  = (main_state == LOOKUP) && lookup_data_ready && cache_hit && ~rq_op
                                   && !lookup_read_data_ok;

@@ -290,10 +290,16 @@ def run_model(accesses: Sequence[Access], config: Config) -> Dict[str, object]:
             shadow.access(line_no, write=False)
 
     for access in accesses:
-        if not access.cached or access.killed or not access.committed:
+        if not access.cached:
             stats["ignored_accesses"] += 1
             continue
         line_no = access.paddr // config.line_size
+        if access.killed or not access.committed:
+            # A killed cached fill is architecturally invisible but may still
+            # install its line, exactly as the RTL request-identity contract allows.
+            l1.access(line_no, write=False, prefetch=False)
+            stats["ignored_accesses"] += 1
+            continue
         word = (access.paddr % config.line_size) // 4
         words[line_no].add(word)
         demand_lines.append(line_no)

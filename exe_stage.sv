@@ -24,6 +24,7 @@ module exe_stage #
     output wire[31:0] data_sram_addr                 ,
     output wire[31:0] data_sram_wdata                ,
     input  wire       data_sram_addr_ok              ,
+    input  wire[15:0] data_request_generation        ,
     output wire       es_mem_type                    ,
     // 送回ID级的前递/阻塞信息
     output wire[ 4:0] es_to_ds_dest                  ,
@@ -401,6 +402,8 @@ assign es_to_ms_bus.store_diff_data = es_store_diff_data;
 assign es_to_ms_bus.store_diff_en   = es_store_diff_en;
 assign es_to_ms_bus.st_vaddr        = data_access_vaddr;
 assign es_to_ms_bus.data_addr_pa    = data_sram_req_addr;
+assign es_to_ms_bus.data_request_generation = data_request_generation;
+assign es_to_ms_bus.data_request_valid      = data_sram_req && data_sram_addr_ok;
 
 assign es_to_ms_bus.idle            = es_idle;
 assign es_to_ms_bus.is_csr_rstat    = es_is_csr_rstat;

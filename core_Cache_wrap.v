@@ -75,6 +75,11 @@ wire [31:0] cpu_data_wdata  ;
 wire        cpu_data_addr_ok;
 wire        cpu_data_data_ok;
 wire [31:0] cpu_data_rdata  ;
+wire [15:0] cpu_data_request_generation;
+wire        cpu_data_request_kill_valid;
+wire [15:0] cpu_data_request_kill_generation;
+wire [31:0] cpu_data_request_pc;
+wire [31:0] cpu_data_request_vaddr;
 
 always @(posedge clk) begin
     if(~resetn) begin
@@ -144,7 +149,8 @@ always @(posedge clk) begin
             data_mem_type_r <= 2'b10;
         end
     end
-    else if(cpu_data_data_ok) begin
+    else if((pending_data_cached && cpu_data_any_data_ok_c)
+         || (pending_data_uncached && cpu_data_data_ok)) begin
         data_mem_type_r <= 2'b00;
     end
 end
@@ -178,6 +184,11 @@ wire        cpu_inst_req    ;
 wire [31:0] cpu_inst_addr   ;
 wire        cpu_inst_addr_ok;
 wire        cpu_inst_data_ok;
+wire [31:0] cpu_inst_request_vaddr;
+wire [15:0] cpu_inst_request_generation;
+wire        cpu_inst_request_kill_valid;
+wire [15:0] cpu_inst_request_kill_generation;
+wire [15:0] cpu_cache_flush_generation;
 wire        cpu_inst_addr_ok_c;
 wire        cpu_inst_data_ok_c;       // ICache普通取指完成，不含CACOP维护完成
 wire        cpu_inst_maint_data_ok_c; // ICache维护操作完成，只给CACOP响应使用
@@ -411,6 +422,11 @@ mycpu_core cpu_core(
 
     .inst_sram_req    (cpu_inst_req    ),
     .inst_sram_addr   (cpu_inst_addr   ),
+    .inst_request_vaddr(cpu_inst_request_vaddr),
+    .inst_request_generation(cpu_inst_request_generation),
+    .inst_request_kill_valid(cpu_inst_request_kill_valid),
+    .inst_request_kill_generation(cpu_inst_request_kill_generation),
+    .cache_flush_generation(cpu_cache_flush_generation),
     .inst_sram_addr_ok(cpu_inst_addr_ok),
     .inst_sram_data_ok(cpu_inst_data_ok),
     .inst_sram_rdata  (cpu_inst_rdata  ),
@@ -445,6 +461,11 @@ mycpu_core cpu_core(
     .data_sram_data_ok(cpu_data_data_ok),
     .data_sram_rdata  (cpu_data_rdata  ),
     .data_mem_type    (data_mem_type_f ),
+    .data_request_generation(cpu_data_request_generation),
+    .data_request_kill_valid(cpu_data_request_kill_valid),
+    .data_request_kill_generation(cpu_data_request_kill_generation),
+    .data_request_pc(cpu_data_request_pc),
+    .data_request_vaddr(cpu_data_request_vaddr),
     //CACOP
     .cacop_valid      (cacop_valid_f   ),
     .cacop_code       (cacop_code_f    ),
@@ -483,6 +504,12 @@ cache #(.IS_ICACHE(1)) icache(
     .offset   (cache_inst_offset   ),
     .wstrb    (4'b0                ),
     .wdata    (32'b0               ),
+    .request_generation(cpu_inst_request_generation),
+    .request_kill_valid(cpu_inst_request_kill_valid),
+    .request_kill_generation(cpu_inst_request_kill_generation),
+    .trace_pc(cpu_inst_request_vaddr),
+    .trace_vaddr(cpu_inst_request_vaddr),
+    .trace_flush_generation(cpu_cache_flush_generation),
 
     .cacop_valid(icache_cacop      ),
     .cacop_op   (cacop_op          ),
@@ -535,6 +562,12 @@ cache dcache(
     .offset   (dcache_offset       ),
     .wstrb    (cpu_data_wstrb      ),
     .wdata    (cpu_data_wdata      ),
+    .request_generation(cpu_data_request_generation),
+    .request_kill_valid(cpu_data_request_kill_valid),
+    .request_kill_generation(cpu_data_request_kill_generation),
+    .trace_pc(cpu_data_request_pc),
+    .trace_vaddr(cpu_data_request_vaddr),
+    .trace_flush_generation(cpu_cache_flush_generation),
 
     .cacop_valid(dcache_cacop_any  ),
     .cacop_op   (dcache_cacop_op   ),

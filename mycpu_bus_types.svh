@@ -369,6 +369,8 @@ typedef struct packed {
     reg [ 7:0] store_diff_en;
     reg [31:0] st_vaddr;
     reg [31:0] data_addr_pa;
+    reg [15:0] data_request_generation;
+    reg        data_request_valid;
     reg        idle;
 `ifndef MYCPU_DISABLE_TLB_MMU
     reg        is_tlbwr;
@@ -447,6 +449,8 @@ typedef struct packed {
     reg [ 7:0] inst_st_en;
     reg [31:0] st_vaddr;
     reg [31:0] data_addr_pa;
+    reg [15:0] data_request_generation;
+    reg        data_request_valid;
     reg        data_mem_type; // 1=cached, 0=uncached; valid for normal data-side requests
     reg        res_from_mem;
     reg        idle;

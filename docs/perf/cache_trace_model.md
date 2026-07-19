@@ -6,7 +6,9 @@
 {"event":"access","cycle":42,"kind":"load","pc":"0x1c001000","vaddr":"0x80001004","paddr":"0x00001004","cached":true,"committed":true,"killed":false,"generation":7,"refill_latency":23,"prefetch":false}
 ```
 
-`kind` 可为 `fetch/load/store`。地址可写十进制或 `0x` 字符串。模型忽略 uncached、killed 和未提交访问；RTL 后续可在同一文件写 request/outcome/retire 记录，非访问事件会被忽略。
+`kind` 可为 `fetch/load/store`。地址可写十进制或 `0x` 字符串。模型忽略 uncached 的 Cache 统计；killed cached fill 不计架构访问，但保留其安装 Cache 的效果。RTL 后续可在同一文件写 request/outcome/retire 记录，非访问事件会被忽略。
+
+RTL 使用 +MYCPU_ICACHE_TRACE=icache.jsonl 和 +MYCPU_DCACHE_TRACE=dcache.jsonl 分别开启 ICache/DCache trace；不传 plusarg 时不打开文件。每条完成记录还包含 hit/miss、set/way、replacement way、dirty eviction、refill latency、line offset、request/flush generation、committed/killed、demand/prefetch 以及相邻访问的 line/set 关系。
 
 ```bash
 python3 cache_trace_model.py trace.jsonl

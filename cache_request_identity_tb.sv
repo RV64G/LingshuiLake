@@ -1,0 +1,152 @@
+`timescale 1ns/1ps
+
+module cache_request_identity_tb;
+reg clk = 1'b0;
+reg resetn = 1'b0;
+always #5 clk = ~clk;
+
+reg valid = 1'b0;
+reg op = 1'b0;
+reg [7:0] index = 8'b0;
+reg [19:0] tag = 20'h12345;
+reg [3:0] offset = 4'h8;
+reg [3:0] wstrb = 4'b0;
+reg [31:0] wdata = 32'b0;
+reg [15:0] generation = 16'b0;
+reg kill_valid = 1'b0;
+reg [15:0] kill_generation = 16'b0;
+wire addr_ok;
+wire data_ok;
+wire cpu_data_ok;
+wire [31:0] rdata;
+wire rd_req;
+wire [31:0] rd_addr;
+reg rd_rdy = 1'b0;
+reg ret_valid = 1'b0;
+reg ret_last = 1'b0;
+reg [31:0] ret_data = 32'b0;
+wire wr_req;
+
+cache dut(
+    .clk(clk), .resetn(resetn),
+    .valid(valid), .op(op), .index(index), .tag(tag), .offset(offset),
+    .wstrb(wstrb), .wdata(wdata),
+    .request_generation(generation),
+    .request_kill_valid(kill_valid),
+    .request_kill_generation(kill_generation),
+    .trace_pc(32'h1c001000), .trace_vaddr(32'h80000008),
+    .trace_flush_generation(16'b0),
+    .addr_ok(addr_ok), .data_ok(data_ok), .cpu_data_ok(cpu_data_ok),
+    .maint_data_ok(), .rdata(rdata), .rdata_next(), .rdata_next_valid(),
+    .cacop_valid(1'b0), .cacop_op(2'b0), .cacop_stall(), .ibar_flush(1'b0),
+    .rd_req(rd_req), .rd_addr(rd_addr), .rd_rdy(rd_rdy),
+    .ret_valid(ret_valid), .ret_last(ret_last), .ret_data(ret_data),
+    .wr_req(wr_req), .wr_addr(), .wr_wstrb(), .wr_data(), .wr_rdy(1'b1),
+    .perf_miss(), .perf_load_miss(), .perf_store_miss()
+);
+
+task automatic tick;
+    begin
+        @(posedge clk);
+        #1;
+    end
+endtask
+
+task automatic wait_for_addr_ok;
+    integer timeout;
+    begin
+        timeout = 0;
+        while (!addr_ok && timeout < 400) begin
+            tick();
+            timeout = timeout + 1;
+        end
+        if (!addr_ok)
+            $fatal(1, "timeout waiting for addr_ok");
+    end
+endtask
+
+task automatic send_beat(input [31:0] value, input last);
+    begin
+        repeat (2) tick();
+        ret_data = value;
+        ret_last = last;
+        ret_valid = 1'b1;
+        tick();
+        ret_valid = 1'b0;
+        ret_last = 1'b0;
+    end
+endtask
+
+integer timeout;
+reg saw_internal_complete;
+reg saw_cpu_response;
+initial begin
+    repeat (4) tick();
+    resetn = 1'b1;
+    wait_for_addr_ok();
+
+    generation = 16'd7;
+    valid = 1'b1;
+    tick();
+    valid = 1'b0;
+
+    timeout = 0;
+    while (!rd_req && timeout < 40) begin
+        tick();
+        timeout = timeout + 1;
+    end
+    if (!rd_req || rd_addr != 32'h12345000)
+        $fatal(1, "miss did not issue the expected refill");
+
+    repeat (3) tick();
+    rd_rdy = 1'b1;
+    tick();
+    rd_rdy = 1'b0;
+
+    kill_generation = 16'd7;
+    kill_valid = 1'b1;
+    tick();
+    kill_valid = 1'b0;
+
+    send_beat(32'h11111111, 1'b0);
+    send_beat(32'h22222222, 1'b0);
+    send_beat(32'h33333333, 1'b0);
+    send_beat(32'h44444444, 1'b1);
+
+    saw_internal_complete = data_ok;
+    saw_cpu_response = cpu_data_ok;
+    repeat (8) begin
+        saw_internal_complete = saw_internal_complete | data_ok;
+        saw_cpu_response = saw_cpu_response | cpu_data_ok;
+        tick();
+    end
+    if (!saw_internal_complete)
+        $fatal(1, "killed fill did not complete internally");
+    if (saw_cpu_response)
+        $fatal(1, "killed fill leaked cpu_data_ok");
+
+    generation = 16'd8;
+    valid = 1'b1;
+    wait_for_addr_ok();
+    tick();
+    valid = 1'b0;
+    timeout = 0;
+    while (!cpu_data_ok && timeout < 12) begin
+        tick();
+        timeout = timeout + 1;
+    end
+    if (!cpu_data_ok)
+        $fatal(1, "installed line did not hit after killed fill");
+    if (rdata != 32'h33333333)
+        $fatal(1, "hit returned %08x instead of critical word", rdata);
+
+    tick();
+    $display("CACHE_REQUEST_IDENTITY_PASS");
+    $finish;
+end
+
+initial begin
+    #10000;
+    $fatal(1, "global timeout");
+end
+endmodule

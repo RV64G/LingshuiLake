@@ -11,6 +11,11 @@ module mycpu_core #
     // 指令SRAM/cache接口
     output wire        inst_sram_req    ,
     output wire [31:0] inst_sram_addr   ,
+    output wire [31:0] inst_request_vaddr,
+    output wire [15:0] inst_request_generation,
+    output wire        inst_request_kill_valid,
+    output wire [15:0] inst_request_kill_generation,
+    output wire [15:0] cache_flush_generation,
     input  wire        inst_sram_addr_ok,
     input  wire        inst_sram_data_ok,
     input  wire [31:0] inst_sram_rdata  ,
@@ -46,6 +51,11 @@ module mycpu_core #
     input  wire        data_sram_data_ok,
     input  wire [31:0] data_sram_rdata  ,
     output wire        data_mem_type    ,
+    output wire [15:0] data_request_generation,
+    output wire        data_request_kill_valid,
+    output wire [15:0] data_request_kill_generation,
+    output wire [31:0] data_request_pc,
+    output wire [31:0] data_request_vaddr,
     // Cache维护/屏障相关输出
     output wire        cacop_valid      ,
     output wire [ 4:0] cacop_code       ,
@@ -73,6 +83,61 @@ module mycpu_core #
 );
 reg         reset;
 always @(posedge clk) reset <= ~resetn;
+
+reg [15:0] data_request_generation_next;
+reg [15:0] data_request_pending_generation;
+reg        data_request_pending_valid;
+reg        data_request_pending_cached;
+reg [15:0] inst_request_generation_next;
+reg [15:0] inst_request_pending_generation;
+reg        inst_request_pending_valid;
+reg [15:0] cache_flush_generation_r;
+wire       data_request_accept = data_sram_req && data_sram_addr_ok;
+wire       data_request_flush = wb_redirect_req | ws_idle_op;
+
+assign data_request_generation = data_request_generation_next;
+assign data_request_kill_valid = data_request_pending_valid
+                               && data_request_pending_cached
+                               && data_request_flush;
+assign data_request_kill_generation = data_request_pending_generation;
+assign data_request_pc = es_to_ms_bus.pc;
+assign data_request_vaddr = es_to_ms_bus.st_vaddr;
+assign inst_request_generation = inst_request_generation_next;
+assign inst_request_kill_valid = inst_request_pending_valid && fetch_cancel_req;
+assign inst_request_kill_generation = inst_request_pending_generation;
+assign cache_flush_generation = cache_flush_generation_r;
+
+always @(posedge clk) begin
+    if (reset) begin
+        data_request_generation_next <= 16'b0;
+        data_request_pending_generation <= 16'b0;
+        data_request_pending_valid <= 1'b0;
+        data_request_pending_cached <= 1'b0;
+        inst_request_generation_next <= 16'b0;
+        inst_request_pending_generation <= 16'b0;
+        inst_request_pending_valid <= 1'b0;
+        cache_flush_generation_r <= 16'b0;
+    end
+    else begin
+        if (data_sram_data_ok || data_request_kill_valid)
+            data_request_pending_valid <= 1'b0;
+        if (data_request_accept) begin
+            data_request_generation_next <= data_request_generation_next + 16'b1;
+            data_request_pending_generation <= data_request_generation_next;
+            data_request_pending_valid <= 1'b1;
+            data_request_pending_cached <= data_mem_type;
+        end
+        if (inst_sram_data_ok || inst_request_kill_valid)
+            inst_request_pending_valid <= 1'b0;
+        if (inst_sram_req && inst_sram_addr_ok) begin
+            inst_request_generation_next <= inst_request_generation_next + 16'b1;
+            inst_request_pending_generation <= inst_request_generation_next;
+            inst_request_pending_valid <= 1'b1;
+        end
+        if (fetch_cancel_req)
+            cache_flush_generation_r <= cache_flush_generation_r + 16'b1;
+    end
+end
 
 `ifdef MYCPU_ENABLE_PERF_COUNTER
 reg [31:0] perf_cycle_cnt;
@@ -1991,6 +2056,7 @@ if_stage if_stage(
     // 指令SRAM/cache接口
     .inst_sram_req  (inst_sram_req  ),
     .inst_sram_addr (inst_sram_addr ),
+    .inst_request_vaddr(inst_request_vaddr),
     .inst_sram_rdata(inst_sram_rdata),
     .inst_sram_rdata_next(inst_sram_rdata_next),
     .inst_sram_rdata_next_valid(inst_sram_rdata_next_valid),
@@ -2236,7 +2302,8 @@ exe_stage #(.TLBNUM(TLBNUM)) exe_stage(
     .data_sram_wstrb(data_sram_wstrb),
     .data_sram_addr (data_sram_addr ),
     .data_sram_wdata(data_sram_wdata),
-    .data_sram_addr_ok(data_sram_addr_ok),
+	    .data_sram_addr_ok(data_sram_addr_ok),
+	    .data_request_generation(data_request_generation),
     .es_mem_type    (data_mem_type  ),
     
     .es_to_ds_dest  (es_to_ds_dest  ),

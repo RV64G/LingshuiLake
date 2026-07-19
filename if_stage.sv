@@ -15,6 +15,7 @@ module if_stage(
     // 只读取指口：req/addr发请求，addr_ok表示请求被接收，data_ok表示rdata有效
     output wire       inst_sram_req  ,
     output wire[31:0] inst_sram_addr ,
+    output wire[31:0] inst_request_vaddr,
     input  wire[31:0] inst_sram_rdata,
     input  wire[31:0] inst_sram_rdata_next,
     input  wire       inst_sram_rdata_next_valid,
@@ -271,6 +272,7 @@ reg  perf_prev_slot1_not_pushed;
 //   2. 对已经发出但还没返回的取指：置stale_fetch_pending，等data_ok回来后丢弃。
 //   3. 对尚未发出的新请求：本拍挡住inst_sram_req，避免继续按旧PC取指。
 wire       inst_fetch_accept   = inst_sram_req && inst_sram_addr_ok;
+assign inst_request_vaddr = nextpc;
 wire       inst_req_unreturned = inst_req_pending; // 已发出取指请求，但data_ok还没回来
 wire       cancel_wait_data    = fetch_ctrl.cancel_req && inst_req_unreturned; // 旧请求已发出，接口无cancel，只能等返回后丢
 wire       inst_data_ok_valid  = inst_sram_data_ok && !stale_fetch_pending //数据有效当且仅当数据返回且没有被声明过期（stale）
