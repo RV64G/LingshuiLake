@@ -346,6 +346,63 @@ initial begin
         $fatal(1, "LL miss completion response incorrect data_ok=%0d data=%08x",
                saw_cpu_response, response_data);
 
+`ifdef MYCPU_ENABLE_DCACHE_MULTI_MSHR
+    wait_for_addr_ok();
+    index = 8'h04;
+    tag = 20'h56789;
+    offset = 4'h0;
+    generation = 16'd17;
+    valid = 1'b1;
+    tick();
+    valid = 1'b0;
+    timeout = 0;
+    while (!rd_req && timeout < 40) begin
+        tick();
+        timeout = timeout + 1;
+    end
+    if (!rd_req || rd_addr != 32'h56789040)
+        $fatal(1, "primary multi-MSHR miss did not issue expected refill");
+    rd_rdy = 1'b1;
+    tick();
+    rd_rdy = 1'b0;
+    send_beat(32'h0a0a0a0a, 1'b0);
+    if (!cpu_data_ok || rdata != 32'h0a0a0a0a)
+        $fatal(1, "primary multi-MSHR miss did not early respond");
+
+    index = 8'h05;
+    tag = 20'h6789a;
+    generation = 16'd18;
+    valid = 1'b1;
+    wait_for_addr_ok();
+    tick();
+    valid = 1'b0;
+    if (!dut.mshr1_valid || dut.mshr1_received_mask != 4'b0000)
+        $fatal(1, "second MSHR was not queued cleanly");
+    if (rd_req)
+        $fatal(1, "queued MSHR issued AR before primary fill completed");
+
+    send_beat(32'h0b0b0b0b, 1'b0);
+    send_beat(32'h0c0c0c0c, 1'b0);
+    send_beat(32'h0d0d0d0d, 1'b1);
+    timeout = 0;
+    while (!rd_req && timeout < 80) begin
+        tick();
+        timeout = timeout + 1;
+    end
+    if (!rd_req || rd_addr != 32'h6789a050)
+        $fatal(1, "queued MSHR was not replayed after primary install");
+    rd_rdy = 1'b1;
+    tick();
+    rd_rdy = 1'b0;
+    send_beat(32'h1a1a1a1a, 1'b0);
+    if (!cpu_data_ok || rdata != 32'h1a1a1a1a)
+        $fatal(1, "replayed MSHR did not return its critical word");
+    send_beat(32'h1b1b1b1b, 1'b0);
+    send_beat(32'h1c1c1c1c, 1'b0);
+    send_beat(32'h1d1d1d1d, 1'b1);
+    repeat (8) tick();
+`endif
+
     tick();
     $display("CACHE_REQUEST_IDENTITY_PASS");
     $finish;
