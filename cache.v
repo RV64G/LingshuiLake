@@ -83,7 +83,8 @@ module cache #(
     input  wire         wr_rdy,
     output wire         perf_miss,
     output wire         perf_load_miss,
-    output wire         perf_store_miss
+    output wire         perf_store_miss,
+    output wire         writeback_pending
 `ifdef MYCPU_ENABLE_PERF_COUNTER
     ,
     output wire         perf_cached_load_hit_wait,
@@ -105,6 +106,7 @@ reg         data_ok_w;
 reg         rd_req_r;
 
 assign addr_ok = addr_ok_r;
+assign writeback_pending = dcache_writeback_buffer_enabled && eviction_buffer_valid;
 // data_ok保留为兼容输出：普通CPU请求完成或cache维护完成都会拉高。
 // wrapper内部优先使用下面拆开的cpu_data_ok/maint_data_ok，避免普通load/fetch
 // 被迫串进CACOP dirty/INV等维护专用逻辑。
@@ -195,6 +197,20 @@ reg         mshr_critical_data_valid;
 reg  [ 1:0] rq_request_size;
 reg         rq_load_unsigned;
 reg         rq_request_is_llsc;
+
+// One-entry dirty victim buffer.  It owns a full line after eviction, allowing
+// the demand refill to proceed while the AXI write channel drains in parallel.
+reg         eviction_buffer_valid;
+reg         eviction_buffer_sent;
+reg         eviction_buffer_maint;
+reg  [31:0] eviction_buffer_addr;
+reg [127:0] eviction_buffer_data;
+
+`ifdef MYCPU_DISABLE_DCACHE_WRITEBACK_BUFFER
+wire dcache_writeback_buffer_enabled = 1'b0;
+`else
+wire dcache_writeback_buffer_enabled = !IS_ICACHE;
+`endif
 
 reg         hum_probe_valid;
 reg  [19:0] hum_probe_tag;
@@ -439,8 +455,11 @@ always @(*) begin
             if(lookup_data_ready && (cacop_mode_r[1] | cacop_mode_r[2])) begin
                 main_next_state = PREINV;
             end
-            else if(lookup_data_ready & ~cache_hit) begin
-                main_next_state = MISS;
+            else if(lookup_miss_detected) begin
+                if (lookup_miss_can_start)
+                    main_next_state = MISS;
+                else
+                    main_next_state = LOOKUP;
             end
             // 读命中时可以当拍返回，并在下一个请求有效时直接继续LOOKUP。
             else if(lookup_data_ready & cache_hit & ~rq_op & ~write_stall & ~cacop_valid) begin
@@ -481,23 +500,25 @@ always @(*) begin
         MISS:   begin
             // wr_rdy在bridge里表示写通道完全空闲；需要写回脏行时先等它为1，
             // 下一拍REPLACE再拉wr_req，避免和旧写响应/写缓冲重叠。
-            if(wr_rdy | ~need_write_back) begin
+            if(dcache_writeback_buffer_enabled || wr_rdy | ~need_write_back) begin
                 main_next_state = REPLACE;
             end
         end
         PREINV: begin
-            main_next_state = INV;
-            
-            if(cacop_mode_r[1]) begin
-                init_tagv0_we = ~rq_offset[0];
-                init_tagv1_we = rq_offset[0];
-            end
-            else begin
-                if(way0_hit) begin
-                    init_tagv0_we = 1'b1;
+            if (preinv_can_advance) begin
+                main_next_state = INV;
+
+                if(cacop_mode_r[1]) begin
+                    init_tagv0_we = ~rq_offset[0];
+                    init_tagv1_we = rq_offset[0];
                 end
-                else if(way1_hit) begin
-                    init_tagv1_we = 1'b1;
+                else begin
+                    if(way0_hit) begin
+                        init_tagv0_we = 1'b1;
+                    end
+                    else if(way1_hit) begin
+                        init_tagv1_we = 1'b1;
+                    end
                 end
             end
         end
@@ -512,7 +533,10 @@ always @(*) begin
         end
         INV:    begin
             // CACOP失效脏行时先发写回请求；wr_rdy为1说明bridge此刻可接收新写。
-            if(inv_needs_wr) begin
+            if(dcache_writeback_buffer_enabled && inv_needs_wr) begin
+                main_next_state = WBWAIT;
+            end
+            else if(inv_needs_wr) begin
                 if(wr_rdy) begin
                     main_next_state = WBWAIT;
                 end
@@ -524,7 +548,8 @@ always @(*) begin
         end
         WBWAIT: begin
             // 写回发出后bridge会把wr_rdy拉低；再次为1表示B响应已排空，可以向CPU报完成。
-            if(wr_rdy) begin
+            if((dcache_writeback_buffer_enabled && !eviction_buffer_valid)
+                || (!dcache_writeback_buffer_enabled && wr_rdy)) begin
                 main_next_state = IDLE;
                 data_ok_r       = 1'b1;
             end
@@ -571,6 +596,11 @@ always @(posedge clk) begin
         rq_request_size <= 2'b10;
         rq_load_unsigned <= 1'b0;
         rq_request_is_llsc <= 1'b0;
+        eviction_buffer_valid <= 1'b0;
+        eviction_buffer_sent <= 1'b0;
+        eviction_buffer_maint <= 1'b0;
+        eviction_buffer_addr <= 32'b0;
+        eviction_buffer_data <= 128'b0;
         hum_probe_valid <= 1'b0;
         hum_probe_tag <= 20'b0;
         hum_probe_index <= 8'b0;
@@ -748,12 +778,35 @@ always @(posedge clk) begin
             mshr1_load_unsigned <= request_load_unsigned;
             mshr1_byte_offset <= offset;
         end
+        if (eviction_buffer_valid && !eviction_buffer_sent && wr_req && wr_rdy)
+            eviction_buffer_sent <= 1'b1;
+        else if (eviction_buffer_valid && eviction_buffer_sent && wr_rdy) begin
+            eviction_buffer_valid <= 1'b0;
+            eviction_buffer_sent <= 1'b0;
+            eviction_buffer_maint <= 1'b0;
+        end
+        if (lookup_miss && dcache_writeback_buffer_enabled
+            && selected_victim_dirty) begin
+            eviction_buffer_valid <= 1'b1;
+            eviction_buffer_sent <= 1'b0;
+            eviction_buffer_maint <= 1'b0;
+            eviction_buffer_addr <= selected_victim_addr;
+            eviction_buffer_data <= selected_victim_data;
+        end
+        if (preinv_buffer_allocate) begin
+            eviction_buffer_valid <= 1'b1;
+            eviction_buffer_sent <= 1'b0;
+            eviction_buffer_maint <= 1'b1;
+            eviction_buffer_addr <= cacop_wb_addr;
+            eviction_buffer_data <= cacop_wb_data;
+        end
         if (lookup_miss) begin
             mshr_valid <= 1'b1;
             mshr_line_addr <= {rq_tag, rq_index};
             mshr_victim_way <= replace_way;
-            mshr_victim_dirty <= replace_way ? way1_dirty : way0_dirty;
-            mshr_writeback_done <= !(replace_way ? way1_dirty : way0_dirty);
+            mshr_victim_dirty <= selected_victim_dirty;
+            mshr_writeback_done <= dcache_writeback_buffer_enabled
+                                 || !selected_victim_dirty;
             mshr_received_mask <= 4'b0;
             mshr_refill_data <= 128'b0;
             mshr_critical_offset <= rq_offset[3:2];
@@ -772,7 +825,7 @@ always @(posedge clk) begin
             mshr_critical_data <= 32'b0;
             mshr_critical_data_valid <= 1'b0;
         end
-        if (mshr_valid && wr_req && wr_rdy)
+        if (mshr_valid && !dcache_writeback_buffer_enabled && wr_req && wr_rdy)
             mshr_writeback_done <= 1'b1;
         if (mshr_valid && rd_req && rd_rdy)
             mshr_refill_ar_sent <= 1'b1;
@@ -908,7 +961,8 @@ always @(posedge clk) begin
                     data_ok_f <= 1'b1;
             end
             WBWAIT: begin
-                if(wr_rdy)
+                if((dcache_writeback_buffer_enabled && !eviction_buffer_valid)
+                    || (!dcache_writeback_buffer_enabled && wr_rdy))
                     data_ok_f <= 1'b1;
             end
             IFLUSH: begin
@@ -1249,10 +1303,24 @@ wire [31:0]  way0_line_addr = {way0_tag, rq_index, 4'b0};
 wire [31:0]  way1_line_addr = {way1_tag, rq_index, 4'b0};
 wire [127:0] way0_line_data = {crt_data0_b3_out, crt_data0_b2_out, crt_data0_b1_out, crt_data0_b0_out};
 wire [127:0] way1_line_data = {crt_data1_b3_out, crt_data1_b2_out, crt_data1_b1_out, crt_data1_b0_out};
+wire         selected_victim_dirty_current = replace_way
+                                             ? (crt_tagv1_out[20]
+                                                && (crt_d1_out || pending_way1_dirty))
+                                             : (crt_tagv0_out[20]
+                                                && (crt_d0_out || pending_way0_dirty));
+wire         selected_victim_dirty_legacy = replace_way ? way1_dirty : way0_dirty;
+wire         selected_victim_dirty = dcache_writeback_buffer_enabled
+                                   ? selected_victim_dirty_current
+                                   : selected_victim_dirty_legacy;
+wire [31:0]  selected_victim_addr = replace_way
+                                   ? {way1_tag_eff, rq_index, 4'b0}
+                                   : {way0_tag_eff, rq_index, 4'b0};
+wire [127:0] selected_victim_data = replace_way ? way1_line_data : way0_line_data;
 
 // Cacop dirty-line detection (shared by PREINV and INV states)
 wire cacop_tlb_inv_dirty = cacop_mode_r[2] && ((way0_hit & way0_dirty) || (way1_hit & way1_dirty));
 wire cacop_dir_inv_dirty = cacop_mode_r[1] && (rq_offset[0] ? way1_dirty : way0_dirty);
+wire cacop_dirty = cacop_tlb_inv_dirty || cacop_dir_inv_dirty;
 
 // MISS: writeback needed if the eviction victim is dirty
 // PREINV: writeback needed if cacop invalidates a dirty line
@@ -1263,19 +1331,34 @@ assign need_write_back = miss_needs_wb || preinv_needs_wb;
 // REPLACE/INV: issue AXI write for dirty eviction/invalidation
 wire replace_needs_wr = (main_state == REPLACE) & mshr_victim_dirty;
 wire inv_needs_wr     = (main_state == INV) && (cacop_tlb_inv_dirty || cacop_dir_inv_dirty);
-assign wr_req  = replace_needs_wr || inv_needs_wr;
+wire preinv_can_advance = !dcache_writeback_buffer_enabled || !cacop_dirty
+                        || !eviction_buffer_valid;
+wire preinv_buffer_allocate = dcache_writeback_buffer_enabled
+                            && (main_state == PREINV) && cacop_dirty
+                            && !eviction_buffer_valid;
+assign wr_req = dcache_writeback_buffer_enabled
+              ? (eviction_buffer_valid && !eviction_buffer_sent)
+              : (replace_needs_wr || inv_needs_wr);
 
 // 完成信号按用途拆开：
 // - cpu_data_ok：普通CPU读/写命中、refill完成；给流水线load/fetch使用。
 // - maint_data_ok：CACOP INIT/INV/WBWAIT完成；给CACOP提交等待使用。
 // data_ok_f是跨拍保持用的完成脉冲，用cacop_mode_r判断它属于CPU refill还是维护操作。
 wire cache_maint_active      = |cacop_mode_r;
-wire lookup_miss             = lookup_data_ready & ~cache_hit & ~cache_maint_active;
+wire lookup_miss_detected    = lookup_data_ready & ~cache_hit & ~cache_maint_active;
+wire lookup_miss_raw_hazard  = eviction_buffer_valid
+                             && (eviction_buffer_addr[31:4] == {rq_tag, rq_index});
+wire lookup_miss_can_start   = !dcache_writeback_buffer_enabled
+                             || ((!selected_victim_dirty || !eviction_buffer_valid)
+                                 && !lookup_miss_raw_hazard);
+wire lookup_miss             = lookup_miss_detected && lookup_miss_can_start;
 assign lookup_read_data_ok = lookup_data_ready & cache_hit & ~rq_op
                            & ~(cacop_mode_r[1] | cacop_mode_r[2]);
 wire init_maint_data_ok      = (main_state == INIT);
 wire inv_maint_data_ok       = (main_state == INV) && ~inv_needs_wr;
-wire wbwait_maint_data_ok    = (main_state == WBWAIT) && wr_rdy;
+wire wbwait_maint_data_ok    = (main_state == WBWAIT)
+                             && (dcache_writeback_buffer_enabled
+                                 ? !eviction_buffer_valid : wr_rdy);
 
 wire refill_response_raw = (data_ok_f & ~cache_maint_active)
                          && (IS_ICACHE || !mshr_response_sent);
@@ -1546,6 +1629,16 @@ always @(posedge clk) begin
             if (mshr_victim_dirty && !mshr_writeback_done)
                 $fatal(1, "MSHR overwrote dirty victim before writeback");
         end
+        if (dcache_writeback_buffer_enabled && lookup_miss
+            && selected_victim_dirty && eviction_buffer_valid)
+            $fatal(1, "dirty victim allocated into a full eviction buffer");
+        if (dcache_writeback_buffer_enabled && rd_req
+            && eviction_buffer_valid
+            && (eviction_buffer_addr[31:4] == mshr_line_addr))
+            $fatal(1, "refill read bypassed same-line pending writeback");
+        if (dcache_writeback_buffer_enabled && eviction_buffer_sent
+            && !eviction_buffer_valid)
+            $fatal(1, "invalid eviction buffer retained sent state");
     end
 end
 
@@ -1566,7 +1659,9 @@ assign perf_cached_store_miss_wait = ((main_state == MISS) || (main_state == REP
 assign perf_refill_wait    = (main_state == REFILL) && !cache_maint_active;
 assign perf_writeback_wait = ((main_state == REPLACE) && replace_needs_wr && !wr_rdy)
                            || ((main_state == INV) && inv_needs_wr && !wr_rdy)
-                           || ((main_state == WBWAIT) && !wr_rdy);
+                           || ((main_state == WBWAIT)
+                               && (dcache_writeback_buffer_enabled
+                                   ? eviction_buffer_valid : !wr_rdy));
 assign perf_replace_wait   = (main_state == REPLACE) && !cache_maint_active;
 `endif
 
@@ -1924,9 +2019,11 @@ wire [31:0] replace_wb_addr = mshr_victim_way ? way1_line_addr : way0_line_addr;
 wire [31:0] cacop_wb_addr   = cacop_mode_r[2] ? (way0_hit ? way0_line_addr : way1_line_addr)
                             : cacop_mode_r[1] ? (rq_offset[0] ? way1_line_addr : way0_line_addr)
                                               : 32'b0;
-assign wr_addr = (main_state == REPLACE) ? replace_wb_addr
-               : (main_state == INV)     ? cacop_wb_addr
-                                         : 32'b0;
+assign wr_addr = (dcache_writeback_buffer_enabled && eviction_buffer_valid)
+                                                 ? eviction_buffer_addr
+               : (main_state == REPLACE)         ? replace_wb_addr
+               : (main_state == INV)             ? cacop_wb_addr
+                                                 : 32'b0;
 assign wr_wstrb = 4'hf;
 
 // Writeback data: full cache line of evicted/invalidated way
@@ -1934,9 +2031,11 @@ wire [127:0] replace_wb_data = mshr_victim_way ? way1_line_data : way0_line_data
 wire [127:0] cacop_wb_data   = cacop_mode_r[2] ? (way0_hit ? way0_line_data : way1_line_data)
                              : cacop_mode_r[1] ? (rq_offset[0] ? way1_line_data : way0_line_data)
                                                : 128'b0;
-assign wr_data = (main_state == REPLACE) ? replace_wb_data
-               : (main_state == INV)     ? cacop_wb_data
-                                         : 128'b0;
+assign wr_data = (dcache_writeback_buffer_enabled && eviction_buffer_valid)
+                                                 ? eviction_buffer_data
+               : (main_state == REPLACE)         ? replace_wb_data
+               : (main_state == INV)             ? cacop_wb_data
+                                                 : 128'b0;
 
 //refill
 assign rd_req  = rd_req_r && !mshr_refill_ar_sent;

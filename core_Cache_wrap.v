@@ -302,6 +302,7 @@ wire [31:0] dcache_bus_rd_addr;
 wire [31:0] dcache_bus_wr_addr;
 wire [ 3:0] dcache_bus_wr_wstrb;
 wire [127:0] dcache_bus_wr_data;
+wire         dcache_writeback_pending;
 
 // CPU 不在 DMA order 写入处做硬件特判。Linux/PMON 应通过通用 cache
 // 属性和 CACOP 保证 descriptor 对 DMA 可见
@@ -315,7 +316,8 @@ wire dcache_bus_req    = dcache_bus_rd_req | dcache_bus_wr_req;
 // fresh_*_can_enter已经把“同路径可同拍、换路径停一拍”的规则做成对称判断。
 // CACOP 可能从 uncached 映射地址发出，但 DCache 产生的 dirty writeback
 // 仍必须走 cache_data_* 到 AXI bridge，不能被 CPU 访问属性挡掉。
-wire data_port_owned_by_dcache = dcache_path_busy | dcache_cacop_any | dcache_cacop_resp | dcache_bus_req;
+wire data_port_owned_by_dcache = dcache_path_busy | dcache_cacop_any | dcache_cacop_resp
+                               | dcache_bus_req | dcache_writeback_pending;
 // CPU uncached 只有在 DCache/CACOP 不占用 data 口时才能直通 AXI bridge。
 wire uncached_path_can_forward = fresh_uncached_can_enter & ~data_port_owned_by_dcache;
 wire uncached_bus_req    = cpu_data_req & uncached_path_can_forward;
@@ -545,7 +547,8 @@ cache #(.IS_ICACHE(1)) icache(
     .wr_rdy   (cache_inst_wr_rdy   ),
     .perf_miss(perf_icache_miss),
     .perf_load_miss(perf_icache_load_miss_unused),
-    .perf_store_miss(perf_icache_store_miss_unused)
+    .perf_store_miss(perf_icache_store_miss_unused),
+    .writeback_pending()
 `ifdef MYCPU_ENABLE_PERF_COUNTER
     ,
     .perf_cached_load_hit_wait(perf_icache_cached_load_hit_wait_unused),
@@ -606,7 +609,8 @@ cache dcache(
     .wr_rdy   (cache_data_wr_rdy   ),
     .perf_miss(perf_dcache_miss_unused),
     .perf_load_miss(perf_dcache_load_miss),
-    .perf_store_miss(perf_dcache_store_miss)
+    .perf_store_miss(perf_dcache_store_miss),
+    .writeback_pending(dcache_writeback_pending)
 `ifdef MYCPU_ENABLE_PERF_COUNTER
     ,
     .perf_cached_load_hit_wait(perf_dcache_load_hit_wait),

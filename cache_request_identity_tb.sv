@@ -45,7 +45,7 @@ cache dut(
     .rd_req(rd_req), .rd_addr(rd_addr), .rd_rdy(rd_rdy),
     .ret_valid(ret_valid), .ret_last(ret_last), .ret_data(ret_data),
     .wr_req(wr_req), .wr_addr(), .wr_wstrb(), .wr_data(), .wr_rdy(1'b1),
-    .perf_miss(), .perf_load_miss(), .perf_store_miss()
+    .perf_miss(), .perf_load_miss(), .perf_store_miss(), .writeback_pending()
 );
 
 task automatic tick;
