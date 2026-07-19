@@ -80,6 +80,24 @@ class CacheTraceModelTest(unittest.TestCase):
         cache.access(0, prefetch=True)
         self.assertEqual(cache.sets[0].lines[0].rrpv, 3)
 
+    def test_stable_instruction_stream_prefetches_only_into_l2(self):
+        trace = [Access(i * 100, "fetch", i * 16) for i in range(4)]
+        cfg = Config(32, 2, 16, "lru", l2_capacity=256, l2_ways=4,
+                     prefetcher="icache-next-line-l2")
+        result = run_model(trace, cfg)
+        self.assertEqual(result["l2_prefetch_accesses"], 2)
+        self.assertEqual(result["l2_prefetch_useful"], 1)
+        self.assertEqual(result["l2_prefetch_page_blocks"], 0)
+
+    def test_instruction_prefetch_does_not_cross_page(self):
+        trace = [Access(i, "fetch", line * 16)
+                 for i, line in enumerate((253, 254, 255))]
+        cfg = Config(32, 2, 16, "lru", l2_capacity=256, l2_ways=4,
+                     prefetcher="icache-next-line-l2")
+        result = run_model(trace, cfg)
+        self.assertEqual(result["l2_prefetch_accesses"], 0)
+        self.assertEqual(result["l2_prefetch_page_blocks"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

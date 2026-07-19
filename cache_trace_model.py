@@ -146,6 +146,7 @@ class Cache:
         self.eviction_ages: List[int] = []
         self.dead_evictions = 0
         self.prefetch_evictions = 0
+        self.useless_prefetch_evictions = 0
         self.scan_pollution = 0
         self.previous_dead_eviction: Optional[int] = None
 
@@ -169,6 +170,7 @@ class Cache:
         dead = line.hit_count == 0
         self.dead_evictions += int(dead)
         self.prefetch_evictions += int(line.prefetched)
+        self.useless_prefetch_evictions += int(line.prefetched and not line.used)
         if dead and self.previous_dead_eviction is not None:
             self.scan_pollution += int(abs(line.number - self.previous_dead_eviction) == 1)
         self.previous_dead_eviction = line.number if dead else None
@@ -311,9 +313,46 @@ def run_model(accesses: Sequence[Access], config: Config) -> Dict[str, object]:
     words: Dict[int, set[int]] = collections.defaultdict(set)
     strides: collections.Counter[int] = collections.Counter()
     previous_by_pc: Dict[Tuple[str, int], int] = {}
+    previous_fetch_line: Optional[int] = None
+    sequential_fetch_transitions = 0
     active_misses: List[int] = []
     mlp_samples: List[int] = []
     stats: collections.Counter[str] = collections.Counter()
+    pending_l2_prefetches: Dict[int, int] = {}
+
+    def complete_l2_prefetch(line_no: int) -> None:
+        if l2 is None:
+            return
+        _, evicted, _ = l2.access(line_no, write=False, prefetch=True)
+        if l2_replacement_shadow is not None:
+            l2_replacement_shadow.access(line_no, write=False, prefetch=True)
+        if evicted is not None:
+            stats["l2_dirty_evictions"] += int(evicted.dirty)
+            stats["l2_prefetch_demand_evictions"] += int(not evicted.prefetched)
+
+    def drain_l2_prefetches(cycle: int) -> None:
+        ready = [line_no for line_no, done in pending_l2_prefetches.items()
+                 if done <= cycle]
+        for line_no in ready:
+            complete_l2_prefetch(line_no)
+            del pending_l2_prefetches[line_no]
+
+    def issue_l2_prefetch(line_no: int, cycle: int, latency: int) -> None:
+        if l2 is None:
+            return
+        stats["l2_prefetch_accesses"] += 1
+        cache_set = l2.sets[line_no % l2.config.sets]
+        if cache_set.find(line_no) >= 0:
+            stats["l2_prefetch_duplicate_hits"] += 1
+            return
+        if line_no in pending_l2_prefetches:
+            stats["l2_prefetch_duplicate_pending"] += 1
+            return
+        if pending_l2_prefetches:
+            stats["l2_prefetch_busy_throttles"] += 1
+            return
+        stats["l2_prefetch_misses"] += 1
+        pending_l2_prefetches[line_no] = cycle + (latency if latency > 0 else 40)
 
     def issue(line_no: int, write: bool, is_prefetch: bool, cycle: int, latency: int) -> None:
         cache_set_before = l1.sets[line_no % config.sets]
@@ -335,6 +374,9 @@ def run_model(accesses: Sequence[Access], config: Config) -> Dict[str, object]:
         if hit and not is_prefetch:
             stats["useful_prefetches"] += int(unused_prefetch_hit)
         if not hit and l2 is not None:
+            if line_no in pending_l2_prefetches:
+                stats["l2_prefetch_late"] += 1
+                del pending_l2_prefetches[line_no]
             if evicted is not None and evicted.dirty:
                 if l2_replacement_shadow is not None:
                     l2_replacement_shadow.access(evicted.number, write=True)
@@ -342,12 +384,18 @@ def run_model(accesses: Sequence[Access], config: Config) -> Dict[str, object]:
                 stats["l2_writeback_accesses"] += 1
                 stats["l2_dirty_evictions"] += int(l2_evicted is not None and l2_evicted.dirty)
             l2_replacement_hit = False
+            l2_set_before = l2.sets[line_no % l2.config.sets]
+            l2_way_before = l2_set_before.find(line_no)
+            unused_l2_prefetch_hit = (l2_way_before >= 0
+                                      and l2_set_before.lines[l2_way_before].prefetched
+                                      and not l2_set_before.lines[l2_way_before].used)
             if l2_replacement_shadow is not None:
                 l2_replacement_hit, _, _ = l2_replacement_shadow.access(
                     line_no, write=False, prefetch=is_prefetch)
             l2_hit, l2_evicted, _ = l2.access(line_no, write=False, prefetch=is_prefetch)
             stats["l2_accesses"] += 1
             stats["l2_hits"] += int(l2_hit)
+            stats["l2_useful_prefetches"] += int(l2_hit and unused_l2_prefetch_hit)
             stats["l2_misses"] += int(not l2_hit)
             stats["l2_dirty_evictions"] += int(l2_evicted is not None and l2_evicted.dirty)
             stats["l2_replacement_regret_misses"] += int(not l2_hit and l2_replacement_hit)
@@ -374,6 +422,7 @@ def run_model(accesses: Sequence[Access], config: Config) -> Dict[str, object]:
             stats["ignored_accesses"] += 1
             continue
         line_no = access.paddr // config.line_size
+        drain_l2_prefetches(access.cycle)
         if access.killed or not access.committed:
             # A killed cached fill is architecturally invisible but may still
             # install its line, exactly as the RTL request-identity contract allows.
@@ -394,12 +443,29 @@ def run_model(accesses: Sequence[Access], config: Config) -> Dict[str, object]:
             stride = strides.most_common(1)[0][0] if strides else 0
             if stride and stride % config.line_size == 0:
                 issue(line_no + stride // config.line_size, False, True, access.cycle, access.refill_latency)
+        elif (not access.prefetch and config.prefetcher == "icache-next-line-l2"
+              and access.kind == "fetch"):
+            if previous_fetch_line is not None and line_no != previous_fetch_line:
+                if line_no == previous_fetch_line + 1:
+                    sequential_fetch_transitions += 1
+                else:
+                    sequential_fetch_transitions = 0
+                if sequential_fetch_transitions >= 2:
+                    next_line = line_no + 1
+                    if (line_no * config.line_size) // 4096 == \
+                            (next_line * config.line_size) // 4096:
+                        issue_l2_prefetch(next_line, access.cycle, access.refill_latency)
+                    else:
+                        stats["l2_prefetch_page_blocks"] += 1
+            previous_fetch_line = line_no
 
     distances = reuse_distances(demand_lines)
     demand = stats["demand_accesses"]
     misses = stats["demand_misses"]
     prefetches = stats["prefetch_accesses"]
     useful = stats["useful_prefetches"]
+    l2_prefetches = stats["l2_prefetch_misses"]
+    l2_useful_prefetches = stats["l2_useful_prefetches"]
     l2_accesses = stats["l2_accesses"]
     l2_misses = stats["l2_misses"]
     l1_miss_rate = misses / demand if demand else 0.0
@@ -441,6 +507,19 @@ def run_model(accesses: Sequence[Access], config: Config) -> Dict[str, object]:
         "l2_prefetch_evictions": l2.prefetch_evictions if l2 else 0,
         "l2_replacement_regret_misses": stats["l2_replacement_regret_misses"],
         "l2_replacement_advantage_hits": stats["l2_replacement_advantage_hits"],
+        "l2_prefetch_accesses": stats["l2_prefetch_accesses"],
+        "l2_prefetch_misses": l2_prefetches,
+        "l2_prefetch_duplicate_hits": stats["l2_prefetch_duplicate_hits"],
+        "l2_prefetch_duplicate_pending": stats["l2_prefetch_duplicate_pending"],
+        "l2_prefetch_busy_throttles": stats["l2_prefetch_busy_throttles"],
+        "l2_prefetch_late": stats["l2_prefetch_late"],
+        "l2_prefetch_outstanding_at_end": len(pending_l2_prefetches),
+        "l2_prefetch_useful": l2_useful_prefetches,
+        "l2_prefetch_coverage": l2_useful_prefetches / misses if misses else 0.0,
+        "l2_prefetch_accuracy": l2_useful_prefetches / l2_prefetches if l2_prefetches else 0.0,
+        "l2_prefetch_demand_evictions": stats["l2_prefetch_demand_evictions"],
+        "l2_prefetch_useless_evictions": l2.useless_prefetch_evictions if l2 else 0,
+        "l2_prefetch_page_blocks": stats["l2_prefetch_page_blocks"],
         "theoretical_amat_cycles": amat, "ignored_accesses": stats["ignored_accesses"],
     }
 
@@ -466,7 +545,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--l2-ways", type=int, choices=(4, 8), default=4)
     parser.add_argument("--l2-policy", choices=("lru", "tree-plru", "srrip", "drrip"),
                         default="tree-plru")
-    parser.add_argument("--prefetcher", choices=("none", "stream", "stride"), default="none")
+    parser.add_argument("--prefetcher",
+                        choices=("none", "stream", "stride", "icache-next-line-l2"),
+                        default="none")
     parser.add_argument("--prefetch-insertion", choices=("normal", "distant"), default="distant")
     args = parser.parse_args(argv)
     accesses = list(read_trace(args.trace))
