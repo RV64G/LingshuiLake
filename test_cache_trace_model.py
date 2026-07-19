@@ -1,0 +1,44 @@
+import unittest
+
+from cache_trace_model import Access, Cache, Config, run_model
+
+
+class CacheTraceModelTest(unittest.TestCase):
+    def test_compulsory_conflict_and_capacity_partition_all_misses(self):
+        cfg = Config(capacity=64, ways=2, line_size=16, policy="lru")
+        addresses = [0x000, 0x020, 0x040, 0x000, 0x010, 0x030, 0x050, 0x010]
+        result = run_model([Access(i, "load", address) for i, address in enumerate(addresses)], cfg)
+        classified = result["compulsory_misses"] + result["conflict_misses"] + result["capacity_misses"]
+        self.assertEqual(result["misses"], classified)
+        self.assertGreater(result["conflict_misses"], 0)
+
+    def test_dirty_eviction_and_victim_hit(self):
+        cfg = Config(capacity=32, ways=2, line_size=16, policy="lru", victim_entries=4)
+        cache = Cache(cfg)
+        self.assertFalse(cache.access(0, write=True)[0])
+        self.assertFalse(cache.access(1)[0])
+        self.assertFalse(cache.access(2)[0])
+        hit, _, victim_hit = cache.access(0)
+        self.assertTrue(hit)
+        self.assertTrue(victim_hit)
+
+    def test_prefetch_and_l2_metrics_are_bounded(self):
+        cfg = Config(128, 2, 16, "srrip", l2_capacity=1024, prefetcher="stream")
+        trace = [Access(i * 10, "load", i * 16, pc=0x1000, refill_latency=20) for i in range(16)]
+        result = run_model(trace, cfg)
+        self.assertGreater(result["prefetch_accuracy"], 0.0)
+        self.assertLessEqual(result["prefetch_accuracy"], 1.0)
+        self.assertLessEqual(result["l2_local_miss_rate"], 1.0)
+        no_prefetch = run_model(trace, Config(128, 2, 16, "srrip", l2_capacity=1024))
+        self.assertGreaterEqual(no_prefetch["simultaneous_miss_potential"], 2)
+
+    def test_all_replacement_policies_run(self):
+        trace = [Access(i, "store" if i % 3 == 0 else "load", (i * 48) & 0x3ff) for i in range(100)]
+        for policy in ("random", "lru", "tree-plru", "srrip", "drrip"):
+            with self.subTest(policy=policy):
+                result = run_model(trace, Config(256, 4, 16, policy))
+                self.assertEqual(result["accesses"], len(trace))
+
+
+if __name__ == "__main__":
+    unittest.main()

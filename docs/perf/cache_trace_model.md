@@ -1,0 +1,21 @@
+# Cache Trace 与离线模型
+
+`cache_trace_model.py` 读取 JSONL。每条访问至少包含 `kind` 和 `paddr`：
+
+```json
+{"event":"access","cycle":42,"kind":"load","pc":"0x1c001000","vaddr":"0x80001004","paddr":"0x00001004","cached":true,"committed":true,"killed":false,"generation":7,"refill_latency":23,"prefetch":false}
+```
+
+`kind` 可为 `fetch/load/store`。地址可写十进制或 `0x` 字符串。模型忽略 uncached、killed 和未提交访问；RTL 后续可在同一文件写 request/outcome/retire 记录，非访问事件会被忽略。
+
+```bash
+python3 cache_trace_model.py trace.jsonl
+python3 cache_trace_model.py --scan trace.jsonl > scan.json
+python3 cache_trace_model.py --capacity-kib 16 --ways 4 --line-size 32 \
+  --policy drrip --victim-entries 8 --l2-kib 128 --prefetcher stride trace.jsonl
+python3 -m unittest -v test_cache_trace_model.py
+```
+
+标准扫描覆盖 8/16/32/64 KiB、2/4/8-way、16/32/64 B line，以及 random、exact LRU、Tree-PLRU、SRRIP、DRRIP。单配置模式可叠加 4/8-entry victim、64/128/256 KiB unified L2、stream/stride prefetch。
+
+输出包含 compulsory/capacity/conflict 分类、prefetch pollution 上界、writeback、line 内使用字数、reuse distance、stride、并发 miss 潜力、MLP、victim 理论命中、prefetch coverage/accuracy/timeliness、L2 local/global miss rate 和理论 AMAT。AMAT 暂用 L1 hit 1 cycle、L2 hit 8 cycles、memory 40 cycles，候选排序时必须用真实平台延迟复核。
