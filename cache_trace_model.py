@@ -48,6 +48,7 @@ class Config:
     victim_entries: int = 0
     l2_capacity: int = 0
     l2_ways: int = 8
+    l2_policy: str = "tree-plru"
     prefetcher: str = "none"
 
     @property
@@ -257,7 +258,8 @@ def percentile(values: Sequence[int], fraction: float) -> float:
 
 def run_model(accesses: Sequence[Access], config: Config) -> Dict[str, object]:
     l1 = Cache(config)
-    l2_config = Config(config.l2_capacity, config.l2_ways, config.line_size, "srrip") if config.l2_capacity else None
+    l2_config = Config(config.l2_capacity, config.l2_ways, config.line_size,
+                       config.l2_policy) if config.l2_capacity else None
     l2 = Cache(l2_config, seed=2) if l2_config else None
     shadow_config = Config(config.capacity, config.capacity // config.line_size, config.line_size, "lru")
     shadow = Cache(shadow_config, seed=3)
@@ -287,11 +289,15 @@ def run_model(accesses: Sequence[Access], config: Config) -> Dict[str, object]:
         if hit and not is_prefetch:
             stats["useful_prefetches"] += int(unused_prefetch_hit)
         if not hit and l2 is not None:
+            if evicted is not None and evicted.dirty:
+                _, l2_evicted, _ = l2.access(evicted.number, write=True)
+                stats["l2_writeback_accesses"] += 1
+                stats["l2_dirty_evictions"] += int(l2_evicted is not None and l2_evicted.dirty)
             l2_hit, l2_evicted, _ = l2.access(line_no, write=False, prefetch=is_prefetch)
             stats["l2_accesses"] += 1
             stats["l2_hits"] += int(l2_hit)
             stats["l2_misses"] += int(not l2_hit)
-            stats["l2_writebacks"] += int(l2_evicted is not None and l2_evicted.dirty)
+            stats["l2_dirty_evictions"] += int(l2_evicted is not None and l2_evicted.dirty)
         if not hit and not is_prefetch:
             shadow_hit, _, _ = shadow.access(line_no, write=False)
             if line_no not in seen:
@@ -363,6 +369,9 @@ def run_model(accesses: Sequence[Access], config: Config) -> Dict[str, object]:
         "prefetch_accuracy": useful / prefetches if prefetches else 0.0,
         "prefetch_timeliness": useful,
         "l2_local_miss_rate": l2_local, "l2_global_miss_rate": l2_global,
+        "l2_accesses": l2_accesses, "l2_hits": stats["l2_hits"],
+        "l2_misses": l2_misses, "l2_writeback_accesses": stats["l2_writeback_accesses"],
+        "l2_dirty_evictions": stats["l2_dirty_evictions"],
         "theoretical_amat_cycles": amat, "ignored_accesses": stats["ignored_accesses"],
     }
 
@@ -385,12 +394,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--policy", choices=("random", "lru", "tree-plru", "srrip", "drrip"), default="lru")
     parser.add_argument("--victim-entries", type=int, choices=(0, 4, 8), default=0)
     parser.add_argument("--l2-kib", type=int, choices=(0, 64, 128, 256), default=0)
+    parser.add_argument("--l2-ways", type=int, choices=(4, 8), default=4)
+    parser.add_argument("--l2-policy", choices=("lru", "tree-plru", "srrip", "drrip"),
+                        default="tree-plru")
     parser.add_argument("--prefetcher", choices=("none", "stream", "stride"), default="none")
     args = parser.parse_args(argv)
     accesses = list(read_trace(args.trace))
     configs = scan_configs() if args.scan else (Config(
         args.capacity_kib * 1024, args.ways, args.line_size, args.policy,
-        args.victim_entries, args.l2_kib * 1024, 8, args.prefetcher),)
+        args.victim_entries, args.l2_kib * 1024, args.l2_ways,
+        args.l2_policy, args.prefetcher),)
     results = [run_model(accesses, config) for config in configs]
     json.dump(results if args.scan else results[0], sys.stdout, indent=2, sort_keys=True)
     print()

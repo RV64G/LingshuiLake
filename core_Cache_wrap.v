@@ -24,6 +24,13 @@ module core_cache_wrap(
     input  wire        data_sram_addr_ok,
     input  wire        data_sram_data_ok,
 
+    // Unified L2 maintenance sideband. Only level/type 2 CACOP uses it.
+    output wire        l2_cacop_valid,
+    output wire [ 1:0] l2_cacop_op,
+    output wire [31:0] l2_cacop_addr,
+    input  wire        l2_cacop_ready,
+    input  wire        l2_cacop_done,
+
     // with ICache
     output wire        cache_inst_req,
     output wire        cache_inst_wr,
@@ -106,32 +113,58 @@ wire         unsupported_cacop;
 wire [ 1:0]  cacop_op;
 wire         cacop_is_icache_f;
 wire         cacop_is_dcache_f;
+wire         cacop_is_l2_f;
 reg          icache_cacop_accepted;
 reg          dcache_cacop_accepted;
+reg          l2_cacop_accepted;
+reg          cacop_needs_l2_accepted;
 reg          unsupported_cacop_accepted;
+reg          cacop_l1_done_r;
+reg          cacop_l2_done_r;
 
 assign cacop_is_icache_f = (cacop_code_f[2:0] == 3'b000);
-// 本核未声明/实现L2，type/level 2 CACOP不并入DCache处理。
 assign cacop_is_dcache_f = (cacop_code_f[2:0] == 3'b001);
+`ifdef MYCPU_ENABLE_L2_CACHE
+assign cacop_is_l2_f = (cacop_code_f[2:0] == 3'b010);
+`else
+assign cacop_is_l2_f = 1'b0;
+`endif
 assign icache_cacop = cacop_valid_f & cacop_is_icache_f;
 assign dcache_cacop = cacop_valid_f & cacop_is_dcache_f;
-assign unsupported_cacop = cacop_valid_f & ~cacop_is_icache_f & ~cacop_is_dcache_f;
+wire l2_cacop = cacop_valid_f & cacop_is_l2_f;
+assign unsupported_cacop = cacop_valid_f & ~cacop_is_icache_f
+                                         & ~cacop_is_dcache_f
+                                         & ~cacop_is_l2_f;
 assign cacop_op = cacop_code_f[4:3];
+`ifdef MYCPU_ENABLE_L2_CACHE
+assign l2_cacop_valid = l2_cacop;
+`else
+assign l2_cacop_valid = 1'b0;
+`endif
+assign l2_cacop_op = cacop_op;
+assign l2_cacop_addr = cpu_data_addr;
 
 always @(posedge clk) begin
     if(~resetn) begin
         icache_cacop_accepted      <= 1'b0;
         dcache_cacop_accepted      <= 1'b0;
+        l2_cacop_accepted          <= 1'b0;
+        cacop_needs_l2_accepted    <= 1'b0;
         unsupported_cacop_accepted <= 1'b0;
     end
     else if(cacop_valid_f & cpu_data_addr_ok) begin
         icache_cacop_accepted      <= cacop_is_icache_f;
         dcache_cacop_accepted      <= cacop_is_dcache_f;
-        unsupported_cacop_accepted <= ~cacop_is_icache_f & ~cacop_is_dcache_f;
+        l2_cacop_accepted          <= cacop_is_l2_f;
+        cacop_needs_l2_accepted    <= cacop_is_l2_f;
+        unsupported_cacop_accepted <= ~cacop_is_icache_f & ~cacop_is_dcache_f
+                                                           & ~cacop_is_l2_f;
     end
     else if(cacop_valid_r & cpu_data_data_ok) begin
         icache_cacop_accepted      <= 1'b0;
         dcache_cacop_accepted      <= 1'b0;
+        l2_cacop_accepted          <= 1'b0;
+        cacop_needs_l2_accepted    <= 1'b0;
         unsupported_cacop_accepted <= 1'b0;
     end
 end
@@ -275,6 +308,7 @@ assign cpu_inst_rdata_next = cache_inst_rdata_next;
 // 多周期 CACOP 返回阶段使用addr_ok时锁存的请求类型。
 wire icache_cacop_resp = cacop_valid_r & icache_cacop_accepted;
 wire dcache_cacop_resp = cacop_valid_r & dcache_cacop_accepted;
+wire l2_cacop_resp = cacop_valid_r & l2_cacop_accepted;
 wire unsupported_cacop_resp = cacop_valid_r & unsupported_cacop_accepted;
 
 // ICache CACOP来自更老的EX级指令；只要它在等待或正在占用ICache，
@@ -366,6 +400,7 @@ assign cached_cpu_data_req = dcache_cacop_any       ? 1'b0
 assign cpu_data_addr_ok = unsupported_cacop ? 1'b1
                         : icache_cacop      ? (~cacop_stall & cpu_inst_addr_ok_c)
                         : dcache_cacop      ? cpu_data_addr_ok_c
+                        : l2_cacop          ? l2_cacop_ready
                         : fresh_cached_can_enter ? cpu_data_addr_ok_c
                         : uncached_bus_req  ? data_sram_addr_ok
                                             : 1'b0;
@@ -377,21 +412,45 @@ wire select_icache_cacop_data      = ~select_unsupported_cacop_data
 wire select_dcache_cacop_data      = ~select_unsupported_cacop_data
                                   && ~select_icache_cacop_data
                                   && dcache_cacop_resp;
+wire select_l2_cacop_data          = ~select_unsupported_cacop_data
+                                  && ~select_icache_cacop_data
+                                  && ~select_dcache_cacop_data
+                                  && l2_cacop_resp;
 wire no_data_cacop_selected        = ~select_unsupported_cacop_data
                                   && ~select_icache_cacop_data
-                                  && ~select_dcache_cacop_data;
+                                  && ~select_dcache_cacop_data
+                                  && ~select_l2_cacop_data;
 wire select_cached_cpu_data        = no_data_cacop_selected & data_mem_type_resp;
 wire select_uncached_cpu_data      = no_data_cacop_selected & ~data_mem_type_resp;
 
 wire unsupported_cacop_data_ok = select_unsupported_cacop_data;
-wire icache_cacop_data_ok      = select_icache_cacop_data & cpu_inst_maint_data_ok_c;
-wire dcache_cacop_data_ok      = select_dcache_cacop_data & cpu_data_maint_data_ok_c;
+wire cacop_l1_done_now = (icache_cacop_accepted && cpu_inst_maint_data_ok_c)
+                       || (dcache_cacop_accepted && cpu_data_maint_data_ok_c);
+wire cacop_l1_complete = l2_cacop_accepted || cacop_l1_done_r || cacop_l1_done_now;
+wire cacop_l2_complete = !cacop_needs_l2_accepted || cacop_l2_done_r || l2_cacop_done;
+wire cacop_all_levels_done = cacop_l1_complete && cacop_l2_complete;
+wire icache_cacop_data_ok      = select_icache_cacop_data & cacop_all_levels_done;
+wire dcache_cacop_data_ok      = select_dcache_cacop_data & cacop_all_levels_done;
+wire l2_cacop_data_ok          = select_l2_cacop_data & cacop_all_levels_done;
 wire cached_cpu_data_ok        = select_cached_cpu_data   & cpu_data_data_ok_c;
 wire uncached_cpu_data_ok      = select_uncached_cpu_data & data_sram_data_ok;
+
+always @(posedge clk) begin
+    if (!resetn || (cacop_valid_f && cpu_data_addr_ok)) begin
+        cacop_l1_done_r <= 1'b0;
+        cacop_l2_done_r <= 1'b0;
+    end else if (cacop_valid_r) begin
+        if (cacop_l1_done_now)
+            cacop_l1_done_r <= 1'b1;
+        if (l2_cacop_done)
+            cacop_l2_done_r <= 1'b1;
+    end
+end
 
 assign cpu_data_data_ok = unsupported_cacop_data_ok
                         | icache_cacop_data_ok
                         | dcache_cacop_data_ok
+                        | l2_cacop_data_ok
                         | cached_cpu_data_ok
                         | uncached_cpu_data_ok;
 // Latch size and byte address when data request is accepted,

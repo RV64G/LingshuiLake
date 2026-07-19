@@ -146,8 +146,45 @@ wire [ 3:0] cache_data_wr_wstrb;
 wire [127:0] cache_data_wr_data;
 wire        cache_data_wr_rdy;
 
+wire        l1_inst_req;
+wire        l1_inst_wr;
+wire [ 7:0] l1_inst_rd_len;
+wire [31:0] l1_inst_rd_addr;
+wire        l1_inst_rd_rdy;
+wire        l1_inst_ret_valid;
+wire        l1_inst_ret_last;
+wire [31:0] l1_inst_ret_data;
+wire [ 7:0] l1_inst_wr_len;
+wire [31:0] l1_inst_wr_addr;
+wire [ 3:0] l1_inst_wr_wstrb;
+wire [127:0] l1_inst_wr_data;
+wire        l1_inst_wr_rdy;
+
+wire        l1_data_req;
+wire        l1_data_wr;
+wire [ 7:0] l1_data_rd_len;
+wire [31:0] l1_data_rd_addr;
+wire [ 2:0] l1_data_rd_size;
+wire        l1_data_rd_rdy;
+wire        l1_data_ret_valid;
+wire        l1_data_ret_last;
+wire [31:0] l1_data_ret_data;
+wire [ 7:0] l1_data_wr_len;
+wire [31:0] l1_data_wr_addr;
+wire [ 3:0] l1_data_wr_wstrb;
+wire [127:0] l1_data_wr_data;
+wire        l1_data_wr_rdy;
+
+wire        l2_cacop_valid;
+wire [ 1:0] l2_cacop_op;
+wire [31:0] l2_cacop_addr;
+wire        l2_cacop_ready;
+wire        l2_cacop_done;
+
 wire        data_sram_addr_ok;
 wire        data_sram_data_ok;
+wire        bridge_data_sram_addr_ok;
+wire        bridge_data_sram_data_ok;
 wire        axi_bridge_busy;
 
 // =============================================================================
@@ -158,37 +195,43 @@ core_cache_wrap core_with_caches(
     .clk                    (aclk   ),
     .resetn                 (aresetn),
 
-    .cache_inst_req         (cache_inst_req      ),
-    .cache_inst_wr          (cache_inst_wr       ),
-    .cache_inst_rd_len      (cache_inst_rd_len   ),
-    .cache_inst_rd_addr     (cache_inst_rd_addr  ),
-    .cache_inst_rd_rdy      (cache_inst_rd_rdy   ),
-    .cache_inst_ret_valid   (cache_inst_ret_valid),
-    .cache_inst_ret_last    (cache_inst_ret_last ),
-    .cache_inst_ret_data    (cache_inst_ret_data ),
-    .cache_inst_wr_len      (cache_inst_wr_len   ),
-    .cache_inst_wr_addr     (cache_inst_wr_addr  ),
-    .cache_inst_wr_wstrb    (cache_inst_wr_wstrb ),
-    .cache_inst_wr_data     (cache_inst_wr_data  ),
-    .cache_inst_wr_rdy      (cache_inst_wr_rdy   ),
+    .cache_inst_req         (l1_inst_req      ),
+    .cache_inst_wr          (l1_inst_wr       ),
+    .cache_inst_rd_len      (l1_inst_rd_len   ),
+    .cache_inst_rd_addr     (l1_inst_rd_addr  ),
+    .cache_inst_rd_rdy      (l1_inst_rd_rdy   ),
+    .cache_inst_ret_valid   (l1_inst_ret_valid),
+    .cache_inst_ret_last    (l1_inst_ret_last ),
+    .cache_inst_ret_data    (l1_inst_ret_data ),
+    .cache_inst_wr_len      (l1_inst_wr_len   ),
+    .cache_inst_wr_addr     (l1_inst_wr_addr  ),
+    .cache_inst_wr_wstrb    (l1_inst_wr_wstrb ),
+    .cache_inst_wr_data     (l1_inst_wr_data  ),
+    .cache_inst_wr_rdy      (l1_inst_wr_rdy   ),
 
-    .cache_data_req         (cache_data_req      ),
-    .cache_data_wr          (cache_data_wr       ),
-    .cache_data_rd_len      (cache_data_rd_len   ),
-    .cache_data_rd_addr     (cache_data_rd_addr  ),
-    .cache_data_rd_size     (cache_data_rd_size  ),
-    .cache_data_rd_rdy      (cache_data_rd_rdy   ),
-    .cache_data_ret_valid   (cache_data_ret_valid),
-    .cache_data_ret_last    (cache_data_ret_last ),
-    .cache_data_ret_data    (cache_data_ret_data ),
-    .cache_data_wr_len      (cache_data_wr_len   ),
-    .cache_data_wr_addr     (cache_data_wr_addr  ),
-    .cache_data_wr_wstrb    (cache_data_wr_wstrb ),
-    .cache_data_wr_data     (cache_data_wr_data  ),
-    .cache_data_wr_rdy      (cache_data_wr_rdy   ),
+    .cache_data_req         (l1_data_req      ),
+    .cache_data_wr          (l1_data_wr       ),
+    .cache_data_rd_len      (l1_data_rd_len   ),
+    .cache_data_rd_addr     (l1_data_rd_addr  ),
+    .cache_data_rd_size     (l1_data_rd_size  ),
+    .cache_data_rd_rdy      (l1_data_rd_rdy   ),
+    .cache_data_ret_valid   (l1_data_ret_valid),
+    .cache_data_ret_last    (l1_data_ret_last ),
+    .cache_data_ret_data    (l1_data_ret_data ),
+    .cache_data_wr_len      (l1_data_wr_len   ),
+    .cache_data_wr_addr     (l1_data_wr_addr  ),
+    .cache_data_wr_wstrb    (l1_data_wr_wstrb ),
+    .cache_data_wr_data     (l1_data_wr_data  ),
+    .cache_data_wr_rdy      (l1_data_wr_rdy   ),
 
     .data_sram_addr_ok      (data_sram_addr_ok   ),
     .data_sram_data_ok      (data_sram_data_ok   ),
+
+    .l2_cacop_valid        (l2_cacop_valid),
+    .l2_cacop_op           (l2_cacop_op),
+    .l2_cacop_addr         (l2_cacop_addr),
+    .l2_cacop_ready        (l2_cacop_ready),
+    .l2_cacop_done         (l2_cacop_done),
 
     .debug_wb_pc            (debug_wb_pc      ),
     .debug_wb_rf_we         (debug_wb_rf_we   ),
@@ -207,6 +250,100 @@ core_cache_wrap core_with_caches(
 `endif
 	    .hw_int                 (intrpt           )
 	);
+
+`ifdef MYCPU_ENABLE_L2_CACHE
+l2_cache unified_l2(
+    .clk                    (aclk),
+    .resetn                 (aresetn),
+    .inst_req               (l1_inst_req),
+    .inst_rd_addr           (l1_inst_rd_addr),
+    .inst_rd_rdy            (l1_inst_rd_rdy),
+    .inst_ret_valid         (l1_inst_ret_valid),
+    .inst_ret_last          (l1_inst_ret_last),
+    .inst_ret_data          (l1_inst_ret_data),
+    .inst_wr_rdy            (l1_inst_wr_rdy),
+    .data_req               (l1_data_req),
+    .data_wr                (l1_data_wr),
+    .data_rd_len            (l1_data_rd_len),
+    .data_rd_addr           (l1_data_rd_addr),
+    .data_rd_size           (l1_data_rd_size),
+    .data_rd_rdy            (l1_data_rd_rdy),
+    .data_ret_valid         (l1_data_ret_valid),
+    .data_ret_last          (l1_data_ret_last),
+    .data_ret_data          (l1_data_ret_data),
+    .data_wr_len            (l1_data_wr_len),
+    .data_wr_addr           (l1_data_wr_addr),
+    .data_wr_wstrb          (l1_data_wr_wstrb),
+    .data_wr_data           (l1_data_wr_data),
+    .data_wr_rdy            (l1_data_wr_rdy),
+    .cacop_valid            (l2_cacop_valid),
+    .cacop_op               (l2_cacop_op),
+    .cacop_addr             (l2_cacop_addr),
+    .cacop_ready            (l2_cacop_ready),
+    .cacop_done             (l2_cacop_done),
+    .mem_req                (cache_data_req),
+    .mem_wr                 (cache_data_wr),
+    .mem_rd_len             (cache_data_rd_len),
+    .mem_rd_addr            (cache_data_rd_addr),
+    .mem_rd_size            (cache_data_rd_size),
+    .mem_rd_rdy             (cache_data_rd_rdy),
+    .mem_ret_valid          (cache_data_ret_valid),
+    .mem_ret_last           (cache_data_ret_last),
+    .mem_ret_data           (cache_data_ret_data),
+    .mem_wr_len             (cache_data_wr_len),
+    .mem_wr_addr            (cache_data_wr_addr),
+    .mem_wr_wstrb           (cache_data_wr_wstrb),
+    .mem_wr_data            (cache_data_wr_data),
+    .mem_wr_rdy             (cache_data_wr_rdy),
+    .mem_data_addr_ok       (bridge_data_sram_addr_ok),
+    .mem_data_data_ok       (bridge_data_sram_data_ok),
+    .uncached_addr_ok       (data_sram_addr_ok),
+    .uncached_data_ok       (data_sram_data_ok)
+);
+
+assign cache_inst_req = 1'b0;
+assign cache_inst_wr = 1'b0;
+assign cache_inst_rd_len = 8'b0;
+assign cache_inst_rd_addr = 32'b0;
+assign cache_inst_wr_len = 8'b0;
+assign cache_inst_wr_addr = 32'b0;
+assign cache_inst_wr_wstrb = 4'b0;
+assign cache_inst_wr_data = 128'b0;
+`else
+assign cache_inst_req = l1_inst_req;
+assign cache_inst_wr = l1_inst_wr;
+assign cache_inst_rd_len = l1_inst_rd_len;
+assign cache_inst_rd_addr = l1_inst_rd_addr;
+assign l1_inst_rd_rdy = cache_inst_rd_rdy;
+assign l1_inst_ret_valid = cache_inst_ret_valid;
+assign l1_inst_ret_last = cache_inst_ret_last;
+assign l1_inst_ret_data = cache_inst_ret_data;
+assign cache_inst_wr_len = l1_inst_wr_len;
+assign cache_inst_wr_addr = l1_inst_wr_addr;
+assign cache_inst_wr_wstrb = l1_inst_wr_wstrb;
+assign cache_inst_wr_data = l1_inst_wr_data;
+assign l1_inst_wr_rdy = cache_inst_wr_rdy;
+
+assign cache_data_req = l1_data_req;
+assign cache_data_wr = l1_data_wr;
+assign cache_data_rd_len = l1_data_rd_len;
+assign cache_data_rd_addr = l1_data_rd_addr;
+assign cache_data_rd_size = l1_data_rd_size;
+assign l1_data_rd_rdy = cache_data_rd_rdy;
+assign l1_data_ret_valid = cache_data_ret_valid;
+assign l1_data_ret_last = cache_data_ret_last;
+assign l1_data_ret_data = cache_data_ret_data;
+assign cache_data_wr_len = l1_data_wr_len;
+assign cache_data_wr_addr = l1_data_wr_addr;
+assign cache_data_wr_wstrb = l1_data_wr_wstrb;
+assign cache_data_wr_data = l1_data_wr_data;
+assign l1_data_wr_rdy = cache_data_wr_rdy;
+
+assign l2_cacop_ready = 1'b1;
+assign l2_cacop_done = 1'b1;
+assign data_sram_addr_ok = bridge_data_sram_addr_ok;
+assign data_sram_data_ok = bridge_data_sram_data_ok;
+`endif
 
 // =============================================================================
 // 两路 cache 访存请求汇入外部 AXI 总线
@@ -245,8 +382,8 @@ sram_axi_bridge_2x1 sram_axi_bridge(
     .cache_data_wr_data     (cache_data_wr_data  ),
     .cache_data_wr_rdy      (cache_data_wr_rdy   ),
 
-    .data_sram_addr_ok      (data_sram_addr_ok   ),
-    .data_sram_data_ok      (data_sram_data_ok   ),
+    .data_sram_addr_ok      (bridge_data_sram_addr_ok),
+    .data_sram_data_ok      (bridge_data_sram_data_ok),
     .busy                   (axi_bridge_busy     ),
 
     .arid                   (arid    ),

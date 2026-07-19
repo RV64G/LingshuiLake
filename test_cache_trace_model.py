@@ -35,6 +35,16 @@ class CacheTraceModelTest(unittest.TestCase):
         no_prefetch = run_model(trace, Config(128, 2, 16, "srrip", l2_capacity=1024))
         self.assertGreaterEqual(no_prefetch["simultaneous_miss_potential"], 2)
 
+    def test_dirty_l1_eviction_writes_back_to_l2(self):
+        cfg = Config(32, 2, 16, "lru", l2_capacity=64, l2_ways=4,
+                     l2_policy="tree-plru")
+        trace = [Access(0, "store", 0x000), Access(1, "load", 0x010),
+                 Access(2, "load", 0x020)]
+        result = run_model(trace, cfg)
+        self.assertEqual(result["l2_writeback_accesses"], 1)
+        self.assertEqual(result["l2_dirty_evictions"], 0)
+        self.assertEqual(result["config"]["l2_policy"], "tree-plru")
+
     def test_all_replacement_policies_run(self):
         trace = [Access(i, "store" if i % 3 == 0 else "load", (i * 48) & 0x3ff) for i in range(100)]
         for policy in ("random", "lru", "tree-plru", "srrip", "drrip"):
