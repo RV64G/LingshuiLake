@@ -9,7 +9,7 @@ reg valid = 1'b0;
 reg op = 1'b0;
 reg [7:0] index = 8'b0;
 reg [19:0] tag = 20'h12345;
-reg [3:0] offset = 4'h8;
+reg [3:0] offset = 4'hc;
 reg [3:0] wstrb = 4'b0;
 reg [31:0] wdata = 32'b0;
 reg [15:0] generation = 16'b0;
@@ -34,8 +34,9 @@ cache dut(
     .request_generation(generation),
     .request_kill_valid(kill_valid),
     .request_kill_generation(kill_generation),
-    .trace_pc(32'h1c001000), .trace_vaddr(32'h80000008),
+    .trace_pc(32'h1c001000), .trace_vaddr(32'h8000000c),
     .trace_flush_generation(16'b0),
+    .request_size(2'b10), .request_load_unsigned(1'b0),
     .addr_ok(addr_ok), .data_ok(data_ok), .cpu_data_ok(cpu_data_ok),
     .maint_data_ok(), .rdata(rdata), .rdata_next(), .rdata_next_valid(),
     .cacop_valid(1'b0), .cacop_op(2'b0), .cacop_stall(), .ibar_flush(1'b0),
@@ -80,6 +81,7 @@ endtask
 integer timeout;
 reg saw_internal_complete;
 reg saw_cpu_response;
+reg [31:0] response_data;
 initial begin
     repeat (4) tick();
     resetn = 1'b1;
@@ -137,8 +139,48 @@ initial begin
     end
     if (!cpu_data_ok)
         $fatal(1, "installed line did not hit after killed fill");
-    if (rdata != 32'h33333333)
+    if (rdata != 32'h44444444)
         $fatal(1, "hit returned %08x instead of critical word", rdata);
+
+    tick();
+    wait_for_addr_ok();
+    tag = 20'h23456;
+    generation = 16'd9;
+    valid = 1'b1;
+    tick();
+    valid = 1'b0;
+
+    timeout = 0;
+    while (!rd_req && timeout < 40) begin
+        tick();
+        timeout = timeout + 1;
+    end
+    if (!rd_req || rd_addr != 32'h23456000)
+        $fatal(1, "second miss did not issue the expected refill");
+    if (dut.mshr_victim_way != 1'b1)
+        $fatal(1, "second same-set miss did not select empty way1");
+
+    rd_rdy = 1'b1;
+    tick();
+    rd_rdy = 1'b0;
+    send_beat(32'h55555555, 1'b0);
+    send_beat(32'h66666666, 1'b0);
+    send_beat(32'h77777777, 1'b0);
+    send_beat(32'h88888888, 1'b1);
+
+    saw_cpu_response = cpu_data_ok;
+    response_data = rdata;
+    repeat (8) begin
+        if (cpu_data_ok) begin
+            saw_cpu_response = 1'b1;
+            response_data = rdata;
+        end
+        tick();
+    end
+    if (!saw_cpu_response)
+        $fatal(1, "way1 refill did not produce cpu_data_ok");
+    if (response_data != 32'h88888888)
+        $fatal(1, "way1 refill returned %08x instead of critical word", response_data);
 
     tick();
     $display("CACHE_REQUEST_IDENTITY_PASS");

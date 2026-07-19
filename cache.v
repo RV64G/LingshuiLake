@@ -52,6 +52,8 @@ module cache #(
     input  wire [31:0]  trace_pc,
     input  wire [31:0]  trace_vaddr,
     input  wire [15:0]  trace_flush_generation,
+    input  wire [ 1:0]  request_size,
+    input  wire         request_load_unsigned,
     output wire         addr_ok,
     output wire         data_ok,
     output wire         cpu_data_ok,
@@ -165,6 +167,30 @@ reg         rq_request_killed;
 reg         rq_response_alive;
 reg         rq_response_sent;
 
+// One explicit blocking miss status holding register.  M2 intentionally keeps
+// one entry and preserves the old refill/write timing.
+reg         mshr_valid;
+reg  [27:0] mshr_line_addr;
+reg         mshr_victim_way;
+reg         mshr_victim_dirty;
+reg         mshr_writeback_done;
+reg  [ 3:0] mshr_received_mask;
+reg [127:0] mshr_refill_data;
+reg  [ 1:0] mshr_critical_offset;
+reg  [15:0] mshr_request_generation;
+reg         mshr_response_alive;
+reg         mshr_response_sent;
+reg  [ 2:0] mshr_beat_count;
+reg         mshr_rlast_seen;
+reg         mshr_install_pending;
+reg         mshr_request_is_store;
+reg  [ 1:0] mshr_load_size;
+reg         mshr_load_unsigned;
+reg  [ 3:0] mshr_byte_offset;
+reg         mshr_refill_ar_sent;
+reg  [ 1:0] rq_request_size;
+reg         rq_load_unsigned;
+
 // synthesis translate_off
 integer cache_trace_fd;
 reg cache_trace_enabled;
@@ -181,6 +207,7 @@ reg rq_trace_dirty_eviction;
 reg [27:0] cache_trace_previous_line;
 reg [7:0] cache_trace_previous_set;
 reg cache_trace_previous_valid;
+reg [3:0] sim_mshr_previous_received_mask;
 // synthesis translate_on
 // RAM为同步读。addr_ok当拍把新请求index送进RAM，下一拍LOOKUP时
 // crt_index_r==rq_index表示tag/data输出已经对应当前请求。
@@ -245,7 +272,6 @@ wire        need_write_back;
 wire        lfsr_en;
 wire        random_way;
 wire        replace_way;
-reg         replace_way_r;
 reg  [ 3:0] refill_bank_we;
 wire [31:0] refill_wdata_wr;
 reg  [31:0] refill_wdata;
@@ -436,6 +462,27 @@ always @(posedge clk) begin
         rq_request_killed <= 1'b0;
         rq_response_alive <= 1'b0;
         rq_response_sent <= 1'b0;
+        rq_request_size <= 2'b10;
+        rq_load_unsigned <= 1'b0;
+        mshr_valid <= 1'b0;
+        mshr_line_addr <= 28'b0;
+        mshr_victim_way <= 1'b0;
+        mshr_victim_dirty <= 1'b0;
+        mshr_writeback_done <= 1'b0;
+        mshr_received_mask <= 4'b0;
+        mshr_refill_data <= 128'b0;
+        mshr_critical_offset <= 2'b0;
+        mshr_request_generation <= 16'b0;
+        mshr_response_alive <= 1'b0;
+        mshr_response_sent <= 1'b0;
+        mshr_beat_count <= 3'b0;
+        mshr_rlast_seen <= 1'b0;
+        mshr_install_pending <= 1'b0;
+        mshr_request_is_store <= 1'b0;
+        mshr_load_size <= 2'b10;
+        mshr_load_unsigned <= 1'b0;
+        mshr_byte_offset <= 4'b0;
+        mshr_refill_ar_sent <= 1'b0;
         way0_tag  <= 20'b0;
         way0_v    <=  1'b0;
         way0_data <= 32'b0;
@@ -455,10 +502,51 @@ always @(posedge clk) begin
             rq_request_killed <= 1'b1;
             rq_response_alive <= 1'b0;
         end
+        if (mshr_kill_match)
+            mshr_response_alive <= 1'b0;
         if (cpu_data_ok_raw && rq_request_valid) begin
             rq_request_valid <= 1'b0;
             if (rq_response_alive && !request_kill_match)
                 rq_response_sent <= 1'b1;
+        end
+        if (cpu_data_ok_raw && mshr_valid && mshr_response_alive
+            && !mshr_kill_match)
+            mshr_response_sent <= 1'b1;
+        if (lookup_miss) begin
+            mshr_valid <= 1'b1;
+            mshr_line_addr <= {rq_tag, rq_index};
+            mshr_victim_way <= replace_way;
+            mshr_victim_dirty <= replace_way ? way1_dirty : way0_dirty;
+            mshr_writeback_done <= !(replace_way ? way1_dirty : way0_dirty);
+            mshr_received_mask <= 4'b0;
+            mshr_refill_data <= 128'b0;
+            mshr_critical_offset <= rq_offset[3:2];
+            mshr_request_generation <= rq_generation;
+            mshr_response_alive <= rq_response_alive && !request_kill_match;
+            mshr_response_sent <= 1'b0;
+            mshr_beat_count <= 3'b0;
+            mshr_rlast_seen <= 1'b0;
+            mshr_install_pending <= 1'b1;
+            mshr_request_is_store <= rq_op;
+            mshr_load_size <= rq_request_size;
+            mshr_load_unsigned <= rq_load_unsigned;
+            mshr_byte_offset <= rq_offset;
+            mshr_refill_ar_sent <= 1'b0;
+        end
+        if (mshr_valid && wr_req && wr_rdy)
+            mshr_writeback_done <= 1'b1;
+        if (mshr_valid && rd_req && rd_rdy)
+            mshr_refill_ar_sent <= 1'b1;
+        if (mshr_valid && main_state == REFILL && ret_valid
+            && mshr_beat_count < 3'd4) begin
+            mshr_received_mask[mshr_beat_count[1:0]] <= 1'b1;
+            mshr_refill_data[mshr_beat_count[1:0]*32 +: 32] <= mshr_refill_beat_data;
+            mshr_beat_count <= mshr_beat_count + 3'b1;
+            mshr_rlast_seen <= mshr_rlast_seen | ret_last;
+        end
+        if (refill_install_fire) begin
+            mshr_valid <= 1'b0;
+            mshr_install_pending <= 1'b0;
         end
         case (main_state)
             IDLE:   begin
@@ -478,6 +566,8 @@ always @(posedge clk) begin
                     rq_request_killed <= 1'b0;
                     rq_response_alive <= 1'b1;
                     rq_response_sent <= 1'b0;
+                    rq_request_size <= request_size;
+                    rq_load_unsigned <= request_load_unsigned;
                 end
                 // NOTE: Do NOT clear way_data/way_v/way_tag/way_d here.
                 // Multi-pass evaluation can process REFILL then IDLE
@@ -522,12 +612,13 @@ always @(posedge clk) begin
                     rq_request_killed <= 1'b0;
                     rq_response_alive <= 1'b1;
                     rq_response_sent <= 1'b0;
+                    rq_request_size <= request_size;
+                    rq_load_unsigned <= request_load_unsigned;
                 end
             end
             INIT:   begin
             end
             MISS:   begin
-                replace_way_r <= replace_way;
             end
             PREINV: begin
                 
@@ -617,12 +708,12 @@ always @(posedge clk) begin
                                 way0_data <= (rq_offset[3:2] == 2'b00) ? crt_data0_b0_out
                                            : (rq_offset[3:2] == 2'b01) ? crt_data0_b1_out
                                            : (rq_offset[3:2] == 2'b10) ? refill_wdata
-             /*(rq_offset[3:2] == 2'b11)*/ : (way0_hit)                ? refill_wdata_wr
+             /*(rq_offset[3:2] == 2'b11)*/ : (!mshr_victim_way)       ? refill_wdata_wr
                                                                        : crt_data0_b3_out;
                                 way1_data <= (rq_offset[3:2] == 2'b00) ? crt_data1_b0_out
                                            : (rq_offset[3:2] == 2'b01) ? crt_data1_b1_out
                                            : (rq_offset[3:2] == 2'b10) ? refill_wdata
-             /*(rq_offset[3:2] == 2'b11)*/ : (way1_hit)                ? refill_wdata_wr
+             /*(rq_offset[3:2] == 2'b11)*/ : (mshr_victim_way)        ? refill_wdata_wr
                                                                        : crt_data1_b3_out;
                             end
                             else begin
@@ -631,12 +722,12 @@ always @(posedge clk) begin
                                 way0_data <= (rq_offset[3:2] == 2'b00) ? crt_data0_b0_out
                                            : (rq_offset[3:2] == 2'b01) ? crt_data0_b1_out
                                            : (rq_offset[3:2] == 2'b10) ? refill_wdata
-             /*(rq_offset[3:2] == 2'b11)*/ : (way0_hit)                ? ret_data
+             /*(rq_offset[3:2] == 2'b11)*/ : (!mshr_victim_way)       ? ret_data
                                                                        : crt_data0_b3_out;
                                 way1_data <= (rq_offset[3:2] == 2'b00) ? crt_data1_b0_out
                                            : (rq_offset[3:2] == 2'b01) ? crt_data1_b1_out
                                            : (rq_offset[3:2] == 2'b10) ? refill_wdata
-             /*(rq_offset[3:2] == 2'b11)*/ : (way1_hit)                ? ret_data
+             /*(rq_offset[3:2] == 2'b11)*/ : (mshr_victim_way)        ? ret_data
                                                                        : crt_data1_b3_out;
                             end
                         end
@@ -761,13 +852,15 @@ assign cache_hit = (way0_hit | way1_hit);
 assign way0_hit  = way0_v_eff && (way0_tag_eff == rq_tag);
 assign way1_hit  = way1_v_eff && (way1_tag_eff == rq_tag);
 assign store_hit_ready = rq_op & cache_hit & lookup_data_ready;
-assign rdata = way1_hit ? way1_data_eff : way0_data_eff;
+wire response_way = mshr_valid ? mshr_victim_way : way1_hit;
+assign rdata = response_way ? way1_data_eff : way0_data_eff;
 assign rdata_next = way1_hit ? way1_data_next_eff : way0_data_next_eff;
 assign rdata_next_valid = IS_ICACHE && lookup_read_data_ok && (rq_offset[3:2] != 2'b11);
 
 assign crt_index = ibar_flushing             ? ibar_flush_cnt[7:0]
                  : (write_state == WR_WRT)    ? wb_index
                  : addr_ok_r                  ? index
+                 : mshr_valid                 ? mshr_line_addr[7:0]
                                               : rq_index;
 always @(posedge clk) begin
     if(reset) begin
@@ -813,13 +906,12 @@ wire cacop_dir_inv_dirty = cacop_mode_r[1] && (rq_offset[0] ? way1_dirty : way0_
 
 // MISS: writeback needed if the eviction victim is dirty
 // PREINV: writeback needed if cacop invalidates a dirty line
-wire miss_needs_wb   = (main_state == MISS) & (replace_way ? way1_dirty : way0_dirty);
+wire miss_needs_wb   = (main_state == MISS) & mshr_victim_dirty;
 wire preinv_needs_wb = (main_state == PREINV) && (cacop_tlb_inv_dirty || cacop_dir_inv_dirty);
 assign need_write_back = miss_needs_wb || preinv_needs_wb;
 
 // REPLACE/INV: issue AXI write for dirty eviction/invalidation
-wire replace_way_r_dirty = replace_way_r ? way1_dirty : way0_dirty;
-wire replace_needs_wr = (main_state == REPLACE) & replace_way_r_dirty;
+wire replace_needs_wr = (main_state == REPLACE) & mshr_victim_dirty;
 wire inv_needs_wr     = (main_state == INV) && (cacop_tlb_inv_dirty || cacop_dir_inv_dirty);
 assign wr_req  = replace_needs_wr || inv_needs_wr;
 
@@ -838,8 +930,20 @@ wire wbwait_maint_data_ok    = (main_state == WBWAIT) && wr_rdy;
 wire cpu_data_ok_raw = lookup_read_data_ok | (data_ok_f & ~cache_maint_active) | data_ok_w;
 wire request_kill_match = request_kill_valid && rq_request_valid
                         && (request_kill_generation == rq_generation);
+wire mshr_kill_match = request_kill_valid && mshr_valid
+                     && (request_kill_generation == mshr_request_generation);
+wire request_response_alive = mshr_valid ? mshr_response_alive
+                                        : rq_response_alive;
+wire refill_install_fire = (main_state == REFILL)
+                         && (refill_bank_we == 4'b1000);
+wire [3:0] mshr_received_mask_now =
+    (mshr_valid && main_state == REFILL && ret_valid && mshr_beat_count < 3'd4)
+    ? (mshr_received_mask | (4'b0001 << mshr_beat_count[1:0]))
+    : mshr_received_mask;
 assign cpu_data_ok   = cpu_data_ok_raw
-                     && (IS_ICACHE || (rq_response_alive && !request_kill_match));
+                     && (IS_ICACHE || (request_response_alive
+                                     && !request_kill_match
+                                     && !mshr_kill_match));
 assign maint_data_ok = init_maint_data_ok | inv_maint_data_ok | wbwait_maint_data_ok
                      | (data_ok_f & cache_maint_active);
 assign perf_miss       = lookup_miss;
@@ -876,9 +980,19 @@ always @(posedge clk) begin
         cache_trace_previous_line <= 28'b0;
         cache_trace_previous_set <= 8'b0;
         cache_trace_previous_valid <= 1'b0;
+        sim_mshr_previous_received_mask <= 4'b0;
     end
     else begin
         cache_trace_cycle <= cache_trace_cycle + 64'b1;
+        if (!mshr_valid)
+            sim_mshr_previous_received_mask <= 4'b0;
+        else begin
+            if ((mshr_received_mask & sim_mshr_previous_received_mask)
+                != sim_mshr_previous_received_mask)
+                $fatal(1, "MSHR received_mask regressed old=%b new=%b",
+                       sim_mshr_previous_received_mask, mshr_received_mask);
+            sim_mshr_previous_received_mask <= mshr_received_mask;
+        end
         if (valid && addr_ok && !cacop_req_f) begin
             rq_trace_accept_cycle <= cache_trace_cycle;
             rq_trace_pc <= trace_pc;
@@ -920,12 +1034,42 @@ always @(posedge clk) begin
         end
         if (rq_response_sent && cpu_data_ok_raw && rq_request_valid)
             $fatal(1, "cache request generation %0d responded more than once", rq_generation);
+        if (mshr_response_sent && cpu_data_ok_raw && mshr_valid)
+            $fatal(1, "MSHR generation %0d responded more than once",
+                   mshr_request_generation);
         if (!IS_ICACHE && rq_request_killed && cpu_data_ok)
             $fatal(1, "killed cache request generation %0d produced cpu_data_ok", rq_generation);
         if (request_kill_valid && rq_request_valid
             && request_kill_generation != rq_generation)
             $fatal(1, "cache kill generation mismatch pending=%0d kill=%0d",
                    rq_generation, request_kill_generation);
+        if (lookup_miss && mshr_valid)
+            $fatal(1, "valid MSHR overwritten by a second miss");
+        if (mshr_valid && rd_req && rd_rdy && mshr_refill_ar_sent)
+            $fatal(1, "MSHR issued duplicate refill AR");
+        if (mshr_valid && main_state == REFILL && ret_valid) begin
+            if (mshr_beat_count >= 3'd4)
+                $fatal(1, "MSHR consumed more than four refill beats");
+            if (mshr_received_mask[mshr_beat_count[1:0]])
+                $fatal(1, "MSHR consumed duplicate refill beat %0d", mshr_beat_count);
+            if (ret_last != (mshr_beat_count == 3'd3))
+                $fatal(1, "MSHR RLAST mismatch beat=%0d rlast=%0d",
+                       mshr_beat_count, ret_last);
+        end
+        if (mshr_valid && cpu_data_ok_raw
+            && mshr_received_mask_now != 4'b1111)
+            $fatal(1, "MSHR responded before all refill beats arrived mask=%b",
+                   mshr_received_mask_now);
+        if (refill_install_fire) begin
+            if (!mshr_valid || !mshr_install_pending)
+                $fatal(1, "MSHR installed more than once or without a valid entry");
+            if (mshr_received_mask != 4'b1111 || mshr_beat_count != 3'd4
+                || !mshr_rlast_seen)
+                $fatal(1, "MSHR installed incomplete line mask=%b beats=%0d rlast=%0d",
+                       mshr_received_mask, mshr_beat_count, mshr_rlast_seen);
+            if (mshr_victim_dirty && !mshr_writeback_done)
+                $fatal(1, "MSHR overwrote dirty victim before writeback");
+        end
     end
 end
 
@@ -1202,7 +1346,7 @@ end
 `endif
 
 // Writeback address: {tag, index, 4'b0} of evicted/invalidated way
-wire [31:0] replace_wb_addr = replace_way_r ? way1_line_addr : way0_line_addr;
+wire [31:0] replace_wb_addr = mshr_victim_way ? way1_line_addr : way0_line_addr;
 wire [31:0] cacop_wb_addr   = cacop_mode_r[2] ? (way0_hit ? way0_line_addr : way1_line_addr)
                             : cacop_mode_r[1] ? (rq_offset[0] ? way1_line_addr : way0_line_addr)
                                               : 32'b0;
@@ -1212,7 +1356,7 @@ assign wr_addr = (main_state == REPLACE) ? replace_wb_addr
 assign wr_wstrb = 4'hf;
 
 // Writeback data: full cache line of evicted/invalidated way
-wire [127:0] replace_wb_data = replace_way_r ? way1_line_data : way0_line_data;
+wire [127:0] replace_wb_data = mshr_victim_way ? way1_line_data : way0_line_data;
 wire [127:0] cacop_wb_data   = cacop_mode_r[2] ? (way0_hit ? way0_line_data : way1_line_data)
                              : cacop_mode_r[1] ? (rq_offset[0] ? way1_line_data : way0_line_data)
                                                : 128'b0;
@@ -1221,14 +1365,17 @@ assign wr_data = (main_state == REPLACE) ? replace_wb_data
                                          : 128'b0;
 
 //refill
-assign rd_req  = rd_req_r;
-assign rd_addr = {rq_tag, rq_index, 4'b0};
+assign rd_req  = rd_req_r && !mshr_refill_ar_sent;
+assign rd_addr = {mshr_line_addr, 4'b0};
 
 // Byte-enable merge: blend CPU write data with AXI refill data per wstrb bits
 assign refill_wdata_wr = {(({8{rq_wstrb[3]}} & rq_wdata[31:24]) | ({8{~rq_wstrb[3]}} & ret_data[31:24])),
                           (({8{rq_wstrb[2]}} & rq_wdata[23:16]) | ({8{~rq_wstrb[2]}} & ret_data[23:16])),
                           (({8{rq_wstrb[1]}} & rq_wdata[15: 8]) | ({8{~rq_wstrb[1]}} & ret_data[15: 8])),
                           (({8{rq_wstrb[0]}} & rq_wdata[ 7: 0]) | ({8{~rq_wstrb[0]}} & ret_data[ 7: 0]))};
+wire [31:0] mshr_refill_beat_data =
+    mshr_request_is_store && (mshr_critical_offset == mshr_beat_count[1:0])
+    ? refill_wdata_wr : ret_data;
 
 // storage module
 // 每路way包含1份tagv、1份dirty和4个32-bit data bank。这里用generate生成，
@@ -1238,18 +1385,18 @@ genvar ram_bank;
 generate
     for(ram_way = 0; ram_way < CACHE_WAYS; ram_way = ram_way + 1) begin : gen_cache_way
         wire way_selected_by_wb      = (ram_way == 0) ? ~wb_way        : wb_way;
-        wire way_selected_by_refill  = (ram_way == 0) ? ~replace_way_r : replace_way_r;
+        wire way_selected_by_refill  = (ram_way == 0) ? ~mshr_victim_way : mshr_victim_way;
         wire init_tagv_we_for_way    = (ram_way == 0) ? init_tagv0_we  : init_tagv1_we;
 
         assign crt_tagv_in[ram_way*TAGV_WIDTH +: TAGV_WIDTH] =
-            init_tagv_we_for_way ? {TAGV_WIDTH{1'b0}} : {1'b1, rq_tag};
-        assign crt_tagv_we[ram_way] = ((main_state == REFILL) && way_selected_by_refill)
+            init_tagv_we_for_way ? {TAGV_WIDTH{1'b0}} : {1'b1, mshr_line_addr[27:8]};
+        assign crt_tagv_we[ram_way] = (refill_install_fire && way_selected_by_refill)
                                     || init_tagv_we_for_way;
 
         assign crt_d_in[ram_way] = (write_state == WR_WRT)
-                                || ((main_state == REFILL) && rq_op);
+                                || (refill_install_fire && mshr_request_is_store);
         assign crt_d_we[ram_way] = ((write_state == WR_WRT) && way_selected_by_wb)
-                                || ((main_state == REFILL) && way_selected_by_refill);
+                                || (refill_install_fire && way_selected_by_refill);
 
         // tag[19:0]/v[20]
         TAGV_RAM cache_TAGV(
