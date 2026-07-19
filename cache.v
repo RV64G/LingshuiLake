@@ -188,8 +188,16 @@ reg  [ 1:0] mshr_load_size;
 reg         mshr_load_unsigned;
 reg  [ 3:0] mshr_byte_offset;
 reg         mshr_refill_ar_sent;
+reg  [31:0] mshr_critical_data;
+reg         mshr_critical_data_valid;
 reg  [ 1:0] rq_request_size;
 reg         rq_load_unsigned;
+
+`ifdef MYCPU_DISABLE_DCACHE_EARLY_RESTART
+wire dcache_early_restart_enabled = 1'b0;
+`else
+wire dcache_early_restart_enabled = !IS_ICACHE;
+`endif
 
 // synthesis translate_off
 integer cache_trace_fd;
@@ -483,6 +491,8 @@ always @(posedge clk) begin
         mshr_load_unsigned <= 1'b0;
         mshr_byte_offset <= 4'b0;
         mshr_refill_ar_sent <= 1'b0;
+        mshr_critical_data <= 32'b0;
+        mshr_critical_data_valid <= 1'b0;
         way0_tag  <= 20'b0;
         way0_v    <=  1'b0;
         way0_data <= 32'b0;
@@ -532,6 +542,8 @@ always @(posedge clk) begin
             mshr_load_unsigned <= rq_load_unsigned;
             mshr_byte_offset <= rq_offset;
             mshr_refill_ar_sent <= 1'b0;
+            mshr_critical_data <= 32'b0;
+            mshr_critical_data_valid <= 1'b0;
         end
         if (mshr_valid && wr_req && wr_rdy)
             mshr_writeback_done <= 1'b1;
@@ -543,6 +555,11 @@ always @(posedge clk) begin
             mshr_refill_data[mshr_beat_count[1:0]*32 +: 32] <= mshr_refill_beat_data;
             mshr_beat_count <= mshr_beat_count + 3'b1;
             mshr_rlast_seen <= mshr_rlast_seen | ret_last;
+            if (dcache_early_restart_enabled && !mshr_request_is_store
+                && (mshr_beat_count[1:0] == mshr_critical_offset)) begin
+                mshr_critical_data <= mshr_refill_beat_data;
+                mshr_critical_data_valid <= 1'b1;
+            end
         end
         if (refill_install_fire) begin
             mshr_valid <= 1'b0;
@@ -852,8 +869,16 @@ assign cache_hit = (way0_hit | way1_hit);
 assign way0_hit  = way0_v_eff && (way0_tag_eff == rq_tag);
 assign way1_hit  = way1_v_eff && (way1_tag_eff == rq_tag);
 assign store_hit_ready = rq_op & cache_hit & lookup_data_ready;
+wire early_restart_response_raw = dcache_early_restart_enabled
+                                && mshr_valid
+                                && !mshr_request_is_store
+                                && mshr_critical_data_valid
+                                && mshr_response_alive
+                                && !mshr_response_sent;
 wire response_way = mshr_valid ? mshr_victim_way : way1_hit;
-assign rdata = response_way ? way1_data_eff : way0_data_eff;
+assign rdata = early_restart_response_raw ? mshr_critical_data
+             : response_way              ? way1_data_eff
+                                         : way0_data_eff;
 assign rdata_next = way1_hit ? way1_data_next_eff : way0_data_next_eff;
 assign rdata_next_valid = IS_ICACHE && lookup_read_data_ok && (rq_offset[3:2] != 2'b11);
 
@@ -927,7 +952,10 @@ wire init_maint_data_ok      = (main_state == INIT);
 wire inv_maint_data_ok       = (main_state == INV) && ~inv_needs_wr;
 wire wbwait_maint_data_ok    = (main_state == WBWAIT) && wr_rdy;
 
-wire cpu_data_ok_raw = lookup_read_data_ok | (data_ok_f & ~cache_maint_active) | data_ok_w;
+wire refill_response_raw = (data_ok_f & ~cache_maint_active)
+                         && (IS_ICACHE || !mshr_response_sent);
+wire cpu_data_ok_raw = lookup_read_data_ok | refill_response_raw | data_ok_w
+                     | early_restart_response_raw;
 wire request_kill_match = request_kill_valid && rq_request_valid
                         && (request_kill_generation == rq_generation);
 wire mshr_kill_match = request_kill_valid && mshr_valid
@@ -1056,7 +1084,7 @@ always @(posedge clk) begin
                 $fatal(1, "MSHR RLAST mismatch beat=%0d rlast=%0d",
                        mshr_beat_count, ret_last);
         end
-        if (mshr_valid && cpu_data_ok_raw
+        if (mshr_valid && cpu_data_ok_raw && !early_restart_response_raw
             && mshr_received_mask_now != 4'b1111)
             $fatal(1, "MSHR responded before all refill beats arrived mask=%b",
                    mshr_received_mask_now);
@@ -1140,6 +1168,7 @@ reg  [63:0] sim_refill_tail_block_savable;
 reg  [63:0] sim_accept_to_critical_sum;
 reg  [63:0] sim_accept_to_response_sum;
 reg  [63:0] sim_accept_to_complete_sum;
+reg  [63:0] sim_critical_to_response_sum;
 reg  [63:0] sim_critical_to_complete_sum;
 
 wire [1:0] sim_refill_beat_index = (refill_bank_we == 4'b0000) ? 2'd0
@@ -1200,6 +1229,7 @@ always @(posedge clk) begin
         sim_accept_to_critical_sum <= 64'd0;
         sim_accept_to_response_sum <= 64'd0;
         sim_accept_to_complete_sum <= 64'd0;
+        sim_critical_to_response_sum <= 64'd0;
         sim_critical_to_complete_sum <= 64'd0;
     end
     else begin
@@ -1280,6 +1310,8 @@ always @(posedge clk) begin
             sim_cpu_response_seen <= 1'b1;
             sim_accept_to_response_sum <= sim_accept_to_response_sum
                                         + (sim_cycle - sim_miss_accept_cycle);
+            sim_critical_to_response_sum <= sim_critical_to_response_sum
+                                          + (sim_cycle - sim_critical_beat_cycle);
         end
 
         if (!IS_ICACHE && sim_miss_active && (main_state == REFILL)
@@ -1339,6 +1371,7 @@ final begin
         $display("CACHE_REFILL accept_to_critical_sum=%0d", sim_accept_to_critical_sum);
         $display("CACHE_REFILL accept_to_response_sum=%0d", sim_accept_to_response_sum);
         $display("CACHE_REFILL accept_to_complete_sum=%0d", sim_accept_to_complete_sum);
+        $display("CACHE_REFILL critical_to_response_sum=%0d", sim_critical_to_response_sum);
         $display("CACHE_REFILL critical_to_complete_sum=%0d", sim_critical_to_complete_sum);
     end
 end

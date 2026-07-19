@@ -145,6 +145,7 @@ initial begin
     tick();
     wait_for_addr_ok();
     tag = 20'h23456;
+    offset = 4'h0;
     generation = 16'd9;
     valid = 1'b1;
     tick();
@@ -164,10 +165,20 @@ initial begin
     tick();
     rd_rdy = 1'b0;
     send_beat(32'h55555555, 1'b0);
+`ifdef MYCPU_DISABLE_DCACHE_EARLY_RESTART
+    if (cpu_data_ok)
+        $fatal(1, "disabled early restart responded on critical beat");
+`else
+    if (!cpu_data_ok)
+        $fatal(1, "critical beat was not returned through registered response path");
+    if (rdata != 32'h55555555)
+        $fatal(1, "early restart returned %08x instead of critical word", rdata);
+`endif
     send_beat(32'h66666666, 1'b0);
     send_beat(32'h77777777, 1'b0);
     send_beat(32'h88888888, 1'b1);
 
+`ifdef MYCPU_DISABLE_DCACHE_EARLY_RESTART
     saw_cpu_response = cpu_data_ok;
     response_data = rdata;
     repeat (8) begin
@@ -179,8 +190,17 @@ initial begin
     end
     if (!saw_cpu_response)
         $fatal(1, "way1 refill did not produce cpu_data_ok");
-    if (response_data != 32'h88888888)
+    if (response_data != 32'h55555555)
         $fatal(1, "way1 refill returned %08x instead of critical word", response_data);
+`else
+    if (cpu_data_ok)
+        $fatal(1, "early-restarted miss responded again at fill completion");
+    repeat (8) begin
+        tick();
+        if (cpu_data_ok)
+            $fatal(1, "early-restarted miss produced a duplicate response");
+    end
+`endif
 
     tick();
     $display("CACHE_REQUEST_IDENTITY_PASS");
