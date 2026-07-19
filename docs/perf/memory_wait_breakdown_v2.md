@@ -141,3 +141,15 @@ complete 严格相等，未接受响应前的误完成计数为 0。
 自身波动，最大回退为 `-0.5970%`。因此 M4 已按本文件原定规则撤回该行为。当前默认
 memory 统计仍采用本文件的无 store buffer 数据；M5 先审计 slot1 load，不沿用开启
 store buffer 后发生归因转移的 `addr_ok` 数值。
+
+## 2026-07-19 DCache refill 补充
+
+后续路线用逐 miss 生命周期重新测量六项：152,885 次 cached load miss 全部完成，
+`RLAST`/beat protocol error 为 0。`early_restart_savable`、
+`critical_word_first_savable`、`refill_tail_block_savable` 分别为
+555,311/56,229/402,426 cycles，证明长尾确实包含等待整行 refill。
+
+当前 Cache 看不到 core request generation/kill，bridge 又固定 INCR 且有用户工作区
+修改，因此没有保留不完整 early restart 或 WRAP RTL。下一步改为带 generation 的
+one-MSHR DCache，详见 `dcache_refill_breakdown.md` 和
+`docs/arch/cache_lsu_next_stage.md`。

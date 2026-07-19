@@ -701,3 +701,12 @@ M1 证明相邻字丢弃会产生重复取指，但 M2 无损入队在官方 20 
 buffer 和 M7 gshare 的正式收益都落在噪声内并回退。完整阶段结论见
 `docs/perf/frontend_memory_roadmap_completion.md`。当前 Fetch Queue 行为不再叠加
 未经正式收益证明的改动。
+
+## 2026-07-19 Cache 并发路线回写
+
+最终 BHT CoreMark 重测为 5,021,689 cycles、IPC 0.491，FQ empty 2,263,514；其中
+single-outstanding gap 84,415 cycles，占总周期 1.68%，old response drop 为
+7,140/2,400,944 请求。该空间存在但不是 FQ empty 主因。两个 ICache outstanding
+需要 bridge 内同 ID request FIFO 或真实子 ID；当前 bridge 文件有用户工作，未修改。
+独立 line-fill 若不增加第二外部请求会重新进入已正式回退的相邻供给路线，因此 M5 未
+留下半版本。详见 `docs/perf/icache_request_concurrency_v1.md`。

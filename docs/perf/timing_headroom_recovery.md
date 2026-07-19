@@ -21,3 +21,14 @@ M4 store buffer 的开启/关闭 60 MHz WNS 分别为 `+0.298/+0.177 ns`，均�
 nscscc-team 性能比较固定 60 MHz，周期改善直接用于本轮 A/B；WNS 只记录余量。
 Linux `system_run` 固定 40 MHz。只有未来明确修改 PLL，并对全部版本按同一目标重新
 实现和验证时，才用 `time = count / frequency` 比较提频后的有效时间。
+
+## Cache 并发路线
+
+2026-07-19 的 Cache miss 路线未保留综合行为，新增计数全部位于
+`MYCPU_ENABLE_PERF_COUNTER && !SYNTHESIS`。因此没有用旧 implementation 增量结果
+冒充新时序，也没有重复生成行为相同 bitstream；当前门禁仍是最终默认 BHT 的
++0.134 ns WNS。
+
+规划中的 one-MSHR 重点路径为 AXI response 到 MSHR data、critical compare 到响应
+寄存器、CPU tag hit 到 MSHR conflict 以及 refill install 仲裁。当前余量只允许谨慎
+推进：WNS 低于 0.10 ns 时暂停叠加，WNS < 0 必须先定点修复。

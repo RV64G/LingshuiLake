@@ -170,3 +170,10 @@ WB attached replay 没有引入新的负时序，且本轮不因 WNS 为正而�
 
 频率固定时，性能结论只来自板端 count A/B；没有必要为正 slack 预先增加流水级或
 调整频率，后续仅在出现真实负 slack 时定点处理。
+
+## 2026-07-19 Cache 并发路线
+
+本路线只有 `!SYNTHESIS` refill 统计，没有综合行为或新流水边界。最终时序继续采用 M0
+精确默认 BHT：60 MHz 全设计/CPU WNS +0.134/+0.134 ns，WHS
++0.050/+0.064 ns。one-MSHR 下一阶段必须把 AXI critical response 先寄存进 MSHR，
+不得形成 response 到 GPR 的长组合路径；是否切分只依据新的 routed top path。
