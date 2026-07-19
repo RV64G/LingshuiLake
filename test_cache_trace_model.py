@@ -52,6 +52,34 @@ class CacheTraceModelTest(unittest.TestCase):
                 result = run_model(trace, Config(256, 4, 16, policy))
                 self.assertEqual(result["accesses"], len(trace))
 
+    def test_srrip_preserves_insertion_rrpv_until_hit(self):
+        cache = Cache(Config(256, 4, 16, "srrip"))
+        for line in (0, 4, 8, 12):
+            cache.access(line)
+        self.assertEqual([line.rrpv for line in cache.sets[0].lines], [2, 2, 2, 2])
+        cache.access(0)
+        self.assertEqual(cache.sets[0].lines[0].rrpv, 0)
+
+    def test_drrip_uses_one_global_psel(self):
+        cache = Cache(Config(2048, 4, 16, "drrip"))
+        cache.access(0)
+        self.assertEqual(cache.psel, 513)
+        cache.access(1)
+        self.assertEqual(cache.psel, 512)
+
+    def test_replacement_statistics_are_reported(self):
+        trace = [Access(i, "load", address)
+                 for i, address in enumerate((0, 64, 128, 192, 0, 256, 320))]
+        result = run_model(trace, Config(256, 4, 16, "srrip"))
+        self.assertTrue(result["hit_position"])
+        self.assertGreater(result["dead_evictions"], 0)
+        self.assertIn("replacement_regret_misses", result)
+
+    def test_prefetch_uses_distant_rrip_insertion(self):
+        cache = Cache(Config(256, 4, 16, "srrip", prefetch_insertion="distant"))
+        cache.access(0, prefetch=True)
+        self.assertEqual(cache.sets[0].lines[0].rrpv, 3)
+
 
 if __name__ == "__main__":
     unittest.main()

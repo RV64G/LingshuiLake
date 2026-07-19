@@ -50,6 +50,7 @@ class Config:
     l2_ways: int = 8
     l2_policy: str = "tree-plru"
     prefetcher: str = "none"
+    prefetch_insertion: str = "distant"
 
     @property
     def sets(self) -> int:
@@ -66,6 +67,8 @@ class Line:
     prefetched: bool = False
     used: bool = False
     rrpv: int = 2
+    last_touch: int = 0
+    hit_count: int = 0
 
 
 class ReplacementSet:
@@ -75,7 +78,6 @@ class ReplacementSet:
         self.rng = rng
         self.lines: List[Line] = []
         self.plru_bits = [0] * max(0, ways - 1)
-        self.psel = 512
 
     def find(self, number: int) -> int:
         return next((i for i, line in enumerate(self.lines) if line.number == number), -1)
@@ -119,36 +121,60 @@ class ReplacementSet:
             for line in self.lines:
                 line.rrpv = min(3, line.rrpv + 1)
 
-    def insert(self, line: Line, set_index: int) -> Optional[Line]:
+    def insert(self, line: Line) -> Optional[Line]:
         way = self.victim()
         evicted = None
         if way == len(self.lines):
             self.lines.append(line)
         else:
             evicted, self.lines[way] = self.lines[way], line
-        if self.policy in ("srrip", "drrip"):
-            line.rrpv = 2
-            if self.policy == "drrip":
-                leader = set_index & 31
-                use_bip = leader == 1 or (leader not in (0, 1) and self.psel >= 512)
-                if leader == 0:
-                    self.psel = min(1023, self.psel + 1)
-                elif leader == 1:
-                    self.psel = max(0, self.psel - 1)
-                if use_bip and self.rng.randrange(32):
-                    line.rrpv = 3
-        self.touch(way)
+        if self.policy not in ("srrip", "drrip"):
+            self.touch(way)
         return evicted
 
 
 class Cache:
     def __init__(self, config: Config, seed: int = 1):
         self.config = config
-        rng = random.Random(seed)
-        self.sets = [ReplacementSet(config.ways, config.policy, rng) for _ in range(config.sets)]
+        self.rng = random.Random(seed)
+        self.sets = [ReplacementSet(config.ways, config.policy, self.rng)
+                     for _ in range(config.sets)]
         self.victim: Deque[Line] = collections.deque(maxlen=config.victim_entries or None)
+        self.psel = 512
+        self.clock = 0
+        self.hit_positions: collections.Counter[int] = collections.Counter()
+        self.eviction_ages: List[int] = []
+        self.dead_evictions = 0
+        self.prefetch_evictions = 0
+        self.scan_pollution = 0
+        self.previous_dead_eviction: Optional[int] = None
+
+    def insertion_rrpv(self, set_index: int, prefetch: bool) -> int:
+        if prefetch and self.config.prefetch_insertion == "distant":
+            return 3
+        if self.config.policy == "srrip":
+            return 2
+        if self.config.policy != "drrip":
+            return 2
+        leader = set_index & 31
+        use_brrip = leader == 1 or (leader not in (0, 1) and self.psel >= 512)
+        if leader == 0:
+            self.psel = min(1023, self.psel + 1)
+        elif leader == 1:
+            self.psel = max(0, self.psel - 1)
+        return 3 if use_brrip and self.rng.randrange(32) else 2
+
+    def record_eviction(self, line: Line) -> None:
+        self.eviction_ages.append(self.clock - line.last_touch)
+        dead = line.hit_count == 0
+        self.dead_evictions += int(dead)
+        self.prefetch_evictions += int(line.prefetched)
+        if dead and self.previous_dead_eviction is not None:
+            self.scan_pollution += int(abs(line.number - self.previous_dead_eviction) == 1)
+        self.previous_dead_eviction = line.number if dead else None
 
     def access(self, line_no: int, write: bool = False, prefetch: bool = False) -> Tuple[bool, Optional[Line], bool]:
+        self.clock += 1
         set_index = line_no % self.config.sets
         cache_set = self.sets[set_index]
         way = cache_set.find(line_no)
@@ -157,6 +183,9 @@ class Cache:
             line.dirty |= write
             if not prefetch:
                 line.used = True
+            line.hit_count += 1
+            line.last_touch = self.clock
+            self.hit_positions[way] += 1
             cache_set.touch(way)
             return True, None, False
 
@@ -168,13 +197,20 @@ class Cache:
                 del self.victim[victim_way]
                 incoming.dirty |= write
                 incoming.used |= not prefetch
-                evicted = cache_set.insert(incoming, set_index)
+                incoming.rrpv = 0
+                incoming.hit_count += 1
+                incoming.last_touch = self.clock
+                evicted = cache_set.insert(incoming)
                 if evicted is not None:
                     self.victim.append(evicted)
                 return True, evicted, True
 
-        new_line = Line(line_no, dirty=write, prefetched=prefetch, used=not prefetch)
-        evicted = cache_set.insert(new_line, set_index)
+        new_line = Line(line_no, dirty=write, prefetched=prefetch, used=not prefetch,
+                        rrpv=self.insertion_rrpv(set_index, prefetch),
+                        last_touch=self.clock)
+        evicted = cache_set.insert(new_line)
+        if evicted is not None:
+            self.record_eviction(evicted)
         if evicted is not None and self.config.victim_entries:
             if len(self.victim) == self.victim.maxlen:
                 self.victim.popleft()
@@ -259,8 +295,15 @@ def percentile(values: Sequence[int], fraction: float) -> float:
 def run_model(accesses: Sequence[Access], config: Config) -> Dict[str, object]:
     l1 = Cache(config)
     l2_config = Config(config.l2_capacity, config.l2_ways, config.line_size,
-                       config.l2_policy) if config.l2_capacity else None
+                       config.l2_policy,
+                       prefetch_insertion=config.prefetch_insertion) \
+        if config.l2_capacity else None
     l2 = Cache(l2_config, seed=2) if l2_config else None
+    replacement_shadow_config = dataclasses.replace(config, policy="lru", victim_entries=0,
+                                                    l2_capacity=0, prefetcher="none")
+    replacement_shadow = Cache(replacement_shadow_config, seed=4)
+    l2_replacement_shadow = Cache(dataclasses.replace(l2_config, policy="lru"), seed=5) \
+        if l2_config and l2_config.policy != "lru" else None
     shadow_config = Config(config.capacity, config.capacity // config.line_size, config.line_size, "lru")
     shadow = Cache(shadow_config, seed=3)
     seen: set[int] = set()
@@ -278,11 +321,14 @@ def run_model(accesses: Sequence[Access], config: Config) -> Dict[str, object]:
         unused_prefetch_hit = (way_before >= 0
                                and cache_set_before.lines[way_before].prefetched
                                and not cache_set_before.lines[way_before].used)
+        replacement_hit, _, _ = replacement_shadow.access(line_no, write, is_prefetch)
         hit, evicted, victim_hit = l1.access(line_no, write, is_prefetch)
         key = "prefetch" if is_prefetch else "demand"
         stats[f"{key}_accesses"] += 1
         stats[f"{key}_hits" if hit else f"{key}_misses"] += 1
         stats["victim_hits"] += int(victim_hit)
+        stats["replacement_regret_misses"] += int(not hit and replacement_hit)
+        stats["replacement_advantage_hits"] += int(hit and not replacement_hit)
         if evicted is not None:
             stats["writebacks"] += int(evicted.dirty)
             stats["pollution_evictions"] += int(evicted.prefetched and not evicted.used)
@@ -290,14 +336,23 @@ def run_model(accesses: Sequence[Access], config: Config) -> Dict[str, object]:
             stats["useful_prefetches"] += int(unused_prefetch_hit)
         if not hit and l2 is not None:
             if evicted is not None and evicted.dirty:
+                if l2_replacement_shadow is not None:
+                    l2_replacement_shadow.access(evicted.number, write=True)
                 _, l2_evicted, _ = l2.access(evicted.number, write=True)
                 stats["l2_writeback_accesses"] += 1
                 stats["l2_dirty_evictions"] += int(l2_evicted is not None and l2_evicted.dirty)
+            l2_replacement_hit = False
+            if l2_replacement_shadow is not None:
+                l2_replacement_hit, _, _ = l2_replacement_shadow.access(
+                    line_no, write=False, prefetch=is_prefetch)
             l2_hit, l2_evicted, _ = l2.access(line_no, write=False, prefetch=is_prefetch)
             stats["l2_accesses"] += 1
             stats["l2_hits"] += int(l2_hit)
             stats["l2_misses"] += int(not l2_hit)
             stats["l2_dirty_evictions"] += int(l2_evicted is not None and l2_evicted.dirty)
+            stats["l2_replacement_regret_misses"] += int(not l2_hit and l2_replacement_hit)
+            stats["l2_replacement_advantage_hits"] += int(
+                l2_hit and l2_replacement_shadow is not None and not l2_replacement_hit)
         if not hit and not is_prefetch:
             shadow_hit, _, _ = shadow.access(line_no, write=False)
             if line_no not in seen:
@@ -372,6 +427,20 @@ def run_model(accesses: Sequence[Access], config: Config) -> Dict[str, object]:
         "l2_accesses": l2_accesses, "l2_hits": stats["l2_hits"],
         "l2_misses": l2_misses, "l2_writeback_accesses": stats["l2_writeback_accesses"],
         "l2_dirty_evictions": stats["l2_dirty_evictions"],
+        "hit_position": dict(sorted(l1.hit_positions.items())),
+        "eviction_reuse_age_mean": (statistics.fmean(l1.eviction_ages)
+                                     if l1.eviction_ages else 0.0),
+        "eviction_reuse_age_p95": percentile(l1.eviction_ages, 0.95),
+        "dead_evictions": l1.dead_evictions, "scan_pollution": l1.scan_pollution,
+        "prefetch_evictions": l1.prefetch_evictions,
+        "replacement_regret_misses": stats["replacement_regret_misses"],
+        "replacement_advantage_hits": stats["replacement_advantage_hits"],
+        "l2_hit_position": dict(sorted(l2.hit_positions.items())) if l2 else {},
+        "l2_dead_evictions": l2.dead_evictions if l2 else 0,
+        "l2_scan_pollution": l2.scan_pollution if l2 else 0,
+        "l2_prefetch_evictions": l2.prefetch_evictions if l2 else 0,
+        "l2_replacement_regret_misses": stats["l2_replacement_regret_misses"],
+        "l2_replacement_advantage_hits": stats["l2_replacement_advantage_hits"],
         "theoretical_amat_cycles": amat, "ignored_accesses": stats["ignored_accesses"],
     }
 
@@ -398,12 +467,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--l2-policy", choices=("lru", "tree-plru", "srrip", "drrip"),
                         default="tree-plru")
     parser.add_argument("--prefetcher", choices=("none", "stream", "stride"), default="none")
+    parser.add_argument("--prefetch-insertion", choices=("normal", "distant"), default="distant")
     args = parser.parse_args(argv)
     accesses = list(read_trace(args.trace))
     configs = scan_configs() if args.scan else (Config(
         args.capacity_kib * 1024, args.ways, args.line_size, args.policy,
         args.victim_entries, args.l2_kib * 1024, args.l2_ways,
-        args.l2_policy, args.prefetcher),)
+        args.l2_policy, args.prefetcher, args.prefetch_insertion),)
     results = [run_model(accesses, config) for config in configs]
     json.dump(results if args.scan else results[0], sys.stdout, indent=2, sort_keys=True)
     print()

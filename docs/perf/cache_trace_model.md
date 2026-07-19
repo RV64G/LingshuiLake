@@ -14,9 +14,12 @@ RTL 使用 +MYCPU_ICACHE_TRACE=icache.jsonl 和 +MYCPU_DCACHE_TRACE=dcache.jsonl
 python3 cache_trace_model.py trace.jsonl
 python3 cache_trace_model.py --scan trace.jsonl > scan.json
 python3 cache_trace_model.py --capacity-kib 16 --ways 4 --line-size 32 \
-  --policy drrip --victim-entries 8 --l2-kib 128 --prefetcher stride trace.jsonl
+  --policy drrip --victim-entries 8 --l2-kib 128 --prefetcher stride \
+  --prefetch-insertion distant trace.jsonl
 python3 -m unittest -v test_cache_trace_model.py
 ```
+
+替换策略统计还包括 hit way、eviction reuse age、dead eviction、连续 dead-line scan pollution、prefetch eviction，以及相对同几何 exact-LRU 的 regret miss/advantage hit。DRRIP 使用整个 Cache 共享的 10-bit PSEL；SRRIP/DRRIP 新行保持其插入 RRPV，不会被误当成 hit 立即提升到 RRPV 0。
 
 标准扫描覆盖 8/16/32/64 KiB、2/4/8-way、16/32/64 B line，以及 random、exact LRU、Tree-PLRU、SRRIP、DRRIP。单配置模式可叠加 4/8-entry victim、64/128/256 KiB unified L2、stream/stride prefetch。
 

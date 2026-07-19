@@ -60,9 +60,27 @@ localparam integer INDEX_BITS = $clog2(SETS);
 localparam integer TAG_BITS = 32 - INDEX_BITS - 4;
 localparam [INDEX_BITS-1:0] LAST_SET = SETS - 1;
 
+`ifdef MYCPU_CACHE_REPL_SRRIP
+localparam bit USE_SRRIP = 1'b1;
+`else
+localparam bit USE_SRRIP = 1'b0;
+`endif
+`ifdef MYCPU_CACHE_REPL_DRRIP
+localparam bit USE_DRRIP = 1'b1;
+`else
+localparam bit USE_DRRIP = 1'b0;
+`endif
+localparam bit USE_RRIP = USE_SRRIP || USE_DRRIP;
+
 initial begin
     if (WAYS != 4 || LINE_BYTES != 16 || (SETS & (SETS - 1)) != 0)
         $error("l2_cache v1 requires four ways, 16-byte lines and power-of-two sets");
+    if (USE_SRRIP && USE_DRRIP)
+        $error("select only one L2 RRIP replacement policy");
+`ifdef MYCPU_CACHE_REPL_PLRU
+    if (USE_RRIP)
+        $error("PLRU cannot be combined with an L2 RRIP replacement policy");
+`endif
 end
 
 localparam [4:0] S_INIT          = 5'd0;
@@ -101,6 +119,9 @@ reg [127:0] data_way3 [0:SETS-1];
 reg [3:0] valid_bits [0:SETS-1];
 reg [3:0] dirty_bits [0:SETS-1];
 reg [2:0] plru_bits [0:SETS-1];
+reg [7:0] rrpv_bits [0:SETS-1];
+reg [9:0] drrip_psel;
+reg [4:0] brrip_counter;
 
 reg [TAG_BITS-1:0] tag_out0;
 reg [TAG_BITS-1:0] tag_out1;
@@ -117,6 +138,7 @@ reg        req_is_writeback;
 reg [127:0] req_write_data;
 reg [1:0] req_maint_op;
 reg [1:0] req_way;
+reg       req_replacement_full;
 reg [1:0] response_beat;
 reg [127:0] response_line;
 reg [1:0] refill_beat;
@@ -187,6 +209,38 @@ function automatic [1:0] choose_victim;
     end
 endfunction
 
+function automatic [1:0] choose_rrip_victim;
+    input [3:0] valid;
+    input [7:0] rrpv;
+    reg [1:0] max_value;
+    begin
+        if (!valid[0]) choose_rrip_victim = 2'd0;
+        else if (!valid[1]) choose_rrip_victim = 2'd1;
+        else if (!valid[2]) choose_rrip_victim = 2'd2;
+        else if (!valid[3]) choose_rrip_victim = 2'd3;
+        else begin
+            max_value = rrpv[1:0];
+            if (rrpv[3:2] > max_value) max_value = rrpv[3:2];
+            if (rrpv[5:4] > max_value) max_value = rrpv[5:4];
+            if (rrpv[7:6] > max_value) max_value = rrpv[7:6];
+            if (rrpv[1:0] == max_value) choose_rrip_victim = 2'd0;
+            else if (rrpv[3:2] == max_value) choose_rrip_victim = 2'd1;
+            else if (rrpv[5:4] == max_value) choose_rrip_victim = 2'd2;
+            else choose_rrip_victim = 2'd3;
+        end
+    end
+endfunction
+
+function automatic [1:0] saturating_add_rrpv;
+    input [1:0] value;
+    input [1:0] increment;
+    reg [2:0] sum;
+    begin
+        sum = value + increment;
+        saturating_add_rrpv = sum > 3 ? 2'd3 : sum[1:0];
+    end
+endfunction
+
 function automatic [2:0] touch_plru;
     input [2:0] old_plru;
     input [1:0] way;
@@ -242,7 +296,61 @@ task automatic write_line;
         endcase
         valid_bits[index][way] <= 1'b1;
         dirty_bits[index][way] <= dirty_value;
-        plru_bits[index] <= touch_plru(plru_bits[index], way);
+    end
+endtask
+
+task automatic replacement_touch;
+    input [INDEX_BITS-1:0] index;
+    input [1:0] way;
+    begin
+        if (USE_RRIP)
+            rrpv_bits[index][way*2 +: 2] <= 2'd0;
+        else
+            plru_bits[index] <= touch_plru(plru_bits[index], way);
+    end
+endtask
+
+task automatic replacement_install;
+    input [INDEX_BITS-1:0] index;
+    input [1:0] way;
+    input full_set;
+    input hot_insert;
+    reg [1:0] maximum;
+    reg [1:0] increment;
+    reg [1:0] insertion;
+    reg use_brrip;
+    begin
+        if (!USE_RRIP) begin
+            plru_bits[index] <= touch_plru(plru_bits[index], way);
+        end else begin
+            maximum = rrpv_bits[index][1:0];
+            if (rrpv_bits[index][3:2] > maximum) maximum = rrpv_bits[index][3:2];
+            if (rrpv_bits[index][5:4] > maximum) maximum = rrpv_bits[index][5:4];
+            if (rrpv_bits[index][7:6] > maximum) maximum = rrpv_bits[index][7:6];
+            increment = full_set ? 2'd3 - maximum : 2'd0;
+            insertion = hot_insert ? 2'd0 : 2'd2;
+            if (USE_DRRIP && !hot_insert) begin
+                use_brrip = ((index % 32) == 1)
+                          || (((index % 32) != 0) && drrip_psel[9]);
+                if (use_brrip && brrip_counter != 5'd0)
+                    insertion = 2'd3;
+                if ((index % 32) == 0)
+                    drrip_psel <= drrip_psel == 10'h3ff ? drrip_psel
+                                                        : drrip_psel + 1'b1;
+                else if ((index % 32) == 1)
+                    drrip_psel <= drrip_psel == 10'h000 ? drrip_psel
+                                                        : drrip_psel - 1'b1;
+                brrip_counter <= brrip_counter + 1'b1;
+            end
+            rrpv_bits[index][1:0] <= way == 2'd0 ? insertion
+                : saturating_add_rrpv(rrpv_bits[index][1:0], increment);
+            rrpv_bits[index][3:2] <= way == 2'd1 ? insertion
+                : saturating_add_rrpv(rrpv_bits[index][3:2], increment);
+            rrpv_bits[index][5:4] <= way == 2'd2 ? insertion
+                : saturating_add_rrpv(rrpv_bits[index][5:4], increment);
+            rrpv_bits[index][7:6] <= way == 2'd3 ? insertion
+                : saturating_add_rrpv(rrpv_bits[index][7:6], increment);
+        end
     end
 endtask
 
@@ -274,7 +382,9 @@ assign uncached_addr_ok = mem_data_addr_ok
 assign uncached_data_ok = mem_data_data_ok
                         && (state == S_UC_RD_WAIT || state == S_UC_WR_WAIT);
 
-wire [1:0] replacement_way = choose_victim(valid_bits[req_index], plru_bits[req_index]);
+wire [1:0] replacement_way = USE_RRIP
+                           ? choose_rrip_victim(valid_bits[req_index], rrpv_bits[req_index])
+                           : choose_victim(valid_bits[req_index], plru_bits[req_index]);
 wire replacement_dirty = valid_bits[req_index][replacement_way]
                        && dirty_bits[req_index][replacement_way];
 wire [31:0] replacement_addr = {way_tag(replacement_way), req_index, 4'b0};
@@ -293,6 +403,9 @@ always @(posedge clk) begin
         response_beat <= 2'b0;
         refill_beat <= 2'b0;
         wb_seen_busy <= 1'b0;
+        req_replacement_full <= 1'b0;
+        drrip_psel <= 10'd512;
+        brrip_counter <= 5'd0;
     end else begin
         cacop_done <= 1'b0;
         case (state)
@@ -300,6 +413,7 @@ always @(posedge clk) begin
                 valid_bits[init_index] <= 4'b0;
                 dirty_bits[init_index] <= 4'b0;
                 plru_bits[init_index] <= 3'b0;
+                rrpv_bits[init_index] <= 8'hff;
                 if (init_index == LAST_SET) begin
                     init_index <= {INDEX_BITS{1'b0}};
                     state <= S_IDLE;
@@ -346,7 +460,7 @@ always @(posedge clk) begin
 
             S_LOOKUP: begin
                 if (lookup_hit) begin
-                    plru_bits[req_index] <= touch_plru(plru_bits[req_index], lookup_hit_way);
+                    replacement_touch(req_index, lookup_hit_way);
                     if (req_is_writeback) begin
                         write_line(req_index, lookup_hit_way, req_tag, req_write_data, 1'b1);
                         state <= S_IDLE;
@@ -357,6 +471,7 @@ always @(posedge clk) begin
                     end
                 end else begin
                     req_way <= replacement_way;
+                    req_replacement_full <= &valid_bits[req_index];
                     if (replacement_dirty) begin
                         victim_addr <= replacement_addr;
                         victim_data <= way_data(replacement_way);
@@ -364,6 +479,8 @@ always @(posedge clk) begin
                         state <= S_MEM_WB_REQ;
                     end else if (req_is_writeback) begin
                         write_line(req_index, replacement_way, req_tag, req_write_data, 1'b1);
+                        replacement_install(req_index, replacement_way,
+                                            &valid_bits[req_index], 1'b1);
                         state <= S_IDLE;
                     end else begin
                         state <= S_MEM_RD_REQ;
@@ -396,6 +513,7 @@ always @(posedge clk) begin
                         state <= S_MEM_RD_REQ;
                     end else if (wb_action == WB_THEN_INSTALL) begin
                         write_line(req_index, req_way, req_tag, req_write_data, 1'b1);
+                        replacement_install(req_index, req_way, req_replacement_full, 1'b1);
                         state <= S_IDLE;
                     end else if (wb_action == WB_THEN_UC_WRITE) begin
                         state <= S_UC_WR_REQ;
@@ -427,6 +545,7 @@ always @(posedge clk) begin
                             2'd2: response_line <= {32'b0, mem_ret_data, refill_line[63:0]};
                             default: response_line <= {mem_ret_data, refill_line[95:0]};
                         endcase
+                        replacement_install(req_index, req_way, req_replacement_full, 1'b0);
                         case (refill_beat)
                             2'd0: write_line(req_index, req_way, req_tag,
                                              {96'b0, mem_ret_data}, 1'b0);
