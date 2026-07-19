@@ -232,7 +232,54 @@ initial begin
         $fatal(1, "hit-under-miss returned data_ok=%0d data=%08x", cpu_data_ok, rdata);
 `endif
 `endif
+
+`ifdef MYCPU_DISABLE_DCACHE_EARLY_RESTART
     send_beat(32'h66666666, 1'b0);
+`else
+`ifdef MYCPU_ENABLE_DCACHE_MISS_MERGE
+    index = 8'h00;
+    tag = 20'h23456;
+    offset = 4'h0;
+    generation = 16'd13;
+    valid = 1'b1;
+    wait_for_addr_ok();
+    if (!dut.mshr_valid || dut.mshr_received_mask != 4'b0001)
+        $fatal(1, "returned-word secondary load was not merged");
+    tick();
+    if (!cpu_data_ok || rdata != 32'h55555555)
+        $fatal(1, "returned-word secondary response incorrect data_ok=%0d data=%08x",
+               cpu_data_ok, rdata);
+
+    offset = 4'h4;
+    generation = 16'd14;
+    wait_for_addr_ok();
+    tick();
+    valid = 1'b0;
+    kill_generation = 16'd14;
+    kill_valid = 1'b1;
+    tick();
+    kill_valid = 1'b0;
+    if (cpu_data_ok)
+        $fatal(1, "killed secondary waiter produced a response");
+
+    generation = 16'd15;
+    valid = 1'b1;
+    wait_for_addr_ok();
+    tick();
+    valid = 1'b0;
+    repeat (2) begin
+        tick();
+        if (cpu_data_ok)
+            $fatal(1, "secondary load responded before requested beat");
+    end
+    send_beat(32'h66666666, 1'b0);
+    if (!cpu_data_ok || rdata != 32'h66666666)
+        $fatal(1, "secondary load response incorrect data_ok=%0d data=%08x",
+               cpu_data_ok, rdata);
+`else
+    send_beat(32'h66666666, 1'b0);
+`endif
+`endif
     send_beat(32'h77777777, 1'b0);
     send_beat(32'h88888888, 1'b1);
 
@@ -264,7 +311,7 @@ initial begin
     index = 8'h02;
     tag = 20'h45678;
     offset = 4'h0;
-    generation = 16'd13;
+    generation = 16'd16;
     request_is_llsc = 1'b1;
     valid = 1'b1;
     tick();

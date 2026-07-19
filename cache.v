@@ -209,6 +209,27 @@ reg  [15:0] hum_response_generation;
 reg         hum_response_alive;
 reg         hum_response_sent;
 
+reg         sec0_valid;
+reg  [ 3:0] sec0_offset;
+reg  [15:0] sec0_generation;
+reg  [ 1:0] sec0_size;
+reg         sec0_load_unsigned;
+reg         sec0_alive;
+reg         sec0_response_sent;
+reg         sec1_valid;
+reg  [ 3:0] sec1_offset;
+reg  [15:0] sec1_generation;
+reg  [ 1:0] sec1_size;
+reg         sec1_load_unsigned;
+reg         sec1_alive;
+reg         sec1_response_sent;
+
+`ifdef MYCPU_ENABLE_DCACHE_MISS_MERGE
+wire dcache_secondary_merge_enabled = !IS_ICACHE;
+`else
+wire dcache_secondary_merge_enabled = 1'b0;
+`endif
+
 `ifdef MYCPU_DISABLE_DCACHE_HIT_UNDER_MISS
 wire dcache_hit_under_miss_enabled = 1'b0;
 `else
@@ -224,6 +245,8 @@ wire dcache_early_restart_enabled = !IS_ICACHE;
 wire hum_probe_candidate;
 wire hum_probe_issue;
 wire hum_hit_accept;
+wire secondary_accept;
+wire secondary_alloc_sec1;
 
 // synthesis translate_off
 integer cache_trace_fd;
@@ -243,6 +266,14 @@ reg [31:0] hum_trace_pc;
 reg [31:0] hum_trace_vaddr;
 reg [15:0] hum_trace_flush_generation;
 reg hum_trace_way;
+reg [63:0] sec0_trace_accept_cycle;
+reg [31:0] sec0_trace_pc;
+reg [31:0] sec0_trace_vaddr;
+reg [15:0] sec0_trace_flush_generation;
+reg [63:0] sec1_trace_accept_cycle;
+reg [31:0] sec1_trace_pc;
+reg [31:0] sec1_trace_vaddr;
+reg [15:0] sec1_trace_flush_generation;
 reg [27:0] cache_trace_previous_line;
 reg [7:0] cache_trace_previous_set;
 reg cache_trace_previous_valid;
@@ -482,6 +513,9 @@ always @(*) begin
             else if(hum_hit_accept) begin
                 addr_ok_r = 1'b1;
             end
+            else if(secondary_accept) begin
+                addr_ok_r = 1'b1;
+            end
         end
         default: begin
             // 非法状态自恢复；正常状态枚举不会走到这里。
@@ -519,6 +553,20 @@ always @(posedge clk) begin
         hum_response_generation <= 16'b0;
         hum_response_alive <= 1'b0;
         hum_response_sent <= 1'b0;
+        sec0_valid <= 1'b0;
+        sec0_offset <= 4'b0;
+        sec0_generation <= 16'b0;
+        sec0_size <= 2'b10;
+        sec0_load_unsigned <= 1'b0;
+        sec0_alive <= 1'b0;
+        sec0_response_sent <= 1'b0;
+        sec1_valid <= 1'b0;
+        sec1_offset <= 4'b0;
+        sec1_generation <= 16'b0;
+        sec1_size <= 2'b10;
+        sec1_load_unsigned <= 1'b0;
+        sec1_alive <= 1'b0;
+        sec1_response_sent <= 1'b0;
         mshr_valid <= 1'b0;
         mshr_line_addr <= 28'b0;
         mshr_victim_way <= 1'b0;
@@ -564,6 +612,14 @@ always @(posedge clk) begin
             mshr_response_alive <= 1'b0;
         if (hum_kill_match)
             hum_response_alive <= 1'b0;
+        if (sec0_kill_match) begin
+            sec0_alive <= 1'b0;
+            sec0_valid <= 1'b0;
+        end
+        if (sec1_kill_match) begin
+            sec1_alive <= 1'b0;
+            sec1_valid <= 1'b0;
+        end
         if (cpu_data_ok_raw && rq_request_valid) begin
             rq_request_valid <= 1'b0;
             if (rq_response_alive && !request_kill_match)
@@ -576,6 +632,16 @@ always @(posedge clk) begin
             hum_response_pending <= 1'b0;
             if (!hum_kill_match)
                 hum_response_sent <= 1'b1;
+        end
+        if (secondary_response_raw) begin
+            if (secondary_response_sec1) begin
+                sec1_valid <= 1'b0;
+                sec1_response_sent <= 1'b1;
+            end
+            else begin
+                sec0_valid <= 1'b0;
+                sec0_response_sent <= 1'b1;
+            end
         end
         if (hum_probe_issue) begin
             hum_probe_valid <= 1'b1;
@@ -593,6 +659,26 @@ always @(posedge clk) begin
             hum_response_generation <= hum_probe_generation;
             hum_response_alive <= 1'b1;
             hum_response_sent <= 1'b0;
+        end
+        if (secondary_accept) begin
+            if (secondary_alloc_sec1) begin
+                sec1_valid <= 1'b1;
+                sec1_offset <= offset;
+                sec1_generation <= request_generation;
+                sec1_size <= request_size;
+                sec1_load_unsigned <= request_load_unsigned;
+                sec1_alive <= 1'b1;
+                sec1_response_sent <= 1'b0;
+            end
+            else begin
+                sec0_valid <= 1'b1;
+                sec0_offset <= offset;
+                sec0_generation <= request_generation;
+                sec0_size <= request_size;
+                sec0_load_unsigned <= request_load_unsigned;
+                sec0_alive <= 1'b1;
+                sec0_response_sent <= 1'b0;
+            end
         end
         if (lookup_miss) begin
             mshr_valid <= 1'b1;
@@ -978,6 +1064,27 @@ assign hum_hit_accept = hum_probe_candidate && hum_probe_valid
                       && (crt_index_r == hum_probe_index)
                       && hum_request_matches_probe
                       && (hum_way0_hit || hum_way1_hit);
+wire secondary_candidate = dcache_secondary_merge_enabled
+                         && (main_state == REFILL)
+                         && mshr_response_sent
+                         && !refill_install_fire
+                         && valid && !op && !request_is_llsc
+                         && ({tag, index} == mshr_line_addr);
+assign secondary_accept = secondary_candidate && (!sec0_valid || !sec1_valid);
+assign secondary_alloc_sec1 = sec0_valid && !sec1_valid;
+wire sec0_ready = sec0_valid && sec0_alive && !sec0_response_sent
+                && mshr_received_mask[sec0_offset[3:2]];
+wire sec1_ready = sec1_valid && sec1_alive && !sec1_response_sent
+                && mshr_received_mask[sec1_offset[3:2]];
+wire secondary_response_sec1 = !sec0_ready && sec1_ready;
+wire secondary_response_raw = sec0_ready || sec1_ready;
+wire [3:0] secondary_response_offset = secondary_response_sec1 ? sec1_offset
+                                                               : sec0_offset;
+wire [15:0] secondary_response_generation = secondary_response_sec1
+                                            ? sec1_generation : sec0_generation;
+wire secondary_response_alive = secondary_response_sec1 ? sec1_alive : sec0_alive;
+wire [31:0] secondary_response_data =
+    mshr_refill_data[secondary_response_offset[3:2]*32 +: 32];
 wire early_restart_response_raw = dcache_early_restart_enabled
                                 && mshr_valid
                                 && !mshr_request_is_store
@@ -987,7 +1094,8 @@ wire early_restart_response_raw = dcache_early_restart_enabled
                                 && !mshr_response_sent;
 wire response_way = mshr_valid ? mshr_victim_way : way1_hit;
 wire [31:0] mshr_response_data = mshr_refill_data[mshr_critical_offset*32 +: 32];
-assign rdata = hum_response_raw          ? hum_response_data
+assign rdata = secondary_response_raw    ? secondary_response_data
+             : hum_response_raw          ? hum_response_data
              : early_restart_response_raw ? mshr_critical_data
              : (refill_response_raw && mshr_valid) ? mshr_response_data
              : response_way               ? way1_data_eff
@@ -1071,7 +1179,8 @@ wire wbwait_maint_data_ok    = (main_state == WBWAIT) && wr_rdy;
 wire refill_response_raw = (data_ok_f & ~cache_maint_active)
                          && (IS_ICACHE || !mshr_response_sent);
 wire cpu_data_ok_raw = lookup_read_data_ok | refill_response_raw | data_ok_w
-                     | early_restart_response_raw | hum_response_raw;
+                     | early_restart_response_raw | hum_response_raw
+                     | secondary_response_raw;
 wire request_kill_match = request_kill_valid && rq_request_valid
                         && (request_kill_generation == rq_generation);
 wire mshr_kill_match = request_kill_valid && mshr_valid
@@ -1079,11 +1188,20 @@ wire mshr_kill_match = request_kill_valid && mshr_valid
 wire hum_kill_match = request_kill_valid && hum_response_pending
                     && (request_kill_generation == hum_response_generation);
 wire hum_response_raw = hum_response_pending && hum_response_alive
-                      && !hum_response_sent;
-wire request_response_alive = hum_response_pending ? hum_response_alive
+                      && !hum_response_sent && !secondary_response_raw;
+wire sec0_kill_match = request_kill_valid && sec0_valid
+                     && (request_kill_generation == sec0_generation);
+wire sec1_kill_match = request_kill_valid && sec1_valid
+                     && (request_kill_generation == sec1_generation);
+wire secondary_response_kill_match = request_kill_valid && secondary_response_raw
+                                   && (request_kill_generation
+                                       == secondary_response_generation);
+wire request_response_alive = secondary_response_raw ? secondary_response_alive
+                            : hum_response_pending ? hum_response_alive
                             : mshr_valid            ? mshr_response_alive
                                                     : rq_response_alive;
-wire active_kill_match = hum_response_pending ? hum_kill_match
+wire active_kill_match = secondary_response_raw ? secondary_response_kill_match
+                       : hum_response_pending ? hum_kill_match
                        : mshr_valid            ? mshr_kill_match
                                                : request_kill_match;
 wire refill_install_fire = (main_state == REFILL)
@@ -1133,6 +1251,14 @@ always @(posedge clk) begin
         hum_trace_vaddr <= 32'b0;
         hum_trace_flush_generation <= 16'b0;
         hum_trace_way <= 1'b0;
+        sec0_trace_accept_cycle <= 64'b0;
+        sec0_trace_pc <= 32'b0;
+        sec0_trace_vaddr <= 32'b0;
+        sec0_trace_flush_generation <= 16'b0;
+        sec1_trace_accept_cycle <= 64'b0;
+        sec1_trace_pc <= 32'b0;
+        sec1_trace_vaddr <= 32'b0;
+        sec1_trace_flush_generation <= 16'b0;
         cache_trace_previous_line <= 28'b0;
         cache_trace_previous_set <= 8'b0;
         cache_trace_previous_valid <= 1'b0;
@@ -1168,6 +1294,20 @@ always @(posedge clk) begin
             hum_trace_vaddr <= trace_vaddr;
             hum_trace_flush_generation <= trace_flush_generation;
             hum_trace_way <= hum_way1_hit;
+        end
+        if (secondary_accept) begin
+            if (secondary_alloc_sec1) begin
+                sec1_trace_accept_cycle <= cache_trace_cycle;
+                sec1_trace_pc <= trace_pc;
+                sec1_trace_vaddr <= trace_vaddr;
+                sec1_trace_flush_generation <= trace_flush_generation;
+            end
+            else begin
+                sec0_trace_accept_cycle <= cache_trace_cycle;
+                sec0_trace_pc <= trace_pc;
+                sec0_trace_vaddr <= trace_vaddr;
+                sec0_trace_flush_generation <= trace_flush_generation;
+            end
         end
         if (cache_trace_enabled && cpu_data_ok_raw && rq_request_valid) begin
             $fdisplay(cache_trace_fd,
@@ -1212,10 +1352,30 @@ always @(posedge clk) begin
             cache_trace_previous_set <= hum_probe_index;
             cache_trace_previous_valid <= 1'b1;
         end
+        if (cache_trace_enabled && secondary_response_raw) begin
+            $fdisplay(cache_trace_fd,
+                "{\"event\":\"access\",\"cycle\":%0d,\"kind\":\"load\",\"pc\":\"0x%08x\",\"vaddr\":\"0x%08x\",\"paddr\":\"0x%08x\",\"cached\":1,\"hit\":0,\"set\":%0d,\"way\":%0d,\"replacement_way\":%0d,\"dirty_eviction\":0,\"refill_latency\":%0d,\"line_offset\":%0d,\"generation\":%0d,\"flush_generation\":%0d,\"committed\":%0d,\"killed\":%0d,\"prefetch\":0,\"same_line_existing_miss\":1,\"relation_to_previous\":\"same-line\"}",
+                cache_trace_cycle,
+                secondary_response_sec1 ? sec1_trace_pc : sec0_trace_pc,
+                secondary_response_sec1 ? sec1_trace_vaddr : sec0_trace_vaddr,
+                {mshr_line_addr, secondary_response_offset},
+                mshr_line_addr[7:0], mshr_victim_way, mshr_victim_way,
+                cache_trace_cycle - (secondary_response_sec1
+                    ? sec1_trace_accept_cycle : sec0_trace_accept_cycle),
+                secondary_response_offset,
+                secondary_response_generation,
+                secondary_response_sec1 ? sec1_trace_flush_generation
+                                        : sec0_trace_flush_generation,
+                secondary_response_alive && !secondary_response_kill_match,
+                secondary_response_kill_match);
+            cache_trace_previous_line <= mshr_line_addr;
+            cache_trace_previous_set <= mshr_line_addr[7:0];
+            cache_trace_previous_valid <= 1'b1;
+        end
         if (rq_response_sent && cpu_data_ok_raw && rq_request_valid)
             $fatal(1, "cache request generation %0d responded more than once", rq_generation);
         if (mshr_response_sent && cpu_data_ok_raw && mshr_valid
-            && !hum_response_raw)
+            && !hum_response_raw && !secondary_response_raw)
             $fatal(1, "MSHR generation %0d responded more than once",
                    mshr_request_generation);
         if (hum_response_sent && hum_response_raw)
@@ -1227,6 +1387,15 @@ always @(posedge clk) begin
             if (hum_probe_index == mshr_line_addr[7:0])
                 $fatal(1, "same-set request accepted under miss");
         end
+        if (secondary_accept) begin
+            if (!mshr_valid || !mshr_response_sent || refill_install_fire)
+                $fatal(1, "unsafe secondary miss merge accept state");
+            if ({tag, index} != mshr_line_addr || op || request_is_llsc)
+                $fatal(1, "non-load or different-line request merged into MSHR");
+        end
+        if (secondary_response_raw
+            && !(secondary_response_sec1 ? sec1_valid : sec0_valid))
+            $fatal(1, "secondary response selected invalid waiter");
         if (!IS_ICACHE && rq_request_killed && cpu_data_ok)
             $fatal(1, "killed cache request generation %0d produced cpu_data_ok", rq_generation);
         if (request_kill_valid && rq_request_valid
@@ -1248,6 +1417,7 @@ always @(posedge clk) begin
         end
         if (mshr_valid && cpu_data_ok_raw && !early_restart_response_raw
             && !hum_response_raw
+            && !secondary_response_raw
             && mshr_received_mask_now != 4'b1111)
             $fatal(1, "MSHR responded before all refill beats arrived mask=%b",
                    mshr_received_mask_now);
@@ -1337,6 +1507,15 @@ reg  [63:0] sim_hum_probe;
 reg  [63:0] sim_hum_hit_accept;
 reg  [63:0] sim_hum_response;
 reg  [63:0] sim_hum_miss_blocked;
+reg  [63:0] sim_secondary_accept;
+reg  [63:0] sim_secondary_returned_word;
+reg  [63:0] sim_secondary_wait_word;
+reg  [63:0] sim_secondary_response;
+reg  [63:0] sim_secondary_killed;
+reg  [63:0] sim_secondary_full_blocked;
+reg  [63:0] sim_secondary_same_word;
+reg  [63:0] sim_secondary_same_line_store_attempt;
+reg  [63:0] sim_secondary_multiple_waiter;
 
 wire [1:0] sim_refill_beat_index = (refill_bank_we == 4'b0000) ? 2'd0
                                        : (refill_bank_we == 4'b0001) ? 2'd1
@@ -1402,6 +1581,15 @@ always @(posedge clk) begin
         sim_hum_hit_accept <= 64'd0;
         sim_hum_response <= 64'd0;
         sim_hum_miss_blocked <= 64'd0;
+        sim_secondary_accept <= 64'd0;
+        sim_secondary_returned_word <= 64'd0;
+        sim_secondary_wait_word <= 64'd0;
+        sim_secondary_response <= 64'd0;
+        sim_secondary_killed <= 64'd0;
+        sim_secondary_full_blocked <= 64'd0;
+        sim_secondary_same_word <= 64'd0;
+        sim_secondary_same_line_store_attempt <= 64'd0;
+        sim_secondary_multiple_waiter <= 64'd0;
     end
     else begin
         sim_cycle <= sim_cycle + 64'd1;
@@ -1419,6 +1607,28 @@ always @(posedge clk) begin
             && (crt_index_r == hum_probe_index)
             && !(hum_way0_hit || hum_way1_hit))
             sim_hum_miss_blocked <= sim_hum_miss_blocked + 64'd1;
+        if (!IS_ICACHE && secondary_accept) begin
+            sim_secondary_accept <= sim_secondary_accept + 64'd1;
+            if (offset[3:2] == mshr_critical_offset)
+                sim_secondary_same_word <= sim_secondary_same_word + 64'd1;
+            if (mshr_received_mask[offset[3:2]])
+                sim_secondary_returned_word <= sim_secondary_returned_word + 64'd1;
+            else
+                sim_secondary_wait_word <= sim_secondary_wait_word + 64'd1;
+            if (sec0_valid || sec1_valid)
+                sim_secondary_multiple_waiter <= sim_secondary_multiple_waiter + 64'd1;
+        end
+        if (!IS_ICACHE && secondary_response_raw)
+            sim_secondary_response <= sim_secondary_response + 64'd1;
+        if (!IS_ICACHE && (sec0_kill_match || sec1_kill_match))
+            sim_secondary_killed <= sim_secondary_killed + 64'd1;
+        if (!IS_ICACHE && secondary_candidate && sec0_valid && sec1_valid)
+            sim_secondary_full_blocked <= sim_secondary_full_blocked + 64'd1;
+        if (!IS_ICACHE && dcache_secondary_merge_enabled
+            && (main_state == REFILL) && mshr_response_sent && valid && op
+            && ({tag, index} == mshr_line_addr))
+            sim_secondary_same_line_store_attempt <=
+                sim_secondary_same_line_store_attempt + 64'd1;
 
         if (!IS_ICACHE && lookup_miss && !rq_op) begin
             sim_miss_active <= 1'b1;
@@ -1559,6 +1769,15 @@ final begin
         $display("CACHE_REFILL hum_hit_accept=%0d", sim_hum_hit_accept);
         $display("CACHE_REFILL hum_response=%0d", sim_hum_response);
         $display("CACHE_REFILL hum_miss_blocked=%0d", sim_hum_miss_blocked);
+        $display("CACHE_REFILL secondary_accept=%0d", sim_secondary_accept);
+        $display("CACHE_REFILL secondary_returned_word=%0d", sim_secondary_returned_word);
+        $display("CACHE_REFILL secondary_wait_word=%0d", sim_secondary_wait_word);
+        $display("CACHE_REFILL secondary_response=%0d", sim_secondary_response);
+        $display("CACHE_REFILL secondary_killed=%0d", sim_secondary_killed);
+        $display("CACHE_REFILL secondary_full_blocked=%0d", sim_secondary_full_blocked);
+        $display("CACHE_REFILL secondary_same_word=%0d", sim_secondary_same_word);
+        $display("CACHE_REFILL secondary_same_line_store_attempt=%0d", sim_secondary_same_line_store_attempt);
+        $display("CACHE_REFILL secondary_multiple_waiter=%0d", sim_secondary_multiple_waiter);
     end
 end
 `endif
