@@ -802,6 +802,257 @@ assign perf_writeback_wait = ((main_state == REPLACE) && replace_needs_wr && !wr
 assign perf_replace_wait   = (main_state == REPLACE) && !cache_maint_active;
 `endif
 
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+`ifndef SYNTHESIS
+// DCache refill attribution is simulation-only.  The cache has no architectural
+// flush/generation input today, so killed-request counters remain observable
+// placeholders until that identity crosses the cache interface.
+reg         sim_refill_dump_enabled;
+reg         sim_refill_detail_enabled;
+reg  [63:0] sim_cycle;
+reg  [63:0] sim_request_accept_cycle;
+reg  [63:0] sim_miss_accept_cycle;
+reg  [63:0] sim_first_beat_cycle;
+reg  [63:0] sim_critical_beat_cycle;
+reg  [ 1:0] sim_miss_requested_offset;
+reg         sim_miss_active;
+reg         sim_first_beat_seen;
+reg         sim_critical_beat_seen;
+reg         sim_cpu_response_seen;
+
+reg  [63:0] sim_cached_load_miss;
+reg  [63:0] sim_requested_word_offset_0;
+reg  [63:0] sim_requested_word_offset_1;
+reg  [63:0] sim_requested_word_offset_2;
+reg  [63:0] sim_requested_word_offset_3;
+reg  [63:0] sim_victim_writeback_wait;
+reg  [63:0] sim_refill_ar_wait;
+reg  [63:0] sim_refill_first_beat_wait;
+reg  [63:0] sim_refill_critical_beat_wait;
+reg  [63:0] sim_refill_after_critical_wait;
+reg  [63:0] sim_refill_install_wait;
+reg  [63:0] sim_miss_response_wait;
+reg  [63:0] sim_refill_total_wait;
+reg  [63:0] sim_critical_beat_before_last;
+reg  [63:0] sim_refill_complete;
+reg  [63:0] sim_refill_protocol_error;
+reg  [63:0] sim_same_line_access_while_refill;
+reg  [63:0] sim_other_set_access_while_refill;
+reg  [63:0] sim_request_blocked_by_refill;
+reg  [63:0] sim_killed_request_fill_completed;
+reg  [63:0] sim_killed_request_cpu_response_suppressed;
+reg  [63:0] sim_early_restart_savable;
+reg  [63:0] sim_critical_word_first_savable;
+reg  [63:0] sim_refill_tail_block_savable;
+
+reg  [63:0] sim_accept_to_critical_sum;
+reg  [63:0] sim_accept_to_response_sum;
+reg  [63:0] sim_accept_to_complete_sum;
+reg  [63:0] sim_critical_to_complete_sum;
+
+wire [1:0] sim_refill_beat_index = (refill_bank_we == 4'b0000) ? 2'd0
+                                       : (refill_bank_we == 4'b0001) ? 2'd1
+                                       : (refill_bank_we == 4'b0010) ? 2'd2
+                                                                      : 2'd3;
+wire sim_refill_beat_valid = (main_state == REFILL) && ret_valid
+                          && ((refill_bank_we == 4'b0000)
+                           || (refill_bank_we == 4'b0001)
+                           || (refill_bank_we == 4'b0010)
+                           || (refill_bank_we == 4'b0100));
+wire sim_refill_critical_beat = sim_miss_active && sim_refill_beat_valid
+                             && (sim_refill_beat_index == sim_miss_requested_offset);
+wire sim_refill_request_attempt = valid && (main_state == REFILL) && !addr_ok;
+wire sim_refill_request_same_line = (tag == rq_tag) && (index == rq_index);
+
+initial begin
+    sim_refill_dump_enabled = $test$plusargs("MYCPU_DUMP_CACHE_REFILL");
+    sim_refill_detail_enabled = $test$plusargs("MYCPU_DUMP_CACHE_REFILL_DETAIL");
+end
+
+always @(posedge clk) begin
+    if (reset) begin
+        sim_cycle <= 64'd0;
+        sim_request_accept_cycle <= 64'd0;
+        sim_miss_accept_cycle <= 64'd0;
+        sim_first_beat_cycle <= 64'd0;
+        sim_critical_beat_cycle <= 64'd0;
+        sim_miss_requested_offset <= 2'd0;
+        sim_miss_active <= 1'b0;
+        sim_first_beat_seen <= 1'b0;
+        sim_critical_beat_seen <= 1'b0;
+        sim_cpu_response_seen <= 1'b0;
+        sim_cached_load_miss <= 64'd0;
+        sim_requested_word_offset_0 <= 64'd0;
+        sim_requested_word_offset_1 <= 64'd0;
+        sim_requested_word_offset_2 <= 64'd0;
+        sim_requested_word_offset_3 <= 64'd0;
+        sim_victim_writeback_wait <= 64'd0;
+        sim_refill_ar_wait <= 64'd0;
+        sim_refill_first_beat_wait <= 64'd0;
+        sim_refill_critical_beat_wait <= 64'd0;
+        sim_refill_after_critical_wait <= 64'd0;
+        sim_refill_install_wait <= 64'd0;
+        sim_miss_response_wait <= 64'd0;
+        sim_refill_total_wait <= 64'd0;
+        sim_critical_beat_before_last <= 64'd0;
+        sim_refill_complete <= 64'd0;
+        sim_refill_protocol_error <= 64'd0;
+        sim_same_line_access_while_refill <= 64'd0;
+        sim_other_set_access_while_refill <= 64'd0;
+        sim_request_blocked_by_refill <= 64'd0;
+        sim_killed_request_fill_completed <= 64'd0;
+        sim_killed_request_cpu_response_suppressed <= 64'd0;
+        sim_early_restart_savable <= 64'd0;
+        sim_critical_word_first_savable <= 64'd0;
+        sim_refill_tail_block_savable <= 64'd0;
+        sim_accept_to_critical_sum <= 64'd0;
+        sim_accept_to_response_sum <= 64'd0;
+        sim_accept_to_complete_sum <= 64'd0;
+        sim_critical_to_complete_sum <= 64'd0;
+    end
+    else begin
+        sim_cycle <= sim_cycle + 64'd1;
+
+        if (!IS_ICACHE && valid && addr_ok)
+            sim_request_accept_cycle <= sim_cycle;
+
+        if (!IS_ICACHE && lookup_miss && !rq_op) begin
+            sim_miss_active <= 1'b1;
+            sim_first_beat_seen <= 1'b0;
+            sim_critical_beat_seen <= 1'b0;
+            sim_cpu_response_seen <= 1'b0;
+            sim_miss_accept_cycle <= sim_request_accept_cycle;
+            sim_miss_requested_offset <= rq_offset[3:2];
+            sim_cached_load_miss <= sim_cached_load_miss + 64'd1;
+            case (rq_offset[3:2])
+                2'd0: sim_requested_word_offset_0 <= sim_requested_word_offset_0 + 64'd1;
+                2'd1: sim_requested_word_offset_1 <= sim_requested_word_offset_1 + 64'd1;
+                2'd2: sim_requested_word_offset_2 <= sim_requested_word_offset_2 + 64'd1;
+                2'd3: sim_requested_word_offset_3 <= sim_requested_word_offset_3 + 64'd1;
+            endcase
+        end
+
+        if (!IS_ICACHE && sim_miss_active) begin
+            sim_refill_total_wait <= sim_refill_total_wait + 64'd1;
+            if (!sim_cpu_response_seen)
+                sim_miss_response_wait <= sim_miss_response_wait + 64'd1;
+
+            // These phase counters are mutually exclusive for each active miss cycle.
+            if ((main_state == MISS) && miss_needs_wb && !wr_rdy)
+                sim_victim_writeback_wait <= sim_victim_writeback_wait + 64'd1;
+            else if ((main_state == REPLACE) && !rd_rdy)
+                sim_refill_ar_wait <= sim_refill_ar_wait + 64'd1;
+            else if ((main_state == REFILL) && !sim_first_beat_seen && !ret_valid)
+                sim_refill_first_beat_wait <= sim_refill_first_beat_wait + 64'd1;
+            else if ((main_state == REFILL) && sim_first_beat_seen
+                     && !sim_critical_beat_seen && !sim_refill_critical_beat)
+                sim_refill_critical_beat_wait <= sim_refill_critical_beat_wait + 64'd1;
+            else if ((main_state == REFILL) && sim_critical_beat_seen
+                     && (refill_bank_we != 4'b1000))
+                sim_refill_after_critical_wait <= sim_refill_after_critical_wait + 64'd1;
+            else if ((main_state == REFILL) && (refill_bank_we == 4'b1000))
+                sim_refill_install_wait <= sim_refill_install_wait + 64'd1;
+
+            if (sim_critical_beat_seen && !sim_cpu_response_seen)
+                sim_early_restart_savable <= sim_early_restart_savable + 64'd1;
+            if (sim_critical_beat_seen && (refill_bank_we != 4'b1000))
+                sim_refill_tail_block_savable <= sim_refill_tail_block_savable + 64'd1;
+        end
+
+        if (!IS_ICACHE && sim_refill_beat_valid) begin
+            if (!sim_first_beat_seen) begin
+                sim_first_beat_seen <= 1'b1;
+                sim_first_beat_cycle <= sim_cycle;
+            end
+            if (ret_last != (sim_refill_beat_index == 2'd3)) begin
+                sim_refill_protocol_error <= sim_refill_protocol_error + 64'd1;
+                if (sim_refill_dump_enabled)
+                    $display("CACHE_REFILL_PROTOCOL_ERROR cycle=%0d beat=%0d rlast=%0d",
+                             sim_cycle, sim_refill_beat_index, ret_last);
+            end
+            if (sim_refill_critical_beat) begin
+                sim_critical_beat_seen <= 1'b1;
+                sim_critical_beat_cycle <= sim_cycle;
+                sim_accept_to_critical_sum <= sim_accept_to_critical_sum
+                                            + (sim_cycle - sim_miss_accept_cycle);
+                sim_critical_word_first_savable <= sim_critical_word_first_savable
+                                                 + (sim_first_beat_seen
+                                                    ? (sim_cycle - sim_first_beat_cycle)
+                                                    : 64'd0);
+                if (sim_refill_beat_index != 2'd3)
+                    sim_critical_beat_before_last <= sim_critical_beat_before_last + 64'd1;
+            end
+        end
+
+        if (!IS_ICACHE && sim_miss_active && cpu_data_ok && !sim_cpu_response_seen) begin
+            sim_cpu_response_seen <= 1'b1;
+            sim_accept_to_response_sum <= sim_accept_to_response_sum
+                                        + (sim_cycle - sim_miss_accept_cycle);
+        end
+
+        if (!IS_ICACHE && sim_miss_active && (main_state == REFILL)
+            && (refill_bank_we == 4'b1000)) begin
+            sim_refill_complete <= sim_refill_complete + 64'd1;
+            sim_accept_to_complete_sum <= sim_accept_to_complete_sum
+                                        + (sim_cycle - sim_miss_accept_cycle);
+            sim_critical_to_complete_sum <= sim_critical_to_complete_sum
+                                          + (sim_cycle - sim_critical_beat_cycle);
+            if (sim_refill_detail_enabled)
+                $display("CACHE_REFILL_MISS offset=%0d accept_to_critical=%0d accept_to_response=%0d accept_to_complete=%0d critical_to_complete=%0d",
+                         sim_miss_requested_offset,
+                         sim_critical_beat_cycle - sim_miss_accept_cycle,
+                         sim_cycle - sim_miss_accept_cycle,
+                         sim_cycle - sim_miss_accept_cycle,
+                         sim_cycle - sim_critical_beat_cycle);
+            sim_miss_active <= 1'b0;
+        end
+
+        if (!IS_ICACHE && sim_refill_request_attempt) begin
+            sim_request_blocked_by_refill <= sim_request_blocked_by_refill + 64'd1;
+            if (sim_refill_request_same_line)
+                sim_same_line_access_while_refill <= sim_same_line_access_while_refill + 64'd1;
+            else if (index != rq_index)
+                sim_other_set_access_while_refill <= sim_other_set_access_while_refill + 64'd1;
+        end
+
+    end
+end
+
+final begin
+    if (!IS_ICACHE && sim_refill_dump_enabled) begin
+        $display("CACHE_REFILL cached_load_miss=%0d", sim_cached_load_miss);
+        $display("CACHE_REFILL requested_word_offset_0=%0d", sim_requested_word_offset_0);
+        $display("CACHE_REFILL requested_word_offset_1=%0d", sim_requested_word_offset_1);
+        $display("CACHE_REFILL requested_word_offset_2=%0d", sim_requested_word_offset_2);
+        $display("CACHE_REFILL requested_word_offset_3=%0d", sim_requested_word_offset_3);
+        $display("CACHE_REFILL victim_writeback_wait=%0d", sim_victim_writeback_wait);
+        $display("CACHE_REFILL refill_ar_wait=%0d", sim_refill_ar_wait);
+        $display("CACHE_REFILL refill_first_beat_wait=%0d", sim_refill_first_beat_wait);
+        $display("CACHE_REFILL refill_critical_beat_wait=%0d", sim_refill_critical_beat_wait);
+        $display("CACHE_REFILL refill_after_critical_wait=%0d", sim_refill_after_critical_wait);
+        $display("CACHE_REFILL refill_install_wait=%0d", sim_refill_install_wait);
+        $display("CACHE_REFILL miss_response_wait=%0d", sim_miss_response_wait);
+        $display("CACHE_REFILL refill_total_wait=%0d", sim_refill_total_wait);
+        $display("CACHE_REFILL critical_beat_before_last=%0d", sim_critical_beat_before_last);
+        $display("CACHE_REFILL refill_complete=%0d", sim_refill_complete);
+        $display("CACHE_REFILL refill_protocol_error=%0d", sim_refill_protocol_error);
+        $display("CACHE_REFILL same_line_access_while_refill=%0d", sim_same_line_access_while_refill);
+        $display("CACHE_REFILL other_set_access_while_refill=%0d", sim_other_set_access_while_refill);
+        $display("CACHE_REFILL request_blocked_by_refill=%0d", sim_request_blocked_by_refill);
+        $display("CACHE_REFILL killed_request_fill_completed=%0d", sim_killed_request_fill_completed);
+        $display("CACHE_REFILL killed_request_cpu_response_suppressed=%0d", sim_killed_request_cpu_response_suppressed);
+        $display("CACHE_REFILL early_restart_savable=%0d", sim_early_restart_savable);
+        $display("CACHE_REFILL critical_word_first_savable=%0d", sim_critical_word_first_savable);
+        $display("CACHE_REFILL refill_tail_block_savable=%0d", sim_refill_tail_block_savable);
+        $display("CACHE_REFILL accept_to_critical_sum=%0d", sim_accept_to_critical_sum);
+        $display("CACHE_REFILL accept_to_response_sum=%0d", sim_accept_to_response_sum);
+        $display("CACHE_REFILL accept_to_complete_sum=%0d", sim_accept_to_complete_sum);
+        $display("CACHE_REFILL critical_to_complete_sum=%0d", sim_critical_to_complete_sum);
+    end
+end
+`endif
+`endif
+
 // Writeback address: {tag, index, 4'b0} of evicted/invalidated way
 wire [31:0] replace_wb_addr = replace_way_r ? way1_line_addr : way0_line_addr;
 wire [31:0] cacop_wb_addr   = cacop_mode_r[2] ? (way0_hit ? way0_line_addr : way1_line_addr)
