@@ -100,14 +100,8 @@ reg  [ 2:0] wr_buf_size;
 
 // rid_r/rlast_r are managed entirely in the ar/r always block below.
 
-// Bug3 fix: rd_rdy uses internal state, not arready (avoids circular dependency)
-// Bug6 fix: also gate on *_already_pending — don't signal "ready" while an old
-// response for the same cache is still draining in r1/r2.  Otherwise the cache
-// enters REFILL and consumes phantom ret_valid from the draining response.
-assign cache_inst_rd_rdy   = ~arvalid_r && ~busy && ~(cache_data_req & ~cache_data_wr) && ~icache_already_pending;
 assign cache_inst_ret_last = rlast_r & (rid_r == 4'b0);
 
-assign cache_data_rd_rdy   = ~arvalid_r && ~busy && ~dcache_already_pending;
 assign cache_data_ret_last = rlast_r & (rid_r == 4'b1);
 // Treat wr_rdy as "no outstanding write" so CACOP writeback can wait until
 // the AXI B response has drained before software starts a DMA that reads RAM.
@@ -143,8 +137,6 @@ endfunction
 reg [127:0] wr_buffer;
 reg         wr_burst;
 reg [  3:0] wr_cnt; // meanwhile plays a role as wr_we
-reg         do_wr;
-reg         do_rd;
 reg         wr_last;
 
 // ar
@@ -153,8 +145,6 @@ reg [ 2:0]  arsize_r ;
 reg [ 7:0]  arlen_r  ;
 //r_r
 reg         rready_r ;
-reg [31:0]  r1_addr;
-reg [31:0]  r2_addr;
 reg [31:0]  r1_rdata ;
 reg [31:0]  r2_rdata ;
 reg         r1_data_ok_r;
@@ -163,8 +153,6 @@ reg [ 3:0]  r1_id;
 reg         r1_valid;
 reg [ 3:0]  r2_id;
 reg         r2_valid;
-reg [ 7:0]  r1_len;
-reg [ 7:0]  r2_len;
 reg         r1_filled_after_r2;  // Bug5: track fill order for same-ID routing
 //aw_r
 reg [31:0]  awaddr_r ;
@@ -196,11 +184,28 @@ wire r_req;
 wire icache_already_pending = (r1_valid && r1_id==4'b0) || (r2_valid && r2_id==4'b0);
 wire dcache_already_pending = (r1_valid && r1_id==4'b1) || (r2_valid && r2_id==4'b1);
 wire read_slots_full = r1_valid & r2_valid;
-wire data_read_candidate = cache_data_req & ~cache_data_wr & ~dcache_already_pending;
-wire inst_read_candidate = cache_inst_req & ~cache_inst_wr & ~icache_already_pending;
+
+// cache把rd_rdy当成“bridge可以接收读”的提前许可，而不是严格的valid&ready fire。
+// 因此rd_rdy不能依赖本拍rd_req已经拉高，否则每次miss都会多等一拍。
+// 但真正压入AR通道的fire必须由同一组优先级条件派生，避免bridge发了请求而
+// cache没有看到rd_rdy、仍停在REPLACE态。
+wire bridge_can_issue_read = ~arvalid_r && ~busy && ~read_slots_full;
+wire data_read_raw         = cache_data_req & ~cache_data_wr;
+wire inst_read_raw         = cache_inst_req & ~cache_inst_wr;
+wire data_read_candidate   = data_read_raw & ~dcache_already_pending;
+wire inst_read_candidate   = inst_read_raw & ~icache_already_pending;
 wire data_read_write_conflict = wr_valid && data_read_candidate && (cache_data_rd_addr == awaddr_r);
-assign r_req_d = ~read_slots_full && data_read_candidate && ~data_read_write_conflict;
-assign r_req_i = ~read_slots_full && ~data_read_candidate && inst_read_candidate;
+wire data_read_ready       = bridge_can_issue_read && ~dcache_already_pending && ~data_read_write_conflict;
+wire inst_read_ready       = bridge_can_issue_read && ~icache_already_pending && ~data_read_candidate;
+wire data_read_fire        = data_read_raw && data_read_ready;
+wire inst_read_fire        = inst_read_raw && inst_read_ready;
+
+// Bug3 fix: rd_rdy uses internal state, not arready (avoids circular dependency).
+// Bug6 fix: also gate on *_already_pending; each cache can only have one read miss pending.
+assign cache_inst_rd_rdy = inst_read_ready;
+assign cache_data_rd_rdy = data_read_ready;
+assign r_req_d = data_read_fire;
+assign r_req_i = inst_read_fire;
 assign r_req   = r_req_d || r_req_i;
 wire [ 3:0] sram_id;
 wire [ 2:0] sram_size;
@@ -258,8 +263,6 @@ always @(posedge clk) begin
         r1_data_ok_r <= 1'b0;
         r2_data_ok_r <= 1'b0;
         arlen_r   <= 8'b0;
-        r1_len    <= 8'b0;
-        r2_len    <= 8'b0;
         r1_filled_after_r2 <= 1'b0;
         rid_r     <= 4'b0;
         rlast_r   <= 1'b0;
@@ -270,18 +273,14 @@ always @(posedge clk) begin
         if(arvalid_r && arready && ~r1_valid) begin
             arvalid_r <= 1'b0;
             r1_valid  <= 1'b1;
-            r1_addr   <= araddr_r;
             r1_id     <= arid_r;
-            r1_len    <= arlen_r;
             r1_filled_after_r2 <= 1'b1;  // Bug5: r1 is newer
         end
         //2. ask for read done(r2)
         else if(arvalid_r && arready && ~r2_valid) begin
             arvalid_r <= 1'b0;
             r2_valid  <= 1'b1;
-            r2_addr   <= araddr_r;
             r2_id     <= arid_r;
-            r2_len    <= arlen_r;
             r1_filled_after_r2 <= 1'b0;  // Bug5: r2 is newer, r1 is older
         end
         //0. ask for read
