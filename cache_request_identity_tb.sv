@@ -13,6 +13,7 @@ reg [3:0] offset = 4'hc;
 reg [3:0] wstrb = 4'b0;
 reg [31:0] wdata = 32'b0;
 reg [15:0] generation = 16'b0;
+reg request_is_llsc = 1'b0;
 reg kill_valid = 1'b0;
 reg [15:0] kill_generation = 16'b0;
 wire addr_ok;
@@ -37,6 +38,7 @@ cache dut(
     .trace_pc(32'h1c001000), .trace_vaddr(32'h8000000c),
     .trace_flush_generation(16'b0),
     .request_size(2'b10), .request_load_unsigned(1'b0),
+    .request_is_llsc(request_is_llsc),
     .addr_ok(addr_ok), .data_ok(data_ok), .cpu_data_ok(cpu_data_ok),
     .maint_data_ok(), .rdata(rdata), .rdata_next(), .rdata_next_valid(),
     .cacop_valid(1'b0), .cacop_op(2'b0), .cacop_stall(), .ibar_flush(1'b0),
@@ -144,9 +146,35 @@ initial begin
 
     tick();
     wait_for_addr_ok();
-    tag = 20'h23456;
+    index = 8'h01;
+    tag = 20'h34567;
     offset = 4'h0;
     generation = 16'd9;
+    valid = 1'b1;
+    tick();
+    valid = 1'b0;
+
+    timeout = 0;
+    while (!rd_req && timeout < 40) begin
+        tick();
+        timeout = timeout + 1;
+    end
+    if (!rd_req || rd_addr != 32'h34567010)
+        $fatal(1, "different-set setup miss did not issue expected refill");
+    rd_rdy = 1'b1;
+    tick();
+    rd_rdy = 1'b0;
+    send_beat(32'haaaaaaaa, 1'b0);
+    send_beat(32'hbbbbbbbb, 1'b0);
+    send_beat(32'hcccccccc, 1'b0);
+    send_beat(32'hdddddddd, 1'b1);
+    repeat (8) tick();
+
+    wait_for_addr_ok();
+    index = 8'h00;
+    tag = 20'h23456;
+    offset = 4'h0;
+    generation = 16'd10;
     valid = 1'b1;
     tick();
     valid = 1'b0;
@@ -173,6 +201,36 @@ initial begin
         $fatal(1, "critical beat was not returned through registered response path");
     if (rdata != 32'h55555555)
         $fatal(1, "early restart returned %08x instead of critical word", rdata);
+
+`ifndef MYCPU_DISABLE_DCACHE_HIT_UNDER_MISS
+    index = 8'h00;
+    tag = 20'h99999;
+    offset = 4'h0;
+    generation = 16'd11;
+    valid = 1'b1;
+    repeat (3) begin
+        tick();
+        if (addr_ok)
+            $fatal(1, "same-set request was accepted during refill tail");
+    end
+
+    index = 8'h01;
+    tag = 20'h34567;
+    offset = 4'h0;
+    generation = 16'd12;
+    wait_for_addr_ok();
+    if (!dut.mshr_valid || dut.mshr_received_mask != 4'b0001)
+        $fatal(1, "different-set hit was not accepted during refill tail");
+    tick();
+    valid = 1'b0;
+    timeout = 0;
+    while (!cpu_data_ok && timeout < 8) begin
+        tick();
+        timeout = timeout + 1;
+    end
+    if (!cpu_data_ok || rdata != 32'haaaaaaaa)
+        $fatal(1, "hit-under-miss returned data_ok=%0d data=%08x", cpu_data_ok, rdata);
+`endif
 `endif
     send_beat(32'h66666666, 1'b0);
     send_beat(32'h77777777, 1'b0);
@@ -201,6 +259,45 @@ initial begin
             $fatal(1, "early-restarted miss produced a duplicate response");
     end
 `endif
+
+    wait_for_addr_ok();
+    index = 8'h02;
+    tag = 20'h45678;
+    offset = 4'h0;
+    generation = 16'd13;
+    request_is_llsc = 1'b1;
+    valid = 1'b1;
+    tick();
+    valid = 1'b0;
+    request_is_llsc = 1'b0;
+    timeout = 0;
+    while (!rd_req && timeout < 40) begin
+        tick();
+        timeout = timeout + 1;
+    end
+    if (!rd_req || rd_addr != 32'h45678020)
+        $fatal(1, "LL miss did not issue expected refill");
+    rd_rdy = 1'b1;
+    tick();
+    rd_rdy = 1'b0;
+    send_beat(32'h12345678, 1'b0);
+    if (cpu_data_ok)
+        $fatal(1, "LL miss used early restart");
+    send_beat(32'h23456789, 1'b0);
+    send_beat(32'h3456789a, 1'b0);
+    send_beat(32'h456789ab, 1'b1);
+    saw_cpu_response = cpu_data_ok;
+    response_data = rdata;
+    repeat (8) begin
+        if (cpu_data_ok) begin
+            saw_cpu_response = 1'b1;
+            response_data = rdata;
+        end
+        tick();
+    end
+    if (!saw_cpu_response || response_data != 32'h12345678)
+        $fatal(1, "LL miss completion response incorrect data_ok=%0d data=%08x",
+               saw_cpu_response, response_data);
 
     tick();
     $display("CACHE_REQUEST_IDENTITY_PASS");

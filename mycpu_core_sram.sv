@@ -57,6 +57,7 @@ module mycpu_core #
     output wire [31:0] data_request_pc,
     output wire [31:0] data_request_vaddr,
     output wire        data_request_load_unsigned,
+    output wire        data_request_is_llsc,
     // Cache维护/屏障相关输出
     output wire        cacop_valid      ,
     output wire [ 4:0] cacop_code       ,
@@ -104,6 +105,7 @@ assign data_request_kill_generation = data_request_pending_generation;
 assign data_request_pc = es_to_ms_bus.pc;
 assign data_request_vaddr = es_to_ms_bus.st_vaddr;
 assign data_request_load_unsigned = es_to_ms_bus.mem_is_u;
+assign data_request_is_llsc = es_to_ms_bus.inst_ll_w | es_to_ms_bus.inst_sc_w;
 assign inst_request_generation = inst_request_generation_next;
 assign inst_request_kill_valid = inst_request_pending_valid && fetch_cancel_req;
 assign inst_request_kill_generation = inst_request_pending_generation;

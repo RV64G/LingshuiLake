@@ -81,6 +81,7 @@ wire [15:0] cpu_data_request_kill_generation;
 wire [31:0] cpu_data_request_pc;
 wire [31:0] cpu_data_request_vaddr;
 wire        cpu_data_request_load_unsigned;
+wire        cpu_data_request_is_llsc;
 
 always @(posedge clk) begin
     if(~resetn) begin
@@ -468,6 +469,7 @@ mycpu_core cpu_core(
     .data_request_pc(cpu_data_request_pc),
     .data_request_vaddr(cpu_data_request_vaddr),
     .data_request_load_unsigned(cpu_data_request_load_unsigned),
+    .data_request_is_llsc(cpu_data_request_is_llsc),
     //CACOP
     .cacop_valid      (cacop_valid_f   ),
     .cacop_code       (cacop_code_f    ),
@@ -514,6 +516,7 @@ cache #(.IS_ICACHE(1)) icache(
     .trace_flush_generation(cpu_cache_flush_generation),
     .request_size(2'b10),
     .request_load_unsigned(1'b0),
+    .request_is_llsc(1'b0),
 
     .cacop_valid(icache_cacop      ),
     .cacop_op   (cacop_op          ),
@@ -574,6 +577,7 @@ cache dcache(
     .trace_flush_generation(cpu_cache_flush_generation),
     .request_size(cpu_data_size),
     .request_load_unsigned(cpu_data_request_load_unsigned),
+    .request_is_llsc(cpu_data_request_is_llsc),
 
     .cacop_valid(dcache_cacop_any  ),
     .cacop_op   (dcache_cacop_op   ),

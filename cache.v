@@ -54,6 +54,7 @@ module cache #(
     input  wire [15:0]  trace_flush_generation,
     input  wire [ 1:0]  request_size,
     input  wire         request_load_unsigned,
+    input  wire         request_is_llsc,
     output wire         addr_ok,
     output wire         data_ok,
     output wire         cpu_data_ok,
@@ -184,6 +185,7 @@ reg  [ 2:0] mshr_beat_count;
 reg         mshr_rlast_seen;
 reg         mshr_install_pending;
 reg         mshr_request_is_store;
+reg         mshr_request_is_llsc;
 reg  [ 1:0] mshr_load_size;
 reg         mshr_load_unsigned;
 reg  [ 3:0] mshr_byte_offset;
@@ -192,12 +194,36 @@ reg  [31:0] mshr_critical_data;
 reg         mshr_critical_data_valid;
 reg  [ 1:0] rq_request_size;
 reg         rq_load_unsigned;
+reg         rq_request_is_llsc;
+
+reg         hum_probe_valid;
+reg  [19:0] hum_probe_tag;
+reg  [ 7:0] hum_probe_index;
+reg  [ 3:0] hum_probe_offset;
+reg  [15:0] hum_probe_generation;
+reg  [ 1:0] hum_probe_size;
+reg         hum_probe_load_unsigned;
+reg         hum_response_pending;
+reg  [31:0] hum_response_data;
+reg  [15:0] hum_response_generation;
+reg         hum_response_alive;
+reg         hum_response_sent;
+
+`ifdef MYCPU_DISABLE_DCACHE_HIT_UNDER_MISS
+wire dcache_hit_under_miss_enabled = 1'b0;
+`else
+wire dcache_hit_under_miss_enabled = !IS_ICACHE;
+`endif
 
 `ifdef MYCPU_DISABLE_DCACHE_EARLY_RESTART
 wire dcache_early_restart_enabled = 1'b0;
 `else
 wire dcache_early_restart_enabled = !IS_ICACHE;
 `endif
+
+wire hum_probe_candidate;
+wire hum_probe_issue;
+wire hum_hit_accept;
 
 // synthesis translate_off
 integer cache_trace_fd;
@@ -212,6 +238,11 @@ reg rq_trace_hit;
 reg rq_trace_way;
 reg rq_trace_replacement_way;
 reg rq_trace_dirty_eviction;
+reg [63:0] hum_trace_accept_cycle;
+reg [31:0] hum_trace_pc;
+reg [31:0] hum_trace_vaddr;
+reg [15:0] hum_trace_flush_generation;
+reg hum_trace_way;
 reg [27:0] cache_trace_previous_line;
 reg [7:0] cache_trace_previous_set;
 reg cache_trace_previous_valid;
@@ -448,6 +479,9 @@ always @(*) begin
             if(refill_bank_we == 4'b1000) begin
                 main_next_state = IDLE;
             end
+            else if(hum_hit_accept) begin
+                addr_ok_r = 1'b1;
+            end
         end
         default: begin
             // 非法状态自恢复；正常状态枚举不会走到这里。
@@ -472,6 +506,19 @@ always @(posedge clk) begin
         rq_response_sent <= 1'b0;
         rq_request_size <= 2'b10;
         rq_load_unsigned <= 1'b0;
+        rq_request_is_llsc <= 1'b0;
+        hum_probe_valid <= 1'b0;
+        hum_probe_tag <= 20'b0;
+        hum_probe_index <= 8'b0;
+        hum_probe_offset <= 4'b0;
+        hum_probe_generation <= 16'b0;
+        hum_probe_size <= 2'b10;
+        hum_probe_load_unsigned <= 1'b0;
+        hum_response_pending <= 1'b0;
+        hum_response_data <= 32'b0;
+        hum_response_generation <= 16'b0;
+        hum_response_alive <= 1'b0;
+        hum_response_sent <= 1'b0;
         mshr_valid <= 1'b0;
         mshr_line_addr <= 28'b0;
         mshr_victim_way <= 1'b0;
@@ -487,6 +534,7 @@ always @(posedge clk) begin
         mshr_rlast_seen <= 1'b0;
         mshr_install_pending <= 1'b0;
         mshr_request_is_store <= 1'b0;
+        mshr_request_is_llsc <= 1'b0;
         mshr_load_size <= 2'b10;
         mshr_load_unsigned <= 1'b0;
         mshr_byte_offset <= 4'b0;
@@ -514,6 +562,8 @@ always @(posedge clk) begin
         end
         if (mshr_kill_match)
             mshr_response_alive <= 1'b0;
+        if (hum_kill_match)
+            hum_response_alive <= 1'b0;
         if (cpu_data_ok_raw && rq_request_valid) begin
             rq_request_valid <= 1'b0;
             if (rq_response_alive && !request_kill_match)
@@ -522,6 +572,28 @@ always @(posedge clk) begin
         if (cpu_data_ok_raw && mshr_valid && mshr_response_alive
             && !mshr_kill_match)
             mshr_response_sent <= 1'b1;
+        if (hum_response_raw) begin
+            hum_response_pending <= 1'b0;
+            if (!hum_kill_match)
+                hum_response_sent <= 1'b1;
+        end
+        if (hum_probe_issue) begin
+            hum_probe_valid <= 1'b1;
+            hum_probe_tag <= tag;
+            hum_probe_index <= index;
+            hum_probe_offset <= offset;
+            hum_probe_generation <= request_generation;
+            hum_probe_size <= request_size;
+            hum_probe_load_unsigned <= request_load_unsigned;
+        end
+        if (hum_hit_accept) begin
+            hum_probe_valid <= 1'b0;
+            hum_response_pending <= 1'b1;
+            hum_response_data <= hum_hit_data;
+            hum_response_generation <= hum_probe_generation;
+            hum_response_alive <= 1'b1;
+            hum_response_sent <= 1'b0;
+        end
         if (lookup_miss) begin
             mshr_valid <= 1'b1;
             mshr_line_addr <= {rq_tag, rq_index};
@@ -538,6 +610,7 @@ always @(posedge clk) begin
             mshr_rlast_seen <= 1'b0;
             mshr_install_pending <= 1'b1;
             mshr_request_is_store <= rq_op;
+            mshr_request_is_llsc <= rq_request_is_llsc;
             mshr_load_size <= rq_request_size;
             mshr_load_unsigned <= rq_load_unsigned;
             mshr_byte_offset <= rq_offset;
@@ -556,6 +629,7 @@ always @(posedge clk) begin
             mshr_beat_count <= mshr_beat_count + 3'b1;
             mshr_rlast_seen <= mshr_rlast_seen | ret_last;
             if (dcache_early_restart_enabled && !mshr_request_is_store
+                && !mshr_request_is_llsc
                 && (mshr_beat_count[1:0] == mshr_critical_offset)) begin
                 mshr_critical_data <= mshr_refill_beat_data;
                 mshr_critical_data_valid <= 1'b1;
@@ -564,6 +638,7 @@ always @(posedge clk) begin
         if (refill_install_fire) begin
             mshr_valid <= 1'b0;
             mshr_install_pending <= 1'b0;
+            hum_probe_valid <= 1'b0;
         end
         case (main_state)
             IDLE:   begin
@@ -585,6 +660,7 @@ always @(posedge clk) begin
                     rq_response_sent <= 1'b0;
                     rq_request_size <= request_size;
                     rq_load_unsigned <= request_load_unsigned;
+                    rq_request_is_llsc <= request_is_llsc;
                 end
                 // NOTE: Do NOT clear way_data/way_v/way_tag/way_d here.
                 // Multi-pass evaluation can process REFILL then IDLE
@@ -631,6 +707,7 @@ always @(posedge clk) begin
                     rq_response_sent <= 1'b0;
                     rq_request_size <= request_size;
                     rq_load_unsigned <= request_load_unsigned;
+                    rq_request_is_llsc <= request_is_llsc;
                 end
             end
             INIT:   begin
@@ -869,22 +946,61 @@ assign cache_hit = (way0_hit | way1_hit);
 assign way0_hit  = way0_v_eff && (way0_tag_eff == rq_tag);
 assign way1_hit  = way1_v_eff && (way1_tag_eff == rq_tag);
 assign store_hit_ready = rq_op & cache_hit & lookup_data_ready;
+wire hum_way0_hit = hum_probe_valid && crt_tagv0_out[20]
+                  && (crt_tagv0_out[19:0] == hum_probe_tag);
+wire hum_way1_hit = hum_probe_valid && crt_tagv1_out[20]
+                  && (crt_tagv1_out[19:0] == hum_probe_tag);
+wire [31:0] hum_way0_data = (hum_probe_offset[3:2] == 2'b00) ? crt_data0_b0_out
+                           : (hum_probe_offset[3:2] == 2'b01) ? crt_data0_b1_out
+                           : (hum_probe_offset[3:2] == 2'b10) ? crt_data0_b2_out
+                                                             : crt_data0_b3_out;
+wire [31:0] hum_way1_data = (hum_probe_offset[3:2] == 2'b00) ? crt_data1_b0_out
+                           : (hum_probe_offset[3:2] == 2'b01) ? crt_data1_b1_out
+                           : (hum_probe_offset[3:2] == 2'b10) ? crt_data1_b2_out
+                                                             : crt_data1_b3_out;
+wire [31:0] hum_hit_data = hum_way1_hit ? hum_way1_data : hum_way0_data;
+assign hum_probe_candidate = dcache_hit_under_miss_enabled
+                           && (main_state == REFILL)
+                           && mshr_response_sent
+                           && !refill_install_fire
+                           && valid && !op && !request_is_llsc
+                           && (index != mshr_line_addr[7:0])
+                           && !hum_response_pending;
+assign hum_probe_issue = hum_probe_candidate && !hum_probe_valid;
+wire hum_request_matches_probe = valid && !op && !request_is_llsc
+                               && (tag == hum_probe_tag)
+                               && (index == hum_probe_index)
+                               && (offset == hum_probe_offset)
+                               && (request_generation == hum_probe_generation)
+                               && (request_size == hum_probe_size)
+                               && (request_load_unsigned == hum_probe_load_unsigned);
+assign hum_hit_accept = hum_probe_candidate && hum_probe_valid
+                      && (crt_index_r == hum_probe_index)
+                      && hum_request_matches_probe
+                      && (hum_way0_hit || hum_way1_hit);
 wire early_restart_response_raw = dcache_early_restart_enabled
                                 && mshr_valid
                                 && !mshr_request_is_store
+                                && !mshr_request_is_llsc
                                 && mshr_critical_data_valid
                                 && mshr_response_alive
                                 && !mshr_response_sent;
 wire response_way = mshr_valid ? mshr_victim_way : way1_hit;
-assign rdata = early_restart_response_raw ? mshr_critical_data
-             : response_way              ? way1_data_eff
-                                         : way0_data_eff;
+wire [31:0] mshr_response_data = mshr_refill_data[mshr_critical_offset*32 +: 32];
+assign rdata = hum_response_raw          ? hum_response_data
+             : early_restart_response_raw ? mshr_critical_data
+             : (refill_response_raw && mshr_valid) ? mshr_response_data
+             : response_way               ? way1_data_eff
+                                          : way0_data_eff;
 assign rdata_next = way1_hit ? way1_data_next_eff : way0_data_next_eff;
 assign rdata_next_valid = IS_ICACHE && lookup_read_data_ok && (rq_offset[3:2] != 2'b11);
 
 assign crt_index = ibar_flushing             ? ibar_flush_cnt[7:0]
                  : (write_state == WR_WRT)    ? wb_index
                  : addr_ok_r                  ? index
+                 : refill_install_fire        ? mshr_line_addr[7:0]
+                 : hum_probe_valid            ? hum_probe_index
+                 : hum_probe_issue            ? index
                  : mshr_valid                 ? mshr_line_addr[7:0]
                                               : rq_index;
 always @(posedge clk) begin
@@ -955,13 +1071,21 @@ wire wbwait_maint_data_ok    = (main_state == WBWAIT) && wr_rdy;
 wire refill_response_raw = (data_ok_f & ~cache_maint_active)
                          && (IS_ICACHE || !mshr_response_sent);
 wire cpu_data_ok_raw = lookup_read_data_ok | refill_response_raw | data_ok_w
-                     | early_restart_response_raw;
+                     | early_restart_response_raw | hum_response_raw;
 wire request_kill_match = request_kill_valid && rq_request_valid
                         && (request_kill_generation == rq_generation);
 wire mshr_kill_match = request_kill_valid && mshr_valid
                      && (request_kill_generation == mshr_request_generation);
-wire request_response_alive = mshr_valid ? mshr_response_alive
-                                        : rq_response_alive;
+wire hum_kill_match = request_kill_valid && hum_response_pending
+                    && (request_kill_generation == hum_response_generation);
+wire hum_response_raw = hum_response_pending && hum_response_alive
+                      && !hum_response_sent;
+wire request_response_alive = hum_response_pending ? hum_response_alive
+                            : mshr_valid            ? mshr_response_alive
+                                                    : rq_response_alive;
+wire active_kill_match = hum_response_pending ? hum_kill_match
+                       : mshr_valid            ? mshr_kill_match
+                                               : request_kill_match;
 wire refill_install_fire = (main_state == REFILL)
                          && (refill_bank_we == 4'b1000);
 wire [3:0] mshr_received_mask_now =
@@ -970,8 +1094,7 @@ wire [3:0] mshr_received_mask_now =
     : mshr_received_mask;
 assign cpu_data_ok   = cpu_data_ok_raw
                      && (IS_ICACHE || (request_response_alive
-                                     && !request_kill_match
-                                     && !mshr_kill_match));
+                                     && !active_kill_match));
 assign maint_data_ok = init_maint_data_ok | inv_maint_data_ok | wbwait_maint_data_ok
                      | (data_ok_f & cache_maint_active);
 assign perf_miss       = lookup_miss;
@@ -1005,6 +1128,11 @@ always @(posedge clk) begin
         rq_trace_way <= 1'b0;
         rq_trace_replacement_way <= 1'b0;
         rq_trace_dirty_eviction <= 1'b0;
+        hum_trace_accept_cycle <= 64'b0;
+        hum_trace_pc <= 32'b0;
+        hum_trace_vaddr <= 32'b0;
+        hum_trace_flush_generation <= 16'b0;
+        hum_trace_way <= 1'b0;
         cache_trace_previous_line <= 28'b0;
         cache_trace_previous_set <= 8'b0;
         cache_trace_previous_valid <= 1'b0;
@@ -1034,6 +1162,13 @@ always @(posedge clk) begin
             rq_trace_dirty_eviction <= !cache_hit
                                      && (replace_way ? way1_dirty : way0_dirty);
         end
+        if (hum_hit_accept) begin
+            hum_trace_accept_cycle <= cache_trace_cycle;
+            hum_trace_pc <= trace_pc;
+            hum_trace_vaddr <= trace_vaddr;
+            hum_trace_flush_generation <= trace_flush_generation;
+            hum_trace_way <= hum_way1_hit;
+        end
         if (cache_trace_enabled && cpu_data_ok_raw && rq_request_valid) begin
             $fdisplay(cache_trace_fd,
                 "{\"event\":\"access\",\"cycle\":%0d,\"kind\":\"%s\",\"pc\":\"0x%08x\",\"vaddr\":\"0x%08x\",\"paddr\":\"0x%08x\",\"cached\":1,\"hit\":%0d,\"set\":%0d,\"way\":%0d,\"replacement_way\":%0d,\"dirty_eviction\":%0d,\"refill_latency\":%0d,\"line_offset\":%0d,\"generation\":%0d,\"flush_generation\":%0d,\"committed\":%0d,\"killed\":%0d,\"prefetch\":0,\"same_line_existing_miss\":0,\"relation_to_previous\":\"%s\"}",
@@ -1060,11 +1195,38 @@ always @(posedge clk) begin
             cache_trace_previous_set <= rq_index;
             cache_trace_previous_valid <= 1'b1;
         end
+        if (cache_trace_enabled && hum_response_raw) begin
+            $fdisplay(cache_trace_fd,
+                "{\"event\":\"access\",\"cycle\":%0d,\"kind\":\"load\",\"pc\":\"0x%08x\",\"vaddr\":\"0x%08x\",\"paddr\":\"0x%08x\",\"cached\":1,\"hit\":1,\"set\":%0d,\"way\":%0d,\"replacement_way\":0,\"dirty_eviction\":0,\"refill_latency\":%0d,\"line_offset\":%0d,\"generation\":%0d,\"flush_generation\":%0d,\"committed\":%0d,\"killed\":%0d,\"prefetch\":0,\"same_line_existing_miss\":0,\"relation_to_previous\":\"different-set\"}",
+                cache_trace_cycle,
+                hum_trace_pc, hum_trace_vaddr,
+                {hum_probe_tag, hum_probe_index, hum_probe_offset},
+                hum_probe_index, hum_trace_way,
+                cache_trace_cycle - hum_trace_accept_cycle,
+                hum_probe_offset,
+                hum_response_generation,
+                hum_trace_flush_generation,
+                hum_response_alive && !hum_kill_match,
+                hum_kill_match);
+            cache_trace_previous_line <= {hum_probe_tag, hum_probe_index};
+            cache_trace_previous_set <= hum_probe_index;
+            cache_trace_previous_valid <= 1'b1;
+        end
         if (rq_response_sent && cpu_data_ok_raw && rq_request_valid)
             $fatal(1, "cache request generation %0d responded more than once", rq_generation);
-        if (mshr_response_sent && cpu_data_ok_raw && mshr_valid)
+        if (mshr_response_sent && cpu_data_ok_raw && mshr_valid
+            && !hum_response_raw)
             $fatal(1, "MSHR generation %0d responded more than once",
                    mshr_request_generation);
+        if (hum_response_sent && hum_response_raw)
+            $fatal(1, "hit-under-miss generation %0d responded more than once",
+                   hum_response_generation);
+        if (hum_hit_accept) begin
+            if (!mshr_valid || !mshr_response_sent || refill_install_fire)
+                $fatal(1, "unsafe hit-under-miss accept state");
+            if (hum_probe_index == mshr_line_addr[7:0])
+                $fatal(1, "same-set request accepted under miss");
+        end
         if (!IS_ICACHE && rq_request_killed && cpu_data_ok)
             $fatal(1, "killed cache request generation %0d produced cpu_data_ok", rq_generation);
         if (request_kill_valid && rq_request_valid
@@ -1085,6 +1247,7 @@ always @(posedge clk) begin
                        mshr_beat_count, ret_last);
         end
         if (mshr_valid && cpu_data_ok_raw && !early_restart_response_raw
+            && !hum_response_raw
             && mshr_received_mask_now != 4'b1111)
             $fatal(1, "MSHR responded before all refill beats arrived mask=%b",
                    mshr_received_mask_now);
@@ -1170,6 +1333,10 @@ reg  [63:0] sim_accept_to_response_sum;
 reg  [63:0] sim_accept_to_complete_sum;
 reg  [63:0] sim_critical_to_response_sum;
 reg  [63:0] sim_critical_to_complete_sum;
+reg  [63:0] sim_hum_probe;
+reg  [63:0] sim_hum_hit_accept;
+reg  [63:0] sim_hum_response;
+reg  [63:0] sim_hum_miss_blocked;
 
 wire [1:0] sim_refill_beat_index = (refill_bank_we == 4'b0000) ? 2'd0
                                        : (refill_bank_we == 4'b0001) ? 2'd1
@@ -1231,12 +1398,27 @@ always @(posedge clk) begin
         sim_accept_to_complete_sum <= 64'd0;
         sim_critical_to_response_sum <= 64'd0;
         sim_critical_to_complete_sum <= 64'd0;
+        sim_hum_probe <= 64'd0;
+        sim_hum_hit_accept <= 64'd0;
+        sim_hum_response <= 64'd0;
+        sim_hum_miss_blocked <= 64'd0;
     end
     else begin
         sim_cycle <= sim_cycle + 64'd1;
 
         if (!IS_ICACHE && valid && addr_ok)
             sim_request_accept_cycle <= sim_cycle;
+
+        if (!IS_ICACHE && hum_probe_issue)
+            sim_hum_probe <= sim_hum_probe + 64'd1;
+        if (!IS_ICACHE && hum_hit_accept)
+            sim_hum_hit_accept <= sim_hum_hit_accept + 64'd1;
+        if (!IS_ICACHE && hum_response_raw)
+            sim_hum_response <= sim_hum_response + 64'd1;
+        if (!IS_ICACHE && hum_probe_candidate && hum_probe_valid
+            && (crt_index_r == hum_probe_index)
+            && !(hum_way0_hit || hum_way1_hit))
+            sim_hum_miss_blocked <= sim_hum_miss_blocked + 64'd1;
 
         if (!IS_ICACHE && lookup_miss && !rq_op) begin
             sim_miss_active <= 1'b1;
@@ -1373,6 +1555,10 @@ final begin
         $display("CACHE_REFILL accept_to_complete_sum=%0d", sim_accept_to_complete_sum);
         $display("CACHE_REFILL critical_to_response_sum=%0d", sim_critical_to_response_sum);
         $display("CACHE_REFILL critical_to_complete_sum=%0d", sim_critical_to_complete_sum);
+        $display("CACHE_REFILL hum_probe=%0d", sim_hum_probe);
+        $display("CACHE_REFILL hum_hit_accept=%0d", sim_hum_hit_accept);
+        $display("CACHE_REFILL hum_response=%0d", sim_hum_response);
+        $display("CACHE_REFILL hum_miss_blocked=%0d", sim_hum_miss_blocked);
     end
 end
 `endif
@@ -1454,14 +1640,17 @@ generate
                                       : (ram_bank == 1) ? (wb_bank == 2'b01)
                                       : (ram_bank == 2) ? (wb_bank == 2'b10)
                                                         : (wb_bank == 2'b11);
-            wire bank_selected_by_refill = refill_bank_we[ram_bank];
-
             assign hit_write_bank_we[ram_way*CACHE_BANKS + ram_bank] =
                 (write_state == WR_WRT) && way_selected_by_wb && bank_selected_by_wb;
             assign refill_bank_we_expand[ram_way*CACHE_BANKS + ram_bank] =
-                way_selected_by_refill && bank_selected_by_refill;
+                way_selected_by_refill
+                && (dcache_hit_under_miss_enabled ? refill_install_fire
+                                                   : refill_bank_we[ram_bank]);
             assign crt_data_in[(ram_way*CACHE_BANKS + ram_bank)*DATA_WIDTH +: DATA_WIDTH] =
-                (write_state == WR_WRT) ? wb_wdata : refill_wdata;
+                (write_state == WR_WRT) ? wb_wdata
+                : dcache_hit_under_miss_enabled
+                    ? mshr_refill_data[ram_bank*DATA_WIDTH +: DATA_WIDTH]
+                    : refill_wdata;
             assign crt_data_wstrb[(ram_way*CACHE_BANKS + ram_bank)*WSTRB_WIDTH +: WSTRB_WIDTH] =
                 hit_write_bank_we[ram_way*CACHE_BANKS + ram_bank]     ? wb_wstrb :
                 refill_bank_we_expand[ram_way*CACHE_BANKS + ram_bank] ? 4'b1111  :
