@@ -1,9 +1,12 @@
 import unittest
 
-from cache_trace_model import Access, Cache, Config, run_model
+from cache_trace_model import Access, Cache, Config, reuse_distances, run_model
 
 
 class CacheTraceModelTest(unittest.TestCase):
+    def test_reuse_distance_counts_distinct_intervening_lines(self):
+        self.assertEqual(reuse_distances([1, 2, 3, 2, 4, 1, 1]), [1, 3, 0])
+
     def test_compulsory_conflict_and_capacity_partition_all_misses(self):
         cfg = Config(capacity=64, ways=2, line_size=16, policy="lru")
         addresses = [0x000, 0x020, 0x040, 0x000, 0x010, 0x030, 0x050, 0x010]

@@ -382,6 +382,13 @@ wire        need_write_back;
 wire        lfsr_en;
 wire        random_way;
 wire        replace_way;
+reg [255:0] lru_mru_way;
+
+`ifdef MYCPU_DISABLE_EXACT_LRU
+wire exact_lru_enabled = 1'b0;
+`else
+wire exact_lru_enabled = 1'b1;
+`endif
 reg  [ 3:0] refill_bank_we;
 wire [31:0] refill_wdata_wr;
 reg  [31:0] refill_wdata;
@@ -1215,6 +1222,7 @@ wire multi_miss_probe_ready = hum_probe_candidate && hum_probe_valid
                             && !(hum_way0_hit || hum_way1_hit);
 wire multi_miss_victim_way = !crt_tagv0_out[20] ? 1'b0
                            : !crt_tagv1_out[20] ? 1'b1
+                           : exact_lru_enabled ? ~lru_mru_way[hum_probe_index]
                                                : random_way;
 assign multi_miss_accept = dcache_multi_mshr_enabled
                          && multi_miss_probe_ready
@@ -1275,6 +1283,21 @@ always @(posedge clk) begin
     end
 end
 
+always @(posedge clk) begin
+    if (reset) begin
+        lru_mru_way <= 256'b0;
+    end
+    else if (refill_install_fire) begin
+        lru_mru_way[mshr_line_addr[7:0]] <= mshr_victim_way;
+    end
+    else if (hum_hit_accept) begin
+        lru_mru_way[hum_probe_index] <= hum_way1_hit;
+    end
+    else if (lookup_data_ready && cache_hit && !cache_maint_active) begin
+        lru_mru_way[rq_index] <= way1_hit;
+    end
+end
+
 
 //miss & PREINV
 assign lfsr_en = (main_state == MISS);
@@ -1289,7 +1312,8 @@ random_index #(.WIDTH       (1),
 
 assign replace_way = ~way0_v_eff ? 1'b0
                    : ~way1_v_eff ? 1'b1
-                                 : random_way;
+                   : exact_lru_enabled ? ~lru_mru_way[rq_index]
+                                       : random_way;
 
 // Dirty way detection.  Match theirCPU's behavior by considering a hit write
 // still resident in the write buffer as dirty for a following CACOP lookup.

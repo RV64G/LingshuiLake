@@ -220,11 +220,30 @@ def read_trace(paths: Sequence[Path]) -> Iterator[Access]:
 
 
 def reuse_distances(lines: Sequence[int]) -> List[int]:
+    """Return exact distinct-line reuse distances in O(n log n) time."""
     result: List[int] = []
     last: Dict[int, int] = {}
+    tree = [0] * (len(lines) + 1)
+
+    def add(position: int, delta: int) -> None:
+        index = position + 1
+        while index < len(tree):
+            tree[index] += delta
+            index += index & -index
+
+    def prefix(end: int) -> int:
+        total = 0
+        while end > 0:
+            total += tree[end]
+            end -= end & -end
+        return total
+
     for position, line in enumerate(lines):
         if line in last:
-            result.append(len(set(lines[last[line] + 1:position])))
+            previous = last[line]
+            result.append(prefix(position) - prefix(previous + 1))
+            add(previous, -1)
+        add(position, 1)
         last[line] = position
     return result
 
