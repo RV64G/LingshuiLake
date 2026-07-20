@@ -82,6 +82,22 @@ task automatic send_beat(input [31:0] value, input last);
     end
 endtask
 
+task automatic drain_eviction_buffer;
+    integer timeout;
+    begin
+        timeout = 0;
+        while (dut.eviction_buffer_valid && timeout < 20) begin
+            wr_rdy = 1'b1;
+            tick();
+            wr_rdy = 1'b0;
+            tick();
+            timeout = timeout + 1;
+        end
+        if (dut.eviction_buffer_valid)
+            $fatal(1, "timeout draining intermediate dirty eviction");
+    end
+endtask
+
 task automatic fill_line(
     input request_op,
     input [19:0] request_tag,
@@ -210,6 +226,11 @@ initial begin
     send_beat(32'h53535353, 1'b0);
     send_beat(32'h54545454, 1'b1);
     repeat (8) tick();
+
+    // Exact LRU may select the other dirty setup line while refilling the
+    // original victim.  Drain that independent eviction before testing CACOP
+    // ownership, so an older wr_req cannot be mistaken for the CACOP request.
+    drain_eviction_buffer();
 
     // Dirty the refilled line, then verify CACOP uses the same retained buffer
     // and does not report maintenance completion before the B response drains.
