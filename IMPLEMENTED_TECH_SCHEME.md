@@ -224,7 +224,8 @@ AXI 转换规则如下：
 - `LL.W/SC.W`：WB 阶段精确维护 `LLbit`；`SC.W` 在 `LLbit=0` 时抑制写内存并返回失败。
 - `ERTN` 与 `LLBCTL`：按 `KLO/WCLLB` 规则清除或保持 `LLbit`。
 - `IDLE`：在 WB 提交后进入 `idle_lock`，直到检测到中断唤醒。
-- `DBAR/PRELD`：在单核实现中按无副作用指令处理。
+- `DBAR`：在当前单核顺序实现中按无副作用指令处理。
+- `PRELD`：保留合法 no-op 语义，不写 GPR、不访问 TLB/Cache/AXI；真实软件预取需等待独立低优先级 prefetch queue/MSHR。
 - `IBAR`：触发 ICache 全量失效，并重新取指。
 
 ### 3.9 调试与验证支撑
