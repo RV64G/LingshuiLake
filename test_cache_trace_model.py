@@ -98,6 +98,69 @@ class CacheTraceModelTest(unittest.TestCase):
         self.assertEqual(result["l2_prefetch_accesses"], 0)
         self.assertEqual(result["l2_prefetch_page_blocks"], 1)
 
+    def test_pc_stride_prefetch_trains_on_committed_load_pc(self):
+        trace = [Access(i * 100, "load", i * 32, pc=0x1000,
+                        refill_latency=20) for i in range(5)]
+        cfg = Config(64, 2, 16, "lru", l2_capacity=512, l2_ways=4,
+                     prefetcher="dcache-pc-stride-l2")
+        result = run_model(trace, cfg)
+        self.assertEqual(result["dcache_prefetch_train_accesses"], 5)
+        self.assertGreater(result["dcache_prefetch_confident"], 0)
+        self.assertGreater(result["l2_prefetch_misses"], 0)
+        self.assertGreater(result["l2_prefetch_useful"], 0)
+
+    def test_pc_stride_reports_late_prefetch_at_fixed_l2_latency(self):
+        trace = [Access(i * 10, "load", i * 32, pc=0x1000)
+                 for i in range(4)]
+        cfg = Config(64, 2, 16, "lru", l2_capacity=512, l2_ways=4,
+                     prefetcher="dcache-pc-stride-l2",
+                     l2_prefetch_latency=40)
+        result = run_model(trace, cfg)
+        self.assertEqual(result["l2_prefetch_late"], 1)
+        self.assertEqual(result["l2_prefetch_useful"], 0)
+
+    def test_pc_stride_does_not_mix_different_pcs(self):
+        trace = [Access(i * 100, "load", i * 32,
+                        pc=0x1000 if i % 2 == 0 else 0x2004)
+                 for i in range(4)]
+        cfg = Config(64, 2, 16, "lru", l2_capacity=512, l2_ways=4,
+                     prefetcher="dcache-pc-stride-l2")
+        result = run_model(trace, cfg)
+        self.assertEqual(result["l2_prefetch_accesses"], 0)
+
+    def test_data_prefetch_ignores_store_uncached_and_wrong_path(self):
+        trace = [
+            Access(0, "store", 0x00, pc=0x1000),
+            Access(1, "load", 0x20, pc=0x1000, cached=False),
+            Access(2, "load", 0x40, pc=0x1000, committed=False),
+            Access(3, "load", 0x60, pc=0x1000, killed=True),
+            Access(4, "load", 0x80, pc=0x1000),
+        ]
+        cfg = Config(64, 2, 16, "lru", l2_capacity=512, l2_ways=4,
+                     prefetcher="dcache-pc-stride-l2")
+        result = run_model(trace, cfg)
+        self.assertEqual(result["dcache_prefetch_train_accesses"], 1)
+        self.assertEqual(result["dcache_prefetch_store_ignored"], 1)
+        self.assertEqual(result["l2_prefetch_accesses"], 0)
+
+    def test_data_prefetch_does_not_cross_page(self):
+        trace = [Access(i * 100, "load", address, pc=0x1000)
+                 for i, address in enumerate((0xfb0, 0xfd0, 0xff0))]
+        cfg = Config(64, 2, 16, "lru", l2_capacity=512, l2_ways=4,
+                     prefetcher="dcache-pc-stride-l2")
+        result = run_model(trace, cfg)
+        self.assertEqual(result["l2_prefetch_accesses"], 0)
+        self.assertEqual(result["l2_prefetch_page_blocks"], 1)
+
+    def test_small_stream_prefetcher_requires_stable_stream(self):
+        trace = [Access(i * 100, "load", i * 16, pc=0x1000 + i * 4)
+                 for i in range(5)]
+        cfg = Config(64, 2, 16, "lru", l2_capacity=512, l2_ways=4,
+                     prefetcher="dcache-stream-l2")
+        result = run_model(trace, cfg)
+        self.assertGreater(result["dcache_prefetch_confident"], 0)
+        self.assertGreater(result["l2_prefetch_useful"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

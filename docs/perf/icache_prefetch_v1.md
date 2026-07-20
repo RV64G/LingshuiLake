@@ -11,7 +11,7 @@ M14 第一候选只面向指令流，并优先填入统一 L2，不污染 L1。�
 - 不跨 4 KiB page；
 - demand 先于同拍 prefetch；
 - 只保留 1 个 pending prefetch；
-- 按 trace refill latency 延迟安装，缺少实测延迟时用 40 cycles；
+- prefetch fill 使用独立固定 40-cycle 延迟，不复用触发 fetch hit 的 latency；
 - demand 在完成前访问同 line 计为 late，并取消模型中的 pending fill；
 - L2 RRIP 配置下预取使用 distant insertion。
 
@@ -23,21 +23,23 @@ M14 第一候选只面向指令流，并优先填入统一 L2，不污染 L1。�
 
 | 指标 | 无预取 | stable next-line L2 |
 | --- | ---: | ---: |
-| L1 demand miss / L2 demand access | 254,532 | 254,532 |
-| L2 demand hit | 490 | 208,243 |
-| L2 demand miss | 254,042 | 46,289 |
-| prefetch trigger | 0 | 247,897 |
-| prefetch line fill | 0 | 239,573 |
-| useful prefetch | 0 | 207,754 |
-| late | 0 | 20,276 |
-| duplicate cached/pending | 0 | 6,847 / 1,421 |
-| busy throttle / page block | 0 | 56 / 964 |
-| demand-line eviction by prefetch | 0 | 31,015 |
-| useless prefetch eviction | 0 | 9,704 |
+| L1 demand miss / L2 demand access | 254,427 | 254,427 |
+| L2 demand hit | 490 | 14,104 |
+| L2 demand miss | 253,937 | 240,323 |
+| prefetch trigger | 0 | 247,919 |
+| prefetch line fill | 0 | 235,703 |
+| useful prefetch | 0 | 13,615 |
+| late | 0 | 210,983 |
+| duplicate cached/pending | 0 | 6,288 / 1,993 |
+| busy throttle / page block | 0 | 3,935 / 964 |
+| demand-line eviction by prefetch | 0 | 22,583 |
+| useless prefetch line | 0 | 11,104 |
 
-理论 coverage 为 81.62%，accuracy 为 86.72%。需求 miss 减少 207,753 次，与 useful 计数一致。
+理论 coverage 为 5.35%，accuracy 为 5.78%。需求 miss 只减少 13,614 次；绝大多数下一 line 在 40-cycle fill 完成前已经成为 demand，因而计为 late。
 
-memory line fills 从基线 254,042 增到 `46,289 + 239,573 = 285,862`，增加 31,820 次或 12.52%。模型允许 prefetch fill 异步完成，没有模拟单 memory port 的排队，因此这是独立 prefetch MSHR 存在时的乐观上界，不是当前 RTL 的周期预测。
+memory line fills 从基线 253,937 增到 `240,323 + 235,703 = 476,026`，增加 222,089 次或 87.46%。模型允许 prefetch fill 异步完成，没有模拟单 memory port 的排队，因此即使在独立 prefetch MSHR 的乐观上界下也不具备进入 RTL 的带宽条件。
+
+本次修正替代提交 `62d0cbd` 中按触发访问 `refill_latency` 安装预取的旧模型结果。旧模型在 fetch hit 时常把 memory prefetch 当作 1 cycle 完成，系统性高估 timeliness；当前结果由重新采集的 10/10 direct trace 得出，10 项均 Difftest `END by Syscall`。采集可执行文件开启实验 L2 + DRRIP，较慢的 demand 流会给预取更多提前量，因此该 timeliness 仍是相对默认无 L2 配置的乐观上界。
 
 ## RTL 可行性边界
 
@@ -58,4 +60,4 @@ M12 L2 是 blocking、单 memory port。它一旦接受 prefetch miss，在 refi
 - useful/late/useless、带宽和 pollution RTL 计数；
 - redirect 不要求取消无副作用 fill，但 stale prefetch 不得产生架构响应。
 
-满足这些条件后再实现 `MYCPU_ENABLE_ICACHE_PREFETCH`，并用正式 nscscc_perf/Linux trace 验证 12.52% 额外 line traffic 是否可接受。当前不实现 instruction stream buffer 或动态 throttling，因为它们依赖同一 non-blocking 前置结构。
+满足这些条件后也不能直接实现 `MYCPU_ENABLE_ICACHE_PREFETCH`：还需 stream buffer、可调 distance 或更早的触发源把 late 显著降下来，并用正式 nscscc_perf/Linux trace 证明额外 line traffic 可接受。当前 next-line 候选同时被结构条件和 87.46% 带宽开销否定。

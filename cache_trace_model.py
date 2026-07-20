@@ -51,6 +51,9 @@ class Config:
     l2_policy: str = "tree-plru"
     prefetcher: str = "none"
     prefetch_insertion: str = "distant"
+    dcache_prefetch_entries: int = 32
+    dcache_prefetch_distance: int = 1
+    l2_prefetch_latency: int = 40
 
     @property
     def sets(self) -> int:
@@ -315,6 +318,11 @@ def run_model(accesses: Sequence[Access], config: Config) -> Dict[str, object]:
     previous_by_pc: Dict[Tuple[str, int], int] = {}
     previous_fetch_line: Optional[int] = None
     sequential_fetch_transitions = 0
+    dcache_stride_table: List[Optional[Dict[str, int]]] = [
+        None for _ in range(config.dcache_prefetch_entries)
+    ]
+    dcache_stream_table: List[Optional[Dict[str, int]]] = [None] * 4
+    dcache_stream_clock = 0
     active_misses: List[int] = []
     mlp_samples: List[int] = []
     stats: collections.Counter[str] = collections.Counter()
@@ -337,8 +345,12 @@ def run_model(accesses: Sequence[Access], config: Config) -> Dict[str, object]:
             complete_l2_prefetch(line_no)
             del pending_l2_prefetches[line_no]
 
-    def issue_l2_prefetch(line_no: int, cycle: int, latency: int) -> None:
+    def issue_l2_prefetch(line_no: int, cycle: int) -> None:
         if l2 is None:
+            stats["l2_prefetch_no_l2_drops"] += 1
+            return
+        if line_no < 0:
+            stats["l2_prefetch_invalid_drops"] += 1
             return
         stats["l2_prefetch_accesses"] += 1
         cache_set = l2.sets[line_no % l2.config.sets]
@@ -352,7 +364,91 @@ def run_model(accesses: Sequence[Access], config: Config) -> Dict[str, object]:
             stats["l2_prefetch_busy_throttles"] += 1
             return
         stats["l2_prefetch_misses"] += 1
-        pending_l2_prefetches[line_no] = cycle + (latency if latency > 0 else 40)
+        pending_l2_prefetches[line_no] = cycle + config.l2_prefetch_latency
+
+    def issue_data_l2_prefetch(target_address: int, source_address: int,
+                               cycle: int) -> None:
+        if target_address < 0:
+            stats["l2_prefetch_invalid_drops"] += 1
+            return
+        if target_address // 4096 != source_address // 4096:
+            stats["l2_prefetch_page_blocks"] += 1
+            return
+        issue_l2_prefetch(target_address // config.line_size, cycle)
+
+    def train_pc_stride(access: Access) -> None:
+        stats["dcache_prefetch_train_accesses"] += 1
+        index = (access.pc >> 2) % config.dcache_prefetch_entries
+        entry = dcache_stride_table[index]
+        if entry is None or entry["pc"] != access.pc:
+            stats["dcache_prefetch_table_conflicts"] += int(entry is not None)
+            dcache_stride_table[index] = {
+                "pc": access.pc, "last_address": access.paddr,
+                "stride": 0, "confidence": 0,
+            }
+            return
+
+        stride = access.paddr - entry["last_address"]
+        if stride != 0 and stride == entry["stride"]:
+            entry["confidence"] = min(3, entry["confidence"] + 1)
+        elif stride != 0:
+            entry["stride"] = stride
+            entry["confidence"] = 1
+        else:
+            entry["confidence"] = max(0, entry["confidence"] - 1)
+            stats["dcache_prefetch_zero_stride"] += 1
+        entry["last_address"] = access.paddr
+
+        if entry["stride"] != 0 and entry["confidence"] >= 2:
+            stats["dcache_prefetch_confident"] += 1
+            target = access.paddr + entry["stride"] * config.dcache_prefetch_distance
+            issue_data_l2_prefetch(target, access.paddr, access.cycle)
+
+    def train_small_stream(access: Access) -> None:
+        nonlocal dcache_stream_clock
+        dcache_stream_clock += 1
+        stats["dcache_prefetch_train_accesses"] += 1
+        line_no = access.paddr // config.line_size
+
+        same_line = next((entry for entry in dcache_stream_table
+                          if entry is not None and entry["last_line"] == line_no), None)
+        if same_line is not None:
+            same_line["last_touch"] = dcache_stream_clock
+            stats["dcache_prefetch_same_line_train"] += 1
+            return
+
+        match = next((entry for entry in dcache_stream_table
+                      if entry is not None
+                      and ((entry["direction"] != 0
+                            and line_no == entry["last_line"] + entry["direction"])
+                           or (entry["direction"] == 0
+                               and abs(line_no - entry["last_line"]) == 1))), None)
+        if match is not None:
+            direction = line_no - match["last_line"]
+            if match["direction"] == direction:
+                match["confidence"] = min(3, match["confidence"] + 1)
+            else:
+                match["direction"] = direction
+                match["confidence"] = 1
+            match["last_line"] = line_no
+            match["last_touch"] = dcache_stream_clock
+            if match["confidence"] >= 2:
+                stats["dcache_prefetch_confident"] += 1
+                target_line = line_no + direction * config.dcache_prefetch_distance
+                issue_data_l2_prefetch(target_line * config.line_size,
+                                       access.paddr, access.cycle)
+            return
+
+        replace = next((i for i, entry in enumerate(dcache_stream_table)
+                        if entry is None), None)
+        if replace is None:
+            replace = min(range(len(dcache_stream_table)),
+                          key=lambda i: dcache_stream_table[i]["last_touch"])
+            stats["dcache_prefetch_table_conflicts"] += 1
+        dcache_stream_table[replace] = {
+            "last_line": line_no, "direction": 0, "confidence": 0,
+            "last_touch": dcache_stream_clock,
+        }
 
     def issue(line_no: int, write: bool, is_prefetch: bool, cycle: int, latency: int) -> None:
         cache_set_before = l1.sets[line_no % config.sets]
@@ -454,10 +550,24 @@ def run_model(accesses: Sequence[Access], config: Config) -> Dict[str, object]:
                     next_line = line_no + 1
                     if (line_no * config.line_size) // 4096 == \
                             (next_line * config.line_size) // 4096:
-                        issue_l2_prefetch(next_line, access.cycle, access.refill_latency)
+                        issue_l2_prefetch(next_line, access.cycle)
                     else:
                         stats["l2_prefetch_page_blocks"] += 1
             previous_fetch_line = line_no
+        elif (not access.prefetch and config.prefetcher == "dcache-next-line-l2"
+              and access.kind == "load"):
+            issue_data_l2_prefetch((line_no + 1) * config.line_size,
+                                   access.paddr, access.cycle)
+        elif (not access.prefetch and config.prefetcher == "dcache-pc-stride-l2"
+              and access.kind == "load"):
+            train_pc_stride(access)
+        elif (not access.prefetch and config.prefetcher == "dcache-stream-l2"
+              and access.kind == "load"):
+            train_small_stream(access)
+        elif (not access.prefetch
+              and config.prefetcher.startswith("dcache-")
+              and access.kind == "store"):
+            stats["dcache_prefetch_store_ignored"] += 1
 
     distances = reuse_distances(demand_lines)
     demand = stats["demand_accesses"]
@@ -468,6 +578,10 @@ def run_model(accesses: Sequence[Access], config: Config) -> Dict[str, object]:
     l2_useful_prefetches = stats["l2_useful_prefetches"]
     l2_accesses = stats["l2_accesses"]
     l2_misses = stats["l2_misses"]
+    l2_unused_prefetch_resident = sum(
+        int(line.prefetched and not line.used)
+        for cache_set in l2.sets for line in cache_set.lines
+    ) if l2 else 0
     l1_miss_rate = misses / demand if demand else 0.0
     l2_local = l2_misses / l2_accesses if l2_accesses else 0.0
     l2_global = l2_misses / demand if demand else 0.0
@@ -519,7 +633,29 @@ def run_model(accesses: Sequence[Access], config: Config) -> Dict[str, object]:
         "l2_prefetch_accuracy": l2_useful_prefetches / l2_prefetches if l2_prefetches else 0.0,
         "l2_prefetch_demand_evictions": stats["l2_prefetch_demand_evictions"],
         "l2_prefetch_useless_evictions": l2.useless_prefetch_evictions if l2 else 0,
+        "l2_prefetch_unused_resident": l2_unused_prefetch_resident,
+        "l2_prefetch_useless": ((l2.useless_prefetch_evictions if l2 else 0)
+                                 + l2_unused_prefetch_resident),
         "l2_prefetch_page_blocks": stats["l2_prefetch_page_blocks"],
+        "l2_prefetch_invalid_drops": stats["l2_prefetch_invalid_drops"],
+        "l2_prefetch_no_l2_drops": stats["l2_prefetch_no_l2_drops"],
+        "l2_prefetch_dropped": (stats["l2_prefetch_busy_throttles"]
+                                 + stats["l2_prefetch_page_blocks"]
+                                 + stats["l2_prefetch_invalid_drops"]
+                                 + stats["l2_prefetch_no_l2_drops"]),
+        "l2_prefetch_redundant": (stats["l2_prefetch_duplicate_hits"]
+                                   + stats["l2_prefetch_duplicate_pending"]),
+        "l2_prefetch_demand_blocked": 0,
+        "l2_prefetch_bandwidth_lines": l2_prefetches,
+        "l2_prefetch_memory_coverage": (l2_useful_prefetches
+                                         / (l2_misses + l2_useful_prefetches)
+                                         if l2_misses + l2_useful_prefetches else 0.0),
+        "dcache_prefetch_train_accesses": stats["dcache_prefetch_train_accesses"],
+        "dcache_prefetch_confident": stats["dcache_prefetch_confident"],
+        "dcache_prefetch_table_conflicts": stats["dcache_prefetch_table_conflicts"],
+        "dcache_prefetch_zero_stride": stats["dcache_prefetch_zero_stride"],
+        "dcache_prefetch_same_line_train": stats["dcache_prefetch_same_line_train"],
+        "dcache_prefetch_store_ignored": stats["dcache_prefetch_store_ignored"],
         "theoretical_amat_cycles": amat, "ignored_accesses": stats["ignored_accesses"],
     }
 
@@ -546,15 +682,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--l2-policy", choices=("lru", "tree-plru", "srrip", "drrip"),
                         default="tree-plru")
     parser.add_argument("--prefetcher",
-                        choices=("none", "stream", "stride", "icache-next-line-l2"),
+                        choices=("none", "stream", "stride", "icache-next-line-l2",
+                                 "dcache-next-line-l2", "dcache-pc-stride-l2",
+                                 "dcache-stream-l2"),
                         default="none")
     parser.add_argument("--prefetch-insertion", choices=("normal", "distant"), default="distant")
+    parser.add_argument("--dcache-prefetch-entries", type=int, choices=(16, 32, 64), default=32)
+    parser.add_argument("--dcache-prefetch-distance", type=int, choices=(1, 2, 4, 8), default=1)
+    parser.add_argument("--l2-prefetch-latency", type=int, default=40)
     args = parser.parse_args(argv)
     accesses = list(read_trace(args.trace))
     configs = scan_configs() if args.scan else (Config(
         args.capacity_kib * 1024, args.ways, args.line_size, args.policy,
         args.victim_entries, args.l2_kib * 1024, args.l2_ways,
-        args.l2_policy, args.prefetcher, args.prefetch_insertion),)
+        args.l2_policy, args.prefetcher, args.prefetch_insertion,
+        args.dcache_prefetch_entries, args.dcache_prefetch_distance,
+        args.l2_prefetch_latency),)
     results = [run_model(accesses, config) for config in configs]
     json.dump(results if args.scan else results[0], sys.stdout, indent=2, sort_keys=True)
     print()
