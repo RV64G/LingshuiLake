@@ -815,7 +815,6 @@ always @(posedge clk) begin
             mshr_writeback_done <= dcache_writeback_buffer_enabled
                                  || !selected_victim_dirty;
             mshr_received_mask <= 4'b0;
-            mshr_refill_data <= 128'b0;
             mshr_critical_offset <= rq_offset[3:2];
             mshr_request_generation <= rq_generation;
             mshr_response_alive <= rq_response_alive && !request_kill_match;

@@ -107,3 +107,39 @@ M18 决策为 **C：只保留文档**。理论上的上界是去掉一个已经�
 
 下一阶段进入 M19，定义 banked DCache 和未来双 AGU/LSQ 的双请求边界；当前单 LSU
 不强行构造第二个功能请求。
+
+## 最终门禁中的时序修复
+
+2026-07-20 在 M0-M19 与未来接口均完成后，用当前默认宏从头执行
+`synth_1 -> impl_1 -> write_bitstream`。修复前 bitstream 虽生成成功，但全设计和 CPU
+时钟域 WNS 均为 `-0.333 ns`，TNS 为 `-27.574 ns`，158 个 setup endpoint 违例；最差
+路径从 DCache TAGV RAM 输出进入 `mshr_refill_data_reg[*]/CE`。根因是分配 MSHR 时
+无条件执行 `mshr_refill_data <= 128'b0`，使 lookup miss/tag 结果控制整个 128-bit
+refill buffer 的写使能。
+
+最终版本删除了这次分配时清零，但保留 reset 清零。该修改不改变功能或 cycle：
+
+- 分配时 `mshr_received_mask` 仍清零，未收到的 word 不会参与 critical response 或安装；
+- 四个 refill beat 分别覆盖对应 32-bit word，整行安装只在四位 mask 全部有效后发生；
+- dirty victim、early restart、kill、response identity 和 install 条件均未改变；
+- 因而不存在读取旧 refill word、部分旧数据安装或多响应的新路径。
+
+修复后重新完整布局布线，正式性能工程全设计和 CPU 时钟域均为 WNS/WHS
+`+0.329/+0.053 ns`，TNS/THS 均为 0；最差 Cache 路径变为 TAGV 到
+`mshr_critical_data_reg[10]/CE`，仍有 `+0.329 ns`。资源为 32,386 Slice LUT、
+27,949 Slice Register、4.5 Block RAM Tile、8 DSP。bitstream SHA-256 为
+`847bfb0ac1b7c7b0ceede4ca528e2bf5b648be53ac896f958a54620159deb179`。
+
+当前 RTL 的最终默认配置门禁结果如下：
+
+| 门禁 | 结果 |
+| --- | --- |
+| Verilator/CPU_2CMT | 构建通过；10/10 direct Difftest 全部 syscall 正常结束 |
+| standalone | Dhrystone 全部校验值正确；CoreMark 10 iterations CRC 正确；stream_copy、inner_product、lookup_table、fireye_D1 自校验通过 |
+| nscscc_func | 独立 `RUN_FUNC_TEST` bitstream，上板返回 `3a00003a`，58/58 |
+| nscscc_perf | 同一默认 bitstream 两遍均 20/20；CPU count 总和为 999,411,378 和 1,000,993,503 |
+| 相对 M0 | 两遍均值较 M0 CPU count 总和增加 0.082%，小于同 bitstream 两遍 0.158% 波动，判定为噪声内 |
+| Linux | 当前 RTL 重新生成 40 MHz `system_run` bit；WNS/WHS `+0.300/+0.054 ns`；上板启动 Linux 5.14 到 `/ #`，无 panic |
+
+该修复只恢复时序收敛，不记作固定 60 MHz 性能收益，也不改变 way prediction 的 C 类
+结论。它消除了无功能价值的宽控制路径，是当前默认版本必须保留的实现修正。
