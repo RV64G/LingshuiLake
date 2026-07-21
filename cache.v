@@ -382,12 +382,12 @@ wire        need_write_back;
 wire        lfsr_en;
 wire        random_way;
 wire        replace_way;
+`ifdef MYCPU_ENABLE_EXACT_LRU
 reg [255:0] lru_mru_way;
-
-`ifdef MYCPU_DISABLE_EXACT_LRU
-wire exact_lru_enabled = 1'b0;
-`else
 wire exact_lru_enabled = 1'b1;
+`else
+wire [255:0] lru_mru_way = 256'b0;
+wire exact_lru_enabled = 1'b0;
 `endif
 reg  [ 3:0] refill_bank_we;
 wire [31:0] refill_wdata_wr;
@@ -1284,6 +1284,7 @@ always @(posedge clk) begin
     end
 end
 
+`ifdef MYCPU_ENABLE_EXACT_LRU
 always @(posedge clk) begin
     if (reset) begin
         lru_mru_way <= 256'b0;
@@ -1298,6 +1299,7 @@ always @(posedge clk) begin
         lru_mru_way[rq_index] <= way1_hit;
     end
 end
+`endif
 
 
 //miss & PREINV

@@ -27,7 +27,8 @@ M10 使用默认 M8 RTL 采集 10 项 direct 的独立 ICache/DCache JSONL。ICa
 
 ## Exact LRU RTL A/B
 
-2-way exact LRU 每 set 保存 1-bit MRU，普通 hit、hit-under-miss 和 refill install 更新；两 way 都 valid 时选择非 MRU way。`MYCPU_DISABLE_EXACT_LRU` 恢复 random，默认启用 exact LRU。
+2-way exact LRU 每 set 保存 1-bit MRU，普通 hit、hit-under-miss 和 refill install 更新；两 way 都 valid 时选择非 MRU way。该结构归为 B 类，定义
+`MYCPU_ENABLE_EXACT_LRU` 时启用；默认使用 random，且不生成 MRU 状态和更新逻辑。
 
 开关版定向测试、lint 和强制重编译后的 10 项 direct Difftest 均通过：
 
@@ -45,4 +46,31 @@ M10 使用默认 M8 RTL 采集 10 项 direct 的独立 ICache/DCache JSONL。ICa
 | func_advance | 6,774 | 6,774 | 0 |
 | **合计** | **6,090,561** | **6,086,288** | **-4,273** |
 
-direct 总周期改善约 0.0702%，没有单项回退，因此默认保留。该收益仍很小，正式 nscscc_perf、板级多遍、BRAM/FF 和 routed timing 留待最终门禁；若 exact LRU 的 WNS/资源成本抵消固定频率收益，可用关闭宏恢复 random。
+direct 总周期改善约 0.0702%，没有单项回退，但正式 20 项独立 A/B 的几何收益为
+`-0.068782%`，并出现 stringsearch `-0.613042%` 的单项回退，未达到 A 类门槛。
+因此保留完整 RTL 和定向测试供未来更高 miss 压力配置使用，当前默认关闭并恢复 random。
+
+## 默认关闭落地门禁
+
+默认构建和定义 `MYCPU_ENABLE_EXACT_LRU` 的构建均通过定向测试与完整 Verilator
+lint；默认构建不生成 `lru_mru_way` 寄存器和更新块，层次探针只保留常量 0，用于证明
+宏关闭行为。CPU_2CMT=y 构建和 10/10 direct Difftest 均通过。默认 random 的 direct
+总周期为 `6,090,587`，上一提交 exact LRU 为 `6,086,313`，random 多 `4,274`
+周期（约 `0.0702%`），与前述定向 A/B 结论一致，但不改变正式板级分类。
+
+Dhrystone 为 46,882 runs/s、16,027,850 cycles、5,368,996 instructions、IPC
+`0.334979`；CoreMark 10 iterations 为 196.890625 Iter/s，CRC
+`e714/1fd7/8e3a/fcaf` 正确，11,696,473 cycles、5,063,519 instructions、IPC
+`0.432910`。stream_copy 到达结束 PC，inner_product、lookup_table、fireye_D1 均 PASS。
+
+官方功能 bitstream 上板返回 `3a00003a`，即 nscscc_func 58/58；其 SHA-256 为
+`39487bed20032c4dabf369f0b652a1780b80b7a9c53afc1dd15c6a505340eddd`。正式性能同一
+bitstream 两遍均为 20/20，CPU count 总和为 `998,934,471`、`1,000,677,092`，自身
+逐项几何波动 `0.063254%`。两遍均值相对上一提交改善 `0.043001%`，仍处于噪声内，
+结论为没有可证明的提升或回退。
+
+固定 60 MHz routed 实现为 30,864 LUT、27,154 FF、4.5 BRAM、8 DSP；全设计
+WNS/WHS `+0.695/+0.050 ns`，CPU 时钟域 `+0.695/+0.069 ns`。Linux 工程
+WNS/WHS `+0.404/+0.051 ns`，bitstream SHA-256 为
+`9ce8a6f8db07756b9c938fafa59525095c3d7005e40f94d4126de35a88aa27dc`；上板启动
+Linux 5.14 到 `/ #`，串口日志无 panic。以上结果满足 B 类默认关闭门禁。

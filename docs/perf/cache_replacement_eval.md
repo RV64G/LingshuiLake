@@ -2,7 +2,8 @@
 
 ## 实现
 
-L1 保持 M10 的层级匹配策略：2-way 使用 exact LRU，random 由 `MYCPU_DISABLE_EXACT_LRU` 恢复。M13 不为 2-way L1 增加 SRRIP/DRRIP 元数据。
+L1 保留 M10 的 2-way exact LRU 实验结构，定义 `MYCPU_ENABLE_EXACT_LRU` 时启用；
+默认使用 random。M13 不为 2-way L1 增加 SRRIP/DRRIP 元数据。
 
 统一 L2 默认使用 Tree-PLRU。实验配置为：
 

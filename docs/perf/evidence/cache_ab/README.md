@@ -92,3 +92,21 @@ count 均非零，CPU count 总和为 `999,389,445`。
 31,633 LUT、27,653 FF、4.5 BRAM、8 DSP；全设计 WNS/WHS 为
 `+0.529/+0.051 ns`，CPU 时钟域为 `+0.529/+0.054 ns`。相对上一版减少 238 LUT 和
 156 FF，证明默认关闭后 buffer 状态和数据通路已被综合裁剪。
+
+## Exact LRU 默认关闭落地
+
+`exact_lru_default_off_run1.csv` 和 `exact_lru_default_off_run2.csv` 是继续默认关闭前三项
+特性的基础上，将 exact LRU 改为 `MYCPU_ENABLE_EXACT_LRU` 显式开启后、不定义任何特性
+宏生成的同一 bitstream 两遍正式结果。两遍均为 20/20，CPU count 总和分别为
+`998,934,471` 和 `1,000,677,092`，逐项几何波动为 `0.063254%`。
+
+两遍均值相对上一提交 `writeback_buffer_default_off_run1.csv` 逐项几何改善
+`0.043001%`，相对旧 exact-LRU-off 两遍均值改善 `0.017753%`；两者都没有超过本版
+自身波动，不能声明性能提升。第二遍 stringsearch 的 SoC count 探针读回 0，但正确标志
+为 1、CPU count 有效，故只排除该项 SoC count，不影响 CPU count 对比和 20/20 结论。
+
+固定 60 MHz 实现结果为 30,864 LUT、27,154 FF、4.5 BRAM、8 DSP；全设计
+WNS/WHS 为 `+0.695/+0.050 ns`，CPU 时钟域为 `+0.695/+0.069 ns`。相对上一版减少
+769 LUT 和 499 FF，证明默认构建中 256-bit MRU 状态及其更新、选择逻辑已被综合裁剪。
+性能 bitstream SHA-256 为
+`0f26f0617025aaf51606f34341ffd3cb53dd41143aa777b35aac7b9aa6b90b1d`。
