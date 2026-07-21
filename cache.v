@@ -206,10 +206,10 @@ reg         eviction_buffer_maint;
 reg  [31:0] eviction_buffer_addr;
 reg [127:0] eviction_buffer_data;
 
-`ifdef MYCPU_DISABLE_DCACHE_WRITEBACK_BUFFER
-wire dcache_writeback_buffer_enabled = 1'b0;
-`else
+`ifdef MYCPU_ENABLE_DCACHE_WRITEBACK_BUFFER
 wire dcache_writeback_buffer_enabled = !IS_ICACHE;
+`else
+wire dcache_writeback_buffer_enabled = 1'b0;
 `endif
 
 reg         hum_probe_valid;
@@ -531,10 +531,12 @@ always @(*) begin
         end
         REPLACE:begin
             // REPLACE拍真正发出脏行写回请求；rd_req_r在时序块里拉起，下一拍读缺失行。
+            // 无writeback buffer时先完成写请求握手，再单独发refill读，避免共享
+            // rd_rdy被同拍的ICache事务误认为本次DCache AR已被接收。
             // Bug6 fix: removed "|| ret_valid" — phantom ret_valid from duplicate
             // AXI requests (caused by rd_req_r persisting across REPLACE→REFILL)
             // could trigger premature REFILL without sending a real read request.
-            if(rd_rdy) begin
+            if(replace_read_can_issue && rd_rdy) begin
                 main_next_state  = REFILL;
             end
         end
@@ -1331,10 +1333,7 @@ wire         selected_victim_dirty_current = replace_way
                                                 && (crt_d1_out || pending_way1_dirty))
                                              : (crt_tagv0_out[20]
                                                 && (crt_d0_out || pending_way0_dirty));
-wire         selected_victim_dirty_legacy = replace_way ? way1_dirty : way0_dirty;
-wire         selected_victim_dirty = dcache_writeback_buffer_enabled
-                                   ? selected_victim_dirty_current
-                                   : selected_victim_dirty_legacy;
+wire         selected_victim_dirty = selected_victim_dirty_current;
 wire [31:0]  selected_victim_addr = replace_way
                                    ? {way1_tag_eff, rq_index, 4'b0}
                                    : {way0_tag_eff, rq_index, 4'b0};
@@ -1352,7 +1351,10 @@ wire preinv_needs_wb = (main_state == PREINV) && (cacop_tlb_inv_dirty || cacop_d
 assign need_write_back = miss_needs_wb || preinv_needs_wb;
 
 // REPLACE/INV: issue AXI write for dirty eviction/invalidation
-wire replace_needs_wr = (main_state == REPLACE) & mshr_victim_dirty;
+wire replace_read_can_issue = dcache_writeback_buffer_enabled
+                            || !mshr_victim_dirty || mshr_writeback_done;
+wire replace_needs_wr = (main_state == REPLACE) & mshr_victim_dirty
+                      & !mshr_writeback_done;
 wire inv_needs_wr     = (main_state == INV) && (cacop_tlb_inv_dirty || cacop_dir_inv_dirty);
 wire preinv_can_advance = !dcache_writeback_buffer_enabled || !cacop_dirty
                         || !eviction_buffer_valid;
@@ -2061,7 +2063,7 @@ assign wr_data = (dcache_writeback_buffer_enabled && eviction_buffer_valid)
                                                  : 128'b0;
 
 //refill
-assign rd_req  = rd_req_r && !mshr_refill_ar_sent;
+assign rd_req  = rd_req_r && !mshr_refill_ar_sent && replace_read_can_issue;
 assign rd_addr = {mshr_line_addr, 4'b0};
 
 // Byte-enable merge: blend CPU write data with AXI refill data per wstrb bits

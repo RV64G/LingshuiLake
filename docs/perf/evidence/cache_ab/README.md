@@ -78,3 +78,17 @@ hit-under-miss 开关改为 `MYCPU_ENABLE_DCACHE_HIT_UNDER_MISS` 后、不定义
 改善 `0.046383%`，均未超过旧关闭配置两遍间 `0.106165%` 的几何波动。该次测量只
 证明默认行为性能等价，不构成性能提升声明。实现结果为 31,871 LUT、27,809 FF、
 4.5 BRAM、8 DSP，WNS/WHS 为 `+0.245/+0.051 ns`。
+
+## Writeback buffer 默认关闭落地
+
+`writeback_buffer_default_off_run1.csv` 是在 early restart 和 hit-under-miss 已默认关闭的
+基础上，将 writeback buffer 开关改为 `MYCPU_ENABLE_DCACHE_WRITEBACK_BUFFER` 后、不定义
+任何特性宏重新生成 bitstream 的一次正式结果。20 个 `correct_flag` 均为 1，SoC 与 CPU
+count 均非零，CPU count 总和为 `999,389,445`。
+
+相对上一提交逐项几何回退 `0.035542%`；相对本目录旧 writeback-buffer-off 两遍均值逐项
+几何改善 `0.015055%`，旧关闭配置两遍之间的几何波动为 `0.036841%`。两个差值都没有
+超出该波动，因而只证明默认行为性能等价，不能声明提升或回退。固定 60 MHz 实现结果为
+31,633 LUT、27,653 FF、4.5 BRAM、8 DSP；全设计 WNS/WHS 为
+`+0.529/+0.051 ns`，CPU 时钟域为 `+0.529/+0.054 ns`。相对上一版减少 238 LUT 和
+156 FF，证明默认关闭后 buffer 状态和数据通路已被综合裁剪。
