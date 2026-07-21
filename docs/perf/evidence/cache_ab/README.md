@@ -1,0 +1,56 @@
+# Cache 默认特性独立 A/B 证据
+
+## 测试边界
+
+- 源码：`7eb1489 消除MSHR回填缓冲冗余清零路径`。
+- 固定 60 MHz，使用同一份 `nscscc_perf/obj/allbench/inst_data.bin`。
+- 默认开启版及每个独立关闭版均从头综合、布局布线并生成独立 bitstream。
+- 每个 bitstream 连续上板两遍，每遍 20 项的 `correct_flag` 均为 1。
+- CSV 行顺序为 bitcount、bubble_sort、coremark、crc32、dhrystone、
+  quick_sort、select_sort、sha、stream_copy、stringsearch、fireye_A0、
+  fireye_B2、fireye_C0、fireye_D1、fireye_I2、inner_product、lookup_table、
+  loop_induction、my_memcmp、minmax_sequence。
+
+CSV 中 count 为十六进制原始值。下表“总和差”按两遍 CPU count 总和的均值计算，
+`(关闭均值 - 默认开启均值) / 默认开启均值`；负值表示关闭版 count 更低。
+“开启几何收益”按 20 个测试两遍均值逐项计算 `geo(关闭/开启)-1`，正值才表示
+开启特性改善性能。
+
+## 正式性能结果
+
+| 配置 | 第一遍 CPU 总和 | 第二遍 CPU 总和 | 自身波动 | 相对默认总和差 | 开启几何收益 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 默认四项开启 | 999,411,378 | 1,000,993,503 | 0.1582% | 0 | - |
+| 关闭 early restart | 999,399,975 | 1,000,306,884 | 0.0907% | -0.0349% | -0.039554% |
+| 关闭 hit-under-miss | 1,000,608,543 | 999,006,162 | 0.1603% | -0.0395% | -0.032736% |
+| 关闭 writeback buffer | 999,730,638 | 999,415,233 | 0.0316% | -0.0629% | -0.028507% |
+| 关闭 exact LRU | 999,469,949 | 999,562,736 | 0.0093% | -0.0686% | -0.068782% |
+
+四个开启特性的几何平均收益均为负。单项最差回退分别为 early restart 的
+fireye_D1 `-0.509084%`、hit-under-miss 的 fireye_D1 `-0.507431%`、writeback
+buffer 的 lookup_table `-0.309229%`、exact LRU 的 stringsearch `-0.613042%`。
+因此没有任何一项满足“A 类收益超过自身重复运行波动且无不可接受单项回退”。
+
+## 时序、资源与身份
+
+| 配置 | WNS/WHS (ns) | LUT | FF | BRAM | DSP | bitstream SHA-256 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 默认四项开启 | +0.329/+0.053 | 32,386 | 27,949 | 4.5 | 8 | `847bfb0ac1b7c7b0ceede4ca528e2bf5b648be53ac896f958a54620159deb179` |
+| 关闭 early restart | +0.174/+0.053 | 32,338 | 27,915 | 4.5 | 8 | `3622864ee313cc3d55434d337a8d605af3ecc12806dfcb75949a21cccaa477c2` |
+| 关闭 hit-under-miss | +0.122/+0.051 | 31,871 | 27,844 | 4.5 | 8 | `4a54010ac88f4795bb0c438146960c71f5a0a9c3fd5789ebc93473feeb988a0b` |
+| 关闭 writeback buffer | +0.463/+0.053 | 32,216 | 27,792 | 4.5 | 8 | `e1357488e343944af95560de557eb035b4c782e76cc4d42d13aa48faa04c9be8` |
+| 关闭 exact LRU | +0.223/+0.042 | 31,379 | 27,450 | 4.5 | 8 | `a8836c934e862e880b471090846e42ae48d7acc03a7441c5741d8906db163388` |
+
+所有配置均满足全设计 setup/hold。关闭四项分别减少 48/34、515/105、170/157、
+1007/499 个 LUT/FF；writeback buffer 和 exact LRU 关闭版还具有更大的 setup 裕量。
+
+## 阶段决策
+
+early restart、hit-under-one-miss、writeback buffer 和 exact LRU 的 RTL、身份语义和
+定向测试仍对未来乱序、多访存并行或更高 miss 压力有价值，但当前顺序双发正式负载
+无法证明收益。四项均从 A 类候选降为 B 类候选：后续逐项改用独立
+`MYCPU_ENABLE_<FEATURE>` 宏，默认关闭，并逐版验证默认行为及综合裁剪。
+
+本目录的十份 CSV 是原始上板证据。本阶段只完成分类所需的独立 20/20 双遍、时序和
+资源对比；B 类最终门禁中的 10/10、Dhrystone/CoreMark、58/58 和 Linux 证据将在
+各默认关闭版本及最终默认配置中继续补齐，不能由本表替代。
