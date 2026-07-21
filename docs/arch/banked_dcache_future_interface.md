@@ -26,7 +26,7 @@ byte mask = wstrb[3:0]
 `cache_bank_mapping_tb.sv` 用四个不同 refill word 安装同一 line，验证 offset
 `0/4/8/c` 分别返回 bank `0/1/2/3`；随后分别执行 full-word、低两 byte、byte2、
 byte0+byte3 写入并逐 bank 读回，确认 byte mask 和邻 bank 不串扰。默认配置以及定义
-`MYCPU_DISABLE_DCACHE_HIT_UNDER_MISS` 的逐 beat 安装配置均通过，Verilator 输出：
+`MYCPU_ENABLE_DCACHE_HIT_UNDER_MISS` 的整行安装配置均通过，Verilator 输出：
 
 ```text
 CACHE_BANK_MAPPING_PASS

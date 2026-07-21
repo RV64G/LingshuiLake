@@ -269,10 +269,10 @@ wire dcache_secondary_merge_enabled = !IS_ICACHE;
 wire dcache_secondary_merge_enabled = 1'b0;
 `endif
 
-`ifdef MYCPU_DISABLE_DCACHE_HIT_UNDER_MISS
-wire dcache_hit_under_miss_enabled = 1'b0;
-`else
+`ifdef MYCPU_ENABLE_DCACHE_HIT_UNDER_MISS
 wire dcache_hit_under_miss_enabled = !IS_ICACHE;
+`else
+wire dcache_hit_under_miss_enabled = 1'b0;
 `endif
 
 `ifdef MYCPU_ENABLE_DCACHE_EARLY_RESTART

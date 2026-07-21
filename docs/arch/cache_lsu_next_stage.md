@@ -112,9 +112,9 @@ fill identity 与 response identity 必须分开：generation 被 kill 后 refil
 5. 加 different-set hit-under-miss，作为第二个独立开关 A/B；
 6. 每步完成 10/10、58/58、20/20 双遍、双 bitstream、timing/resource、Linux `/ #`。
 
-early restart 使用默认关闭的 `MYCPU_ENABLE_DCACHE_EARLY_RESTART`；hit-under-miss
-暂仍使用 `MYCPU_DISABLE_DCACHE_HIT_UNDER_MISS`。两项行为保持独立开关，避免绑定为
-不可归因配置。
+early restart 和 hit-under-miss 分别使用默认关闭的
+`MYCPU_ENABLE_DCACHE_EARLY_RESTART`、`MYCPU_ENABLE_DCACHE_HIT_UNDER_MISS`。
+两项行为保持独立开关，避免绑定为不可归因配置。
 
 ## 时序门禁
 

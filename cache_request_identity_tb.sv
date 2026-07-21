@@ -202,7 +202,7 @@ initial begin
     if (rdata != 32'h55555555)
         $fatal(1, "early restart returned %08x instead of critical word", rdata);
 
-`ifndef MYCPU_DISABLE_DCACHE_HIT_UNDER_MISS
+`ifdef MYCPU_ENABLE_DCACHE_HIT_UNDER_MISS
     index = 8'h00;
     tag = 20'h99999;
     offset = 4'h0;

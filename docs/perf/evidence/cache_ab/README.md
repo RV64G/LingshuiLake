@@ -66,3 +66,15 @@ early restart、hit-under-one-miss、writeback buffer 和 exact LRU 的 RTL、�
 该 CSV 第 12 行的 SoC count 探针读回 0，但 CPU count 有效。它只用于证明当前默认
 源码 20/20 正确和记录 CPU count，不参与 SoC count 统计；前述独立 A/B 结论仍只取
 十份双遍 CSV，不受这一采样异常影响。
+
+## Hit-under-miss 默认关闭落地
+
+`hit_under_miss_default_off_run1.csv` 是在 early restart 已默认关闭的基础上，将
+hit-under-miss 开关改为 `MYCPU_ENABLE_DCACHE_HIT_UNDER_MISS` 后、不定义任何特性宏
+重新生成 bitstream 的一次正式结果。20 个 `correct_flag` 均为 1，CPU count 总和为
+`998,996,118`，SoC 与 CPU count 均非零。
+
+相对上一提交逐项几何改善 `0.031710%`，相对本目录旧 hit-under-miss-off 两遍均值
+改善 `0.046383%`，均未超过旧关闭配置两遍间 `0.106165%` 的几何波动。该次测量只
+证明默认行为性能等价，不构成性能提升声明。实现结果为 31,871 LUT、27,809 FF、
+4.5 BRAM、8 DSP，WNS/WHS 为 `+0.245/+0.051 ns`。
