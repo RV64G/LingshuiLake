@@ -193,7 +193,7 @@ initial begin
     tick();
     rd_rdy = 1'b0;
     send_beat(32'h55555555, 1'b0);
-`ifdef MYCPU_DISABLE_DCACHE_EARLY_RESTART
+`ifndef MYCPU_ENABLE_DCACHE_EARLY_RESTART
     if (cpu_data_ok)
         $fatal(1, "disabled early restart responded on critical beat");
 `else
@@ -233,7 +233,7 @@ initial begin
 `endif
 `endif
 
-`ifdef MYCPU_DISABLE_DCACHE_EARLY_RESTART
+`ifndef MYCPU_ENABLE_DCACHE_EARLY_RESTART
     send_beat(32'h66666666, 1'b0);
 `else
 `ifdef MYCPU_ENABLE_DCACHE_MISS_MERGE
@@ -283,7 +283,7 @@ initial begin
     send_beat(32'h77777777, 1'b0);
     send_beat(32'h88888888, 1'b1);
 
-`ifdef MYCPU_DISABLE_DCACHE_EARLY_RESTART
+`ifndef MYCPU_ENABLE_DCACHE_EARLY_RESTART
     saw_cpu_response = cpu_data_ok;
     response_data = rdata;
     repeat (8) begin

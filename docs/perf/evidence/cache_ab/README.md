@@ -54,3 +54,15 @@ early restart、hit-under-one-miss、writeback buffer 和 exact LRU 的 RTL、�
 本目录的十份 CSV 是原始上板证据。本阶段只完成分类所需的独立 20/20 双遍、时序和
 资源对比；B 类最终门禁中的 10/10、Dhrystone/CoreMark、58/58 和 Linux 证据将在
 各默认关闭版本及最终默认配置中继续补齐，不能由本表替代。
+
+## Early restart 默认关闭落地
+
+`early_restart_default_off_run1.csv` 是把开关改为
+`MYCPU_ENABLE_DCACHE_EARLY_RESTART` 后、不定义任何特性宏重新生成 bitstream 的
+一次 20/20 结果。20 个 `correct_flag` 均为 1，CPU count 总和为 `999,055,269`；
+相对本目录旧 early-restart-off 两遍均值逐项几何差为 `+0.007847%`，资源和 WNS/WHS
+也完全恢复为旧关闭版的 32,338 LUT、27,915 FF、`+0.174/+0.053 ns`。
+
+该 CSV 第 12 行的 SoC count 探针读回 0，但 CPU count 有效。它只用于证明当前默认
+源码 20/20 正确和记录 CPU count，不参与 SoC count 统计；前述独立 A/B 结论仍只取
+十份双遍 CSV，不受这一采样异常影响。

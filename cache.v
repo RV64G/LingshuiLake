@@ -275,10 +275,10 @@ wire dcache_hit_under_miss_enabled = 1'b0;
 wire dcache_hit_under_miss_enabled = !IS_ICACHE;
 `endif
 
-`ifdef MYCPU_DISABLE_DCACHE_EARLY_RESTART
-wire dcache_early_restart_enabled = 1'b0;
-`else
+`ifdef MYCPU_ENABLE_DCACHE_EARLY_RESTART
 wire dcache_early_restart_enabled = !IS_ICACHE;
+`else
+wire dcache_early_restart_enabled = 1'b0;
 `endif
 
 wire hum_probe_candidate;
