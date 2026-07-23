@@ -24,7 +24,7 @@ module core_cache_wrap(
     input  wire        data_sram_addr_ok,
     input  wire        data_sram_data_ok,
 
-    // Unified L2 maintenance sideband. Only level/type 2 CACOP uses it.
+    // Unified L2 maintenance sideband.
     output wire        l2_cacop_valid,
     output wire [ 1:0] l2_cacop_op,
     output wire [31:0] l2_cacop_addr,
@@ -114,6 +114,12 @@ wire [ 1:0]  cacop_op;
 wire         cacop_is_icache_f;
 wire         cacop_is_dcache_f;
 wire         cacop_is_l2_f;
+reg          l2_cacop_pending;
+reg  [ 1:0]  l2_cacop_op_r;
+reg  [31:0]  l2_cacop_addr_r;
+reg          l2_cacop_queued_r;
+reg  [ 1:0]  cacop_op_accepted_r;
+reg  [31:0]  cacop_addr_accepted_r;
 reg          icache_cacop_accepted;
 reg          dcache_cacop_accepted;
 reg          l2_cacop_accepted;
@@ -137,12 +143,47 @@ assign unsupported_cacop = cacop_valid_f & ~cacop_is_icache_f
                                          & ~cacop_is_l2_f;
 assign cacop_op = cacop_code_f[4:3];
 `ifdef MYCPU_ENABLE_L2_CACHE
-assign l2_cacop_valid = l2_cacop;
+assign l2_cacop_valid = l2_cacop_pending;
+wire l2_cacop_queue_ready = !l2_cacop_pending;
 `else
 assign l2_cacop_valid = 1'b0;
+wire l2_cacop_queue_ready = 1'b1;
 `endif
-assign l2_cacop_op = cacop_op;
-assign l2_cacop_addr = cpu_data_addr;
+assign l2_cacop_op = l2_cacop_op_r;
+assign l2_cacop_addr = l2_cacop_addr_r;
+`ifdef MYCPU_ENABLE_L2_CACHE
+wire cascade_l1_cacop_to_l2 = cacop_valid_r
+                            && dcache_cacop_accepted
+                            && cacop_l1_done_r
+                            && !l2_cacop_queued_r;
+`else
+wire cascade_l1_cacop_to_l2 = 1'b0;
+`endif
+
+always @(posedge clk) begin
+    if (!resetn) begin
+        l2_cacop_pending <= 1'b0;
+        l2_cacop_op_r <= 2'b0;
+        l2_cacop_addr_r <= 32'b0;
+        l2_cacop_queued_r <= 1'b0;
+    end else begin
+        if (l2_cacop_pending && l2_cacop_ready)
+            l2_cacop_pending <= 1'b0;
+        if (l2_cacop && l2_cacop_queue_ready) begin
+            l2_cacop_pending <= 1'b1;
+            l2_cacop_op_r <= cacop_op;
+            l2_cacop_addr_r <= cpu_data_addr;
+            l2_cacop_queued_r <= 1'b1;
+        end else if (cascade_l1_cacop_to_l2 && l2_cacop_queue_ready) begin
+            l2_cacop_pending <= 1'b1;
+            l2_cacop_op_r <= cacop_op_accepted_r;
+            l2_cacop_addr_r <= cacop_addr_accepted_r;
+            l2_cacop_queued_r <= 1'b1;
+        end
+        if (cacop_valid_r && cpu_data_data_ok)
+            l2_cacop_queued_r <= 1'b0;
+    end
+end
 
 always @(posedge clk) begin
     if(~resetn) begin
@@ -151,14 +192,23 @@ always @(posedge clk) begin
         l2_cacop_accepted          <= 1'b0;
         cacop_needs_l2_accepted    <= 1'b0;
         unsupported_cacop_accepted <= 1'b0;
+        cacop_op_accepted_r         <= 2'b0;
+        cacop_addr_accepted_r       <= 32'b0;
     end
     else if(cacop_valid_f & cpu_data_addr_ok) begin
         icache_cacop_accepted      <= cacop_is_icache_f;
         dcache_cacop_accepted      <= cacop_is_dcache_f;
         l2_cacop_accepted          <= cacop_is_l2_f;
-        cacop_needs_l2_accepted    <= cacop_is_l2_f;
+`ifdef MYCPU_ENABLE_L2_CACHE
+        cacop_needs_l2_accepted    <= cacop_is_dcache_f
+                                   | cacop_is_l2_f;
+`else
+        cacop_needs_l2_accepted    <= 1'b0;
+`endif
         unsupported_cacop_accepted <= ~cacop_is_icache_f & ~cacop_is_dcache_f
                                                            & ~cacop_is_l2_f;
+        cacop_op_accepted_r         <= cacop_op;
+        cacop_addr_accepted_r       <= cpu_data_addr;
     end
     else if(cacop_valid_r & cpu_data_data_ok) begin
         icache_cacop_accepted      <= 1'b0;
@@ -400,7 +450,7 @@ assign cached_cpu_data_req = dcache_cacop_any       ? 1'b0
 assign cpu_data_addr_ok = unsupported_cacop ? 1'b1
                         : icache_cacop      ? (~cacop_stall & cpu_inst_addr_ok_c)
                         : dcache_cacop      ? cpu_data_addr_ok_c
-                        : l2_cacop          ? l2_cacop_ready
+                        : l2_cacop          ? l2_cacop_queue_ready
                         : fresh_cached_can_enter ? cpu_data_addr_ok_c
                         : uncached_bus_req  ? data_sram_addr_ok
                                             : 1'b0;

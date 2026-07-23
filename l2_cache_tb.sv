@@ -48,6 +48,10 @@ wire [31:0] mem_wr_addr;
 wire [3:0] mem_wr_wstrb;
 wire [127:0] mem_wr_data;
 reg mem_wr_rdy = 1'b1;
+reg mem_data_addr_ok = 1'b0;
+reg mem_data_data_ok = 1'b0;
+wire uncached_addr_ok;
+wire uncached_data_ok;
 
 l2_cache #(.CAPACITY_BYTES(256)) dut (
     .clk(clk), .resetn(resetn),
@@ -67,8 +71,8 @@ l2_cache #(.CAPACITY_BYTES(256)) dut (
     .mem_ret_valid(mem_ret_valid), .mem_ret_last(mem_ret_last),
     .mem_ret_data(mem_ret_data), .mem_wr_len(mem_wr_len), .mem_wr_addr(mem_wr_addr),
     .mem_wr_wstrb(mem_wr_wstrb), .mem_wr_data(mem_wr_data), .mem_wr_rdy(mem_wr_rdy),
-    .mem_data_addr_ok(1'b0), .mem_data_data_ok(1'b0),
-    .uncached_addr_ok(), .uncached_data_ok()
+    .mem_data_addr_ok(mem_data_addr_ok), .mem_data_data_ok(mem_data_data_ok),
+    .uncached_addr_ok(uncached_addr_ok), .uncached_data_ok(uncached_data_ok)
 );
 
 integer read_count = 0;
@@ -78,6 +82,9 @@ integer read_beat = 0;
 reg read_active = 1'b0;
 reg [31:0] read_base = 32'b0;
 reg [7:0] read_len = 8'b0;
+reg [31:0] last_read_addr = 32'b0;
+reg [2:0] last_read_size = 3'b0;
+reg immediate_read_response = 1'b0;
 integer write_busy = 0;
 reg [31:0] last_write_addr = 32'b0;
 reg [127:0] last_write_data = 128'b0;
@@ -95,6 +102,8 @@ endfunction
 always @(posedge clk) begin
     mem_ret_valid <= 1'b0;
     mem_ret_last <= 1'b0;
+    mem_data_addr_ok <= 1'b0;
+    mem_data_data_ok <= 1'b0;
 
     if (!resetn) begin
         mem_rd_rdy <= 1'b0;
@@ -104,12 +113,21 @@ always @(posedge clk) begin
         mem_wr_rdy <= 1'b1;
         write_busy <= 0;
     end else begin
-        if (!read_active && mem_req && !mem_wr && !mem_rd_rdy) begin
+        if (immediate_read_response && mem_req && !mem_wr && mem_rd_rdy) begin
+            mem_data_addr_ok <= 1'b1;
+            last_read_addr <= mem_rd_addr;
+            last_read_size <= mem_rd_size;
+            read_count <= read_count + 1;
+            mem_rd_rdy <= 1'b0;
+        end else if (!read_active && mem_req && !mem_wr && !mem_rd_rdy) begin
             mem_rd_rdy <= 1'b1;
         end else if (!read_active && mem_req && !mem_wr && mem_rd_rdy) begin
             read_active <= 1'b1;
+            mem_data_addr_ok <= 1'b1;
             read_base <= mem_rd_addr;
             read_len <= mem_rd_len;
+            last_read_addr <= mem_rd_addr;
+            last_read_size <= mem_rd_size;
             read_delay <= 2;
             read_beat <= 0;
             read_count <= read_count + 1;
@@ -118,8 +136,10 @@ always @(posedge clk) begin
             read_delay <= read_delay - 1;
         end else if (read_active) begin
             mem_ret_valid <= 1'b1;
-            mem_ret_data <= memory_word(read_base, read_beat);
+            mem_ret_data <= read_len == 0 ? read_base + 32'h5100_0000
+                                          : memory_word(read_base, read_beat);
             mem_ret_last <= read_beat == read_len;
+            mem_data_data_ok <= read_beat == read_len;
             if (read_beat == read_len) begin
                 read_active <= 1'b0;
                 read_beat <= 0;
@@ -130,6 +150,7 @@ always @(posedge clk) begin
 
         if (mem_req && mem_wr && mem_wr_rdy) begin
             write_count <= write_count + 1;
+            mem_data_addr_ok <= 1'b1;
             last_write_addr <= mem_wr_addr;
             last_write_data <= mem_wr_data;
             last_write_len <= mem_wr_len;
@@ -140,6 +161,7 @@ always @(posedge clk) begin
             write_busy <= write_busy - 1;
         end else if (!mem_wr_rdy) begin
             mem_wr_rdy <= 1'b1;
+            mem_data_data_ok <= 1'b1;
         end
     end
 end
@@ -206,6 +228,34 @@ task automatic issue_data_read;
                 beat = beat + 1;
             end
         end
+    end
+endtask
+
+task automatic issue_immediate_data_read;
+    input [31:0] address;
+    output [31:0] word;
+    begin
+        immediate_read_response = 1'b1;
+        @(negedge clk);
+        data_rd_addr = address;
+        data_rd_len = 8'h00;
+        data_rd_size = 3'b000;
+        data_wr = 1'b0;
+        data_req = 1'b1;
+        while (!data_rd_rdy) @(negedge clk);
+        @(negedge clk);
+        data_req = 1'b0;
+        while (!(mem_req && !mem_wr && mem_rd_rdy)) @(negedge clk);
+        mem_ret_valid = 1'b1;
+        mem_ret_last = 1'b1;
+        mem_ret_data = address + 32'h5100_0000;
+        @(posedge clk);
+        @(negedge clk);
+        mem_ret_valid = 1'b0;
+        mem_ret_last = 1'b0;
+        immediate_read_response = 1'b0;
+        while (!data_valid) @(negedge clk);
+        word = data_data;
     end
 endtask
 
@@ -315,7 +365,7 @@ initial begin
 
     before_reads = read_count;
     issue_data_read(32'h1fe0_0003, 8'h00, line);
-    check_ok(read_count == before_reads + 1 && mem_rd_size == 3'b000,
+    check_ok(read_count == before_reads + 1 && last_read_size == 3'b000,
            "uncached byte read was not bypassed with original size");
 
     before_writes = write_count;
@@ -324,6 +374,22 @@ initial begin
     check_ok(last_write_addr == 32'h1fe0_0004 && last_write_len == 0
            && last_write_strb == 4'b0001 && last_write_data[31:0] == 32'h1234_5678,
            "uncached write payload changed");
+
+    before_reads = read_count;
+    issue_data_read(32'h1fe8_0000, 8'h00, line);
+    check_ok(last_read_addr == 32'h1fe8_0000 && last_read_size == 3'b000,
+           "first consecutive MMIO byte read changed address or size");
+    issue_data_read(32'h1fe8_0001, 8'h00, line2);
+    check_ok(read_count == before_reads + 2 && last_read_addr == 32'h1fe8_0001,
+           "second consecutive MMIO byte read was lost or replayed");
+    check_ok(line[31:0] != line2[31:0],
+           "consecutive MMIO byte reads reused a stale response");
+
+    before_reads = read_count;
+    issue_immediate_data_read(32'h1fe7_0100, line[31:0]);
+    check_ok(read_count == before_reads + 1
+             && line[31:0] == 32'h70e7_0100,
+             "same-cycle MMIO read response was lost");
 
     $display("PASS: l2_cache directed tests");
     $finish;

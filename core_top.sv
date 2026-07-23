@@ -1,5 +1,8 @@
 `timescale 1ns / 1ps
 `include "mycpu.h"
+`ifdef MYCPU_ENABLE_L2_CACHE
+`include "l2_cache.sv"
+`endif
 
 // myCPU 顶层：直接对接 chiplab 框架要求的 core_top 接口
 module core_top(

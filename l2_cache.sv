@@ -1,3 +1,6 @@
+`ifndef MYCPU_L2_CACHE_SV
+`define MYCPU_L2_CACHE_SV
+
 module l2_cache #(
     parameter integer CAPACITY_BYTES = 64 * 1024,
     parameter integer WAYS = 4,
@@ -108,14 +111,6 @@ localparam [2:0] WB_THEN_UC_READ  = 3'd4;
 reg [4:0] state;
 reg [INDEX_BITS-1:0] init_index;
 
-reg [TAG_BITS-1:0] tag_way0 [0:SETS-1];
-reg [TAG_BITS-1:0] tag_way1 [0:SETS-1];
-reg [TAG_BITS-1:0] tag_way2 [0:SETS-1];
-reg [TAG_BITS-1:0] tag_way3 [0:SETS-1];
-reg [127:0] data_way0 [0:SETS-1];
-reg [127:0] data_way1 [0:SETS-1];
-reg [127:0] data_way2 [0:SETS-1];
-reg [127:0] data_way3 [0:SETS-1];
 reg [3:0] valid_bits [0:SETS-1];
 reg [3:0] dirty_bits [0:SETS-1];
 reg [2:0] plru_bits [0:SETS-1];
@@ -123,14 +118,14 @@ reg [7:0] rrpv_bits [0:SETS-1];
 reg [9:0] drrip_psel;
 reg [4:0] brrip_counter;
 
-reg [TAG_BITS-1:0] tag_out0;
-reg [TAG_BITS-1:0] tag_out1;
-reg [TAG_BITS-1:0] tag_out2;
-reg [TAG_BITS-1:0] tag_out3;
-reg [127:0] data_out0;
-reg [127:0] data_out1;
-reg [127:0] data_out2;
-reg [127:0] data_out3;
+wire [TAG_BITS-1:0] tag_out0;
+wire [TAG_BITS-1:0] tag_out1;
+wire [TAG_BITS-1:0] tag_out2;
+wire [TAG_BITS-1:0] tag_out3;
+wire [127:0] data_out0;
+wire [127:0] data_out1;
+wire [127:0] data_out2;
+wire [127:0] data_out3;
 
 reg [31:0] req_addr;
 reg        req_source_data;
@@ -159,14 +154,45 @@ wire [TAG_BITS-1:0] req_tag = req_addr[31:INDEX_BITS+4];
 wire idle = state == S_IDLE;
 wire data_write_waiting = data_req && data_wr;
 wire data_read_waiting = data_req && !data_wr;
-wire accept_data_write = idle && !cacop_valid && data_write_waiting;
-wire accept_data_read = idle && !cacop_valid && !data_write_waiting && data_read_waiting;
-wire accept_inst_read = idle && !cacop_valid && !data_req && inst_req;
+wire data_write_is_mmio = data_write_waiting && data_wr_len == 8'h00
+                        && (data_wr_addr[31:16] == 16'h1fe7
+                            || data_wr_addr[31:16] == 16'h1fe8);
+wire data_read_is_mmio = data_read_waiting && data_rd_len == 8'h00
+                       && (data_rd_addr[31:16] == 16'h1fe7
+                           || data_rd_addr[31:16] == 16'h1fe8);
+reg direct_mmio_read_pending;
+reg direct_mmio_write_pending;
+reg direct_mmio_read_issued;
+reg direct_mmio_write_issued;
+reg [31:0] direct_mmio_read_addr;
+reg [2:0] direct_mmio_read_size;
+reg [31:0] direct_mmio_write_addr;
+reg [3:0] direct_mmio_write_wstrb;
+reg [127:0] direct_mmio_write_data;
+reg direct_mmio_read_response_valid;
+reg direct_mmio_read_response_last;
+reg [31:0] direct_mmio_read_response_data;
+reg direct_mmio_write_response_valid;
+wire direct_mmio_busy = direct_mmio_read_pending || direct_mmio_write_pending;
+wire direct_mmio_read_accept = idle && !direct_mmio_busy && !cacop_valid
+                             && data_read_is_mmio;
+wire direct_mmio_write_accept = idle && !direct_mmio_busy && !cacop_valid
+                              && data_write_is_mmio;
+wire direct_mmio_read_req = direct_mmio_read_pending && !direct_mmio_read_issued;
+wire direct_mmio_write_req = direct_mmio_write_pending && !direct_mmio_write_issued;
+wire direct_mmio_req = direct_mmio_read_req || direct_mmio_write_req;
+wire accept_data_write = idle && !direct_mmio_busy && !cacop_valid && data_write_waiting
+                       && !data_write_is_mmio;
+wire accept_data_read = idle && !direct_mmio_busy && !cacop_valid && !data_write_waiting
+                      && data_read_waiting && !data_read_is_mmio;
+wire accept_inst_read = idle && !direct_mmio_busy && !cacop_valid && !data_req && inst_req;
+reg cacop_ready_r;
 
-assign cacop_ready = idle;
-assign data_wr_rdy = idle && !cacop_valid;
-assign data_rd_rdy = idle && !cacop_valid && !data_write_waiting;
-assign inst_rd_rdy = idle && !cacop_valid && !data_req;
+assign cacop_ready = cacop_ready_r;
+assign data_wr_rdy = idle && !direct_mmio_busy && !cacop_valid;
+assign data_rd_rdy = idle && !direct_mmio_busy && !cacop_valid
+                   && !data_write_waiting;
+assign inst_rd_rdy = idle && !direct_mmio_busy && !cacop_valid && !data_req;
 assign inst_wr_rdy = 1'b1;
 
 wire [INDEX_BITS-1:0] incoming_index = cacop_valid ? cacop_addr[INDEX_BITS+3:4]
@@ -175,17 +201,32 @@ wire [INDEX_BITS-1:0] incoming_index = cacop_valid ? cacop_addr[INDEX_BITS+3:4]
                                                            : data_rd_addr[INDEX_BITS+3:4])
                                                 : inst_rd_addr[INDEX_BITS+3:4];
 wire [INDEX_BITS-1:0] array_read_index = idle ? incoming_index : req_index;
+reg line_write_enable;
+reg [INDEX_BITS-1:0] line_write_index;
+reg [1:0] line_write_way;
+reg [TAG_BITS-1:0] line_write_tag;
+reg [127:0] line_write_data;
 
-always @(posedge clk) begin
-    tag_out0  <= tag_way0[array_read_index];
-    tag_out1  <= tag_way1[array_read_index];
-    tag_out2  <= tag_way2[array_read_index];
-    tag_out3  <= tag_way3[array_read_index];
-    data_out0 <= data_way0[array_read_index];
-    data_out1 <= data_way1[array_read_index];
-    data_out2 <= data_way2[array_read_index];
-    data_out3 <= data_way3[array_read_index];
-end
+l2_way_array #(.DEPTH(SETS), .ADDR_BITS(INDEX_BITS), .TAG_BITS(TAG_BITS)) way_array0(
+    .clk(clk), .read_addr(array_read_index), .read_tag(tag_out0), .read_data(data_out0),
+    .write_enable(line_write_enable && line_write_way == 2'd0),
+    .write_addr(line_write_index), .write_tag(line_write_tag), .write_data(line_write_data)
+);
+l2_way_array #(.DEPTH(SETS), .ADDR_BITS(INDEX_BITS), .TAG_BITS(TAG_BITS)) way_array1(
+    .clk(clk), .read_addr(array_read_index), .read_tag(tag_out1), .read_data(data_out1),
+    .write_enable(line_write_enable && line_write_way == 2'd1),
+    .write_addr(line_write_index), .write_tag(line_write_tag), .write_data(line_write_data)
+);
+l2_way_array #(.DEPTH(SETS), .ADDR_BITS(INDEX_BITS), .TAG_BITS(TAG_BITS)) way_array2(
+    .clk(clk), .read_addr(array_read_index), .read_tag(tag_out2), .read_data(data_out2),
+    .write_enable(line_write_enable && line_write_way == 2'd2),
+    .write_addr(line_write_index), .write_tag(line_write_tag), .write_data(line_write_data)
+);
+l2_way_array #(.DEPTH(SETS), .ADDR_BITS(INDEX_BITS), .TAG_BITS(TAG_BITS)) way_array3(
+    .clk(clk), .read_addr(array_read_index), .read_tag(tag_out3), .read_data(data_out3),
+    .write_enable(line_write_enable && line_write_way == 2'd3),
+    .write_addr(line_write_index), .write_tag(line_write_tag), .write_data(line_write_data)
+);
 
 wire [3:0] lookup_hits = {valid_bits[req_index][3] && tag_out3 == req_tag,
                           valid_bits[req_index][2] && tag_out2 == req_tag,
@@ -281,19 +322,11 @@ function automatic [TAG_BITS-1:0] way_tag;
     end
 endfunction
 
-task automatic write_line;
+task automatic mark_line;
     input [INDEX_BITS-1:0] index;
     input [1:0] way;
-    input [TAG_BITS-1:0] tag_value;
-    input [127:0] line_value;
     input dirty_value;
     begin
-        case (way)
-            2'd0: begin tag_way0[index] <= tag_value; data_way0[index] <= line_value; end
-            2'd1: begin tag_way1[index] <= tag_value; data_way1[index] <= line_value; end
-            2'd2: begin tag_way2[index] <= tag_value; data_way2[index] <= line_value; end
-            default: begin tag_way3[index] <= tag_value; data_way3[index] <= line_value; end
-        endcase
         valid_bits[index][way] <= 1'b1;
         dirty_bits[index][way] <= dirty_value;
     end
@@ -357,30 +390,45 @@ endtask
 wire response_valid = state == S_RESPONSE;
 assign inst_ret_valid = response_valid && !req_source_data;
 assign data_ret_valid = (response_valid && req_source_data)
-                      || (state == S_UC_RD_WAIT && mem_ret_valid);
+                      || (state == S_UC_RD_WAIT && mem_ret_valid)
+                      || direct_mmio_read_response_valid;
 assign inst_ret_last = inst_ret_valid && response_beat == 2'd3;
 assign data_ret_last = (response_valid && req_source_data) ? response_beat == 2'd3
-                     : (state == S_UC_RD_WAIT) ? mem_ret_last : 1'b0;
+                     : (state == S_UC_RD_WAIT) ? mem_ret_last
+                     : direct_mmio_read_response_valid
+                       ? direct_mmio_read_response_last : 1'b0;
 assign inst_ret_data = response_line[response_beat*32 +: 32];
 assign data_ret_data = (response_valid && req_source_data)
                      ? response_line[response_beat*32 +: 32]
-                     : mem_ret_data;
+                     : direct_mmio_read_response_valid
+                       ? direct_mmio_read_response_data : mem_ret_data;
 
-assign mem_req = (state == S_MEM_WB_REQ) || (state == S_MEM_RD_REQ)
+assign mem_req = direct_mmio_req || (state == S_MEM_WB_REQ) || (state == S_MEM_RD_REQ)
               || (state == S_UC_RD_REQ) || (state == S_UC_WR_REQ);
-assign mem_wr = (state == S_MEM_WB_REQ) || (state == S_UC_WR_REQ);
-assign mem_rd_len = state == S_MEM_RD_REQ ? 8'h03 : 8'h00;
-assign mem_rd_addr = state == S_MEM_RD_REQ ? {req_addr[31:4], 4'b0} : req_addr;
-assign mem_rd_size = state == S_MEM_RD_REQ ? 3'b010 : uc_size;
-assign mem_wr_len = state == S_MEM_WB_REQ ? 8'h03 : 8'h00;
-assign mem_wr_addr = state == S_MEM_WB_REQ ? victim_addr : req_addr;
-assign mem_wr_wstrb = state == S_MEM_WB_REQ ? 4'hf : uc_wstrb;
-assign mem_wr_data = state == S_MEM_WB_REQ ? victim_data : {96'b0, uc_write_word};
+assign mem_wr = direct_mmio_write_req || (state == S_MEM_WB_REQ)
+              || (state == S_UC_WR_REQ);
+assign mem_rd_len = direct_mmio_read_req ? 8'h00
+                  : state == S_MEM_RD_REQ ? 8'h03 : 8'h00;
+assign mem_rd_addr = direct_mmio_read_req ? direct_mmio_read_addr
+                   : state == S_MEM_RD_REQ ? {req_addr[31:4], 4'b0} : req_addr;
+assign mem_rd_size = direct_mmio_read_req ? direct_mmio_read_size
+                   : state == S_MEM_RD_REQ ? 3'b010 : uc_size;
+assign mem_wr_len = direct_mmio_write_req ? 8'h00
+                  : state == S_MEM_WB_REQ ? 8'h03 : 8'h00;
+assign mem_wr_addr = direct_mmio_write_req ? direct_mmio_write_addr
+                   : state == S_MEM_WB_REQ ? victim_addr : req_addr;
+assign mem_wr_wstrb = direct_mmio_write_req ? direct_mmio_write_wstrb
+                    : state == S_MEM_WB_REQ ? 4'hf : uc_wstrb;
+assign mem_wr_data = direct_mmio_write_req ? direct_mmio_write_data
+                   : state == S_MEM_WB_REQ ? victim_data : {96'b0, uc_write_word};
 assign uncached_addr_ok = mem_data_addr_ok
-                        && (state == S_UC_RD_REQ || state == S_UC_RD_WAIT
+                        && (direct_mmio_read_pending || direct_mmio_write_pending
+                            || state == S_UC_RD_REQ || state == S_UC_RD_WAIT
                             || state == S_UC_WR_REQ || state == S_UC_WR_WAIT);
-assign uncached_data_ok = mem_data_data_ok
-                        && (state == S_UC_RD_WAIT || state == S_UC_WR_WAIT);
+assign uncached_data_ok = (mem_data_data_ok
+                        && (state == S_UC_RD_WAIT || state == S_UC_WR_WAIT))
+                        || direct_mmio_read_response_valid
+                        || direct_mmio_write_response_valid;
 
 wire [1:0] replacement_way = USE_RRIP
                            ? choose_rrip_victim(valid_bits[req_index], rrpv_bits[req_index])
@@ -395,19 +443,111 @@ wire maint_present = maint_hit_mode ? lookup_hit : valid_bits[req_index][maint_w
 wire maint_writeback = req_maint_op != 2'b00 && maint_present
                      && dirty_bits[req_index][maint_way];
 
+wire refill_complete = state == S_MEM_REFILL && mem_ret_valid
+                     && (mem_ret_last || refill_beat == 2'd3);
+reg [127:0] refill_complete_line;
+always @(*) begin
+    case (refill_beat)
+        2'd0: refill_complete_line = {96'b0, mem_ret_data};
+        2'd1: refill_complete_line = {64'b0, mem_ret_data, refill_line[31:0]};
+        2'd2: refill_complete_line = {32'b0, mem_ret_data, refill_line[63:0]};
+        default: refill_complete_line = {mem_ret_data, refill_line[95:0]};
+    endcase
+end
+
+always @(*) begin
+    line_write_enable = 1'b0;
+    line_write_index = req_index;
+    line_write_way = req_way;
+    line_write_tag = req_tag;
+    line_write_data = req_write_data;
+
+    if (state == S_LOOKUP && lookup_hit && req_is_writeback) begin
+        line_write_enable = 1'b1;
+        line_write_way = lookup_hit_way;
+    end else if (state == S_LOOKUP && !lookup_hit && !replacement_dirty
+                 && req_is_writeback) begin
+        line_write_enable = 1'b1;
+        line_write_way = replacement_way;
+    end else if (state == S_MEM_WB_WAIT && wb_seen_busy && mem_wr_rdy
+                 && wb_action == WB_THEN_INSTALL) begin
+        line_write_enable = 1'b1;
+    end else if (refill_complete) begin
+        line_write_enable = 1'b1;
+        line_write_data = refill_complete_line;
+    end
+end
+
 always @(posedge clk) begin
     if (!resetn) begin
         state <= S_INIT;
         init_index <= {INDEX_BITS{1'b0}};
+        cacop_ready_r <= 1'b0;
         cacop_done <= 1'b0;
         response_beat <= 2'b0;
         refill_beat <= 2'b0;
         wb_seen_busy <= 1'b0;
         req_replacement_full <= 1'b0;
+        direct_mmio_read_pending <= 1'b0;
+        direct_mmio_write_pending <= 1'b0;
+        direct_mmio_read_issued <= 1'b0;
+        direct_mmio_write_issued <= 1'b0;
+        direct_mmio_read_addr <= 32'b0;
+        direct_mmio_read_size <= 3'b0;
+        direct_mmio_write_addr <= 32'b0;
+        direct_mmio_write_wstrb <= 4'b0;
+        direct_mmio_write_data <= 128'b0;
+        direct_mmio_read_response_valid <= 1'b0;
+        direct_mmio_read_response_last <= 1'b0;
+        direct_mmio_read_response_data <= 32'b0;
+        direct_mmio_write_response_valid <= 1'b0;
         drrip_psel <= 10'd512;
         brrip_counter <= 5'd0;
     end else begin
         cacop_done <= 1'b0;
+        direct_mmio_read_response_valid <= 1'b0;
+        direct_mmio_write_response_valid <= 1'b0;
+        cacop_ready_r <= idle
+                      && !direct_mmio_busy
+                      && !(cacop_valid && cacop_ready_r)
+                      && !direct_mmio_read_accept
+                      && !direct_mmio_write_accept
+                      && !accept_data_write
+                      && !accept_data_read
+                      && !accept_inst_read;
+        if (direct_mmio_read_accept) begin
+            direct_mmio_read_pending <= 1'b1;
+            direct_mmio_read_issued <= 1'b0;
+            direct_mmio_read_addr <= data_rd_addr;
+            direct_mmio_read_size <= data_rd_size;
+        end else begin
+            if (direct_mmio_read_req && mem_rd_rdy)
+                direct_mmio_read_issued <= 1'b1;
+            if (direct_mmio_read_pending && mem_ret_valid) begin
+                direct_mmio_read_response_valid <= 1'b1;
+                direct_mmio_read_response_last <= mem_ret_last;
+                direct_mmio_read_response_data <= mem_ret_data;
+                if (mem_ret_last) begin
+                    direct_mmio_read_pending <= 1'b0;
+                    direct_mmio_read_issued <= 1'b0;
+                end
+            end
+        end
+        if (direct_mmio_write_accept) begin
+            direct_mmio_write_pending <= 1'b1;
+            direct_mmio_write_issued <= 1'b0;
+            direct_mmio_write_addr <= data_wr_addr;
+            direct_mmio_write_wstrb <= data_wr_wstrb;
+            direct_mmio_write_data <= data_wr_data;
+        end else begin
+            if (direct_mmio_write_req && mem_wr_rdy)
+                direct_mmio_write_issued <= 1'b1;
+            if (direct_mmio_write_pending && mem_data_data_ok) begin
+                direct_mmio_write_pending <= 1'b0;
+                direct_mmio_write_issued <= 1'b0;
+                direct_mmio_write_response_valid <= 1'b1;
+            end
+        end
         case (state)
             S_INIT: begin
                 valid_bits[init_index] <= 4'b0;
@@ -423,7 +563,7 @@ always @(posedge clk) begin
             end
 
             S_IDLE: begin
-                if (cacop_valid) begin
+                if (cacop_valid && cacop_ready_r) begin
                     req_addr <= cacop_addr;
                     req_maint_op <= cacop_op;
                     state <= S_MAINT_LOOKUP;
@@ -462,7 +602,7 @@ always @(posedge clk) begin
                 if (lookup_hit) begin
                     replacement_touch(req_index, lookup_hit_way);
                     if (req_is_writeback) begin
-                        write_line(req_index, lookup_hit_way, req_tag, req_write_data, 1'b1);
+                        mark_line(req_index, lookup_hit_way, 1'b1);
                         state <= S_IDLE;
                     end else begin
                         response_line <= way_data(lookup_hit_way);
@@ -478,7 +618,7 @@ always @(posedge clk) begin
                         wb_action <= req_is_writeback ? WB_THEN_INSTALL : WB_THEN_REFILL;
                         state <= S_MEM_WB_REQ;
                     end else if (req_is_writeback) begin
-                        write_line(req_index, replacement_way, req_tag, req_write_data, 1'b1);
+                        mark_line(req_index, replacement_way, 1'b1);
                         replacement_install(req_index, replacement_way,
                                             &valid_bits[req_index], 1'b1);
                         state <= S_IDLE;
@@ -512,7 +652,7 @@ always @(posedge clk) begin
                     if (wb_action == WB_THEN_REFILL) begin
                         state <= S_MEM_RD_REQ;
                     end else if (wb_action == WB_THEN_INSTALL) begin
-                        write_line(req_index, req_way, req_tag, req_write_data, 1'b1);
+                        mark_line(req_index, req_way, 1'b1);
                         replacement_install(req_index, req_way, req_replacement_full, 1'b1);
                         state <= S_IDLE;
                     end else if (wb_action == WB_THEN_UC_WRITE) begin
@@ -539,23 +679,9 @@ always @(posedge clk) begin
                     if (refill_beat != 2'd3)
                         refill_line[refill_beat*32 +: 32] <= mem_ret_data;
                     if (mem_ret_last || refill_beat == 2'd3) begin
-                        case (refill_beat)
-                            2'd0: response_line <= {96'b0, mem_ret_data};
-                            2'd1: response_line <= {64'b0, mem_ret_data, refill_line[31:0]};
-                            2'd2: response_line <= {32'b0, mem_ret_data, refill_line[63:0]};
-                            default: response_line <= {mem_ret_data, refill_line[95:0]};
-                        endcase
+                        response_line <= refill_complete_line;
                         replacement_install(req_index, req_way, req_replacement_full, 1'b0);
-                        case (refill_beat)
-                            2'd0: write_line(req_index, req_way, req_tag,
-                                             {96'b0, mem_ret_data}, 1'b0);
-                            2'd1: write_line(req_index, req_way, req_tag,
-                                             {64'b0, mem_ret_data, refill_line[31:0]}, 1'b0);
-                            2'd2: write_line(req_index, req_way, req_tag,
-                                             {32'b0, mem_ret_data, refill_line[63:0]}, 1'b0);
-                            default: write_line(req_index, req_way, req_tag,
-                                                {mem_ret_data, refill_line[95:0]}, 1'b0);
-                        endcase
+                        mark_line(req_index, req_way, 1'b0);
                         response_beat <= 2'b0;
                         state <= S_RESPONSE;
                     end else begin
@@ -645,3 +771,30 @@ always @(posedge clk) begin
 end
 
 endmodule
+
+module l2_way_array #(
+    parameter integer DEPTH = 1024,
+    parameter integer ADDR_BITS = 10,
+    parameter integer TAG_BITS = 18
+)(
+    input  wire                 clk,
+    input  wire [ADDR_BITS-1:0] read_addr,
+    output reg  [TAG_BITS-1:0]  read_tag,
+    output reg  [127:0]         read_data,
+    input  wire                 write_enable,
+    input  wire [ADDR_BITS-1:0] write_addr,
+    input  wire [TAG_BITS-1:0]  write_tag,
+    input  wire [127:0]         write_data
+);
+
+(* ram_style = "block" *) reg [TAG_BITS+127:0] storage [0:DEPTH-1];
+
+always @(posedge clk) begin
+    {read_tag, read_data} <= storage[read_addr];
+    if (write_enable)
+        storage[write_addr] <= {write_tag, write_data};
+end
+
+endmodule
+
+`endif
