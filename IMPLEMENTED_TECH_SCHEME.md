@@ -1,181 +1,307 @@
-# IP/myCPU 当前技术方案
+# IP/myCPU 已实现技术方案
 
-本文描述当前 `main` 默认构建，不把仅由实验宏启用的结构写成默认能力。
+## 1. 方案概述
 
-## 1. 总体结构
+`IP/myCPU` 实现了一颗面向 Chiplab/LoongArch32 实验 SoC 的 32 位顺序非对称双发 CPU。设计保留经典五级主流水线，slot0 支持完整指令，slot1 只发射无副作用 simple ALU；内部以类 SRAM 握手机制连接取指和访存端口，外部通过 Cache 包装层和二路 SRAM-AXI 桥接模块接入 SoC AXI 总线。
 
-`IP/myCPU` 是面向 Chiplab/LoongArch32 SoC 的单核、顺序、非对称双发 CPU。主流水线
-仍为 IF、ID、EX、MEM、WB 五级：
+当前实现重点覆盖：
+
+- LoongArch32 基础整数指令、访存指令、分支跳转指令、乘除法指令。
+- CSR、异常、中断、定时器、`ERTN` 返回。
+- TLB、直接映射窗口 DMW、分页/直连地址转换。
+- ICache/DCache、非缓存访问、Cache 维护指令 `CACOP`、指令屏障 `IBAR`。
+- BTB、2-bit BHT、RAS、Fetch Queue，以及 4R2W 真双写回和双提交。
+- 显式 blocking MSHR 和一组默认关闭的 Cache 并发/L2 实验结构。
+- Linux 运行所需的 `LL.W/SC.W`、`IDLE`、`DBAR/IBAR`、`PRELD`、`CPUCFG` 等指令支撑。
+- Chiplab trace、Difftest 提交/CSR/GPR 总线和 ILA 调试观测信号。
+
+## 2. 总体架构
+
+### 2.1 顶层集成
+
+顶层模块为 `core_top.sv`，对外提供 Chiplab 规定的 AXI 总线、写回 trace、调试寄存器读取占位端口和 ILA 探针端口。内部由两部分构成：
+
+- `core_Cache_wrap.v`：CPU 核、ICache、DCache 与缓存/非缓存路由。
+- `sram_axi_bridge_2x1.v`：将 ICache 和 DCache 两路读写请求汇聚到一套 AXI 读写通道。
+
+数据路径可以概括为：
 
 ```text
 core_top
   |-- core_cache_wrap
   |     |-- mycpu_core
-  |     |     |-- IF: BPU + Fetch Queue
-  |     |     |-- ID: 4R regfile + 双发配对
-  |     |     |-- EX -> MEM -> WB: slot0 完整流水
-  |     |     `-- slot1 simple ALU 随 slot0 包流动
-  |     |-- 8 KiB ICache
-  |     `-- 8 KiB DCache
-  `-- sram_axi_bridge_2x1 -> SoC AXI
+  |     |     |-- IF(BPU/Fetch Queue) -> ID(双发配对) -> EX -> MEM -> WB
+  |     |     |-- slot0 full + slot1 simple ALU，4R2W，commit0/commit1
+  |     |     |-- CSR_regfile / TLB / vaddr_trans
+  |     |-- ICache
+  |     |-- DCache
+  |
+  |-- sram_axi_bridge_2x1
+        |-- AXI AR/R/AW/W/B
 ```
 
-slot0 支持完整整数、访存、分支、CSR/TLB、异常和维护指令。slot1 只接受无副作用
-simple ALU；两条指令保持 `slot0 older / slot1 younger`，使用 4R2W 寄存器堆、双写回
-和双 Difftest commit。特殊指令和不满足 RAW/WAW/资源约束的指令保持单发。
+### 2.2 流水线组织
 
-## 2. 默认参数
+CPU 核位于 `mycpu_core_sram.sv`，采用五级顺序主流水：
 
-| 项目 | 当前默认值 |
-| --- | --- |
-| ISA/数据宽度 | LoongArch32，32 bit |
-| 执行方式 | 五级顺序流水，非对称双发 |
-| GPR | 32 x 32 bit，4 读 2 写 |
-| 分支预测 | 64-entry BTB + 64-entry 2-bit BHT + 8-entry RAS |
-| Fetch Queue | 4 entries，同一 64-bit 取指返回可入队两条安全指令 |
-| TLB | 32 entries，3 查找端口，WB 精确提交 |
-| L1I/L1D | 各 8 KiB，2-way，256 sets，16 B line |
-| L1D 策略 | write-back、write-allocate、blocking、单 outstanding |
-| L1 替换 | random；exact LRU 仅实验宏开启 |
-| refill/writeback | 4 个 32-bit beat，AXI INCR |
-| uncached/MMIO | 单 beat，保留 byte/halfword/word 地址与宽度 |
-| L2 | 64 KiB unified blocking 原型，默认关闭 |
+- IF：BTB/BHT/RAS 预测、Fetch Queue、PC 选择、取指异常、取指地址转换。
+- ID：双指令译码、四读口寄存器读取、立即数生成、配对合法性、相关性检测、CSR/TLB hazard 检测。
+- EX：ALU/乘除法执行、分支最终判定、数据地址转换、访存请求生成、异常初判。
+- MEM：数据返回对齐、load/store 结果整理、异常与 TLB/CSR 信息继续传递。
+- WB：双寄存器写回、commit0/commit1、CSR 精确提交、TLB 精确提交、异常/ERTN/IDLE 提交、Difftest 提交。
 
-默认方向预测器是 2-bit BHT。源码保留 gshare 实验结构，但正式 20 项收益未超过重复
-运行波动，因此不作为默认方向预测器。
+slot0 始终比同包 slot1 更老。slot1 结果物理附着于 slot0 的级间包经过 EX/MEM/WB，不使用动态 PC 匹配身份；CSR、TLB、访存、乘除法、异常和维护指令仍由 slot0 单发。流水线级间通过 SystemVerilog struct 打包 bus 传递控制和数据，类型集中定义在 `mycpu_bus_types.svh`。
 
-## 3. 前端与双发
+### 2.3 关键规模参数
 
-### 3.1 分支预测和取指
-
-`if_stage.sv` 内部完成：
-
-- BTB 记录目标、条件分支和 return 类型；
-- 2-bit BHT 提供默认条件分支方向；
-- RAS 预测函数返回；
-- EX 级回传真实结果并训练预测器；
-- redirect 先锁存，再进入取指地址翻译和 ICache 路径；
-- 已发出但被 redirect 作废的取指响应使用 stale 标记丢弃。
-
-Fetch Queue 保存 `fs_to_ds_bus_t`。同一次 64-bit 返回中的第二条指令只有在不跨 line、
-预测不跳转、无取指异常且类型满足当前入队策略时才进入队列。
-
-### 3.2 配对、写回和提交
-
-`id_stage.sv` 译码两条候选指令并检查：
-
-- 同包 RAW/WAW；
-- EX/MEM/WB 和 resident slot1 的在途依赖；
-- 分支、访存、CSR/TLB、乘除法、异常和维护资源约束；
-- slot1 是否为允许的 simple ALU。
-
-slot1 结果物理附着于 slot0 的流水包，不使用动态 PC 匹配身份。WB 同拍产生
-commit0/commit1，寄存器写口和 debug0/debug1 与 Difftest index0/index1 一一对应。
-正式 A/B 中真双提交相对旧 attached replay 稳定改善约 0.79%-0.87%。
-
-## 4. 执行、异常和特权
-
-- `exe_stage.sv` 完成 ALU、分支最终判定、访存地址生成和数据地址转换。
-- 乘法结果寄存一拍；除法使用已有 Xilinx signed/unsigned divider IP。
-- `mem_stage.sv` 等待 load/store 返回并整理 byte/halfword/word 数据。
-- `wb_stage.sv` 精确提交 GPR、CSR、TLB、异常、ERTN、IDLE 和 LLbit 副作用。
-
-`CSR_regfile.v` 支持 CRMD/PRMD/ECFG/ESTAT、异常入口、timer、TLB/DMW、LLBCTL 等
-Linux 所需 CSR。异常、ERTN、地址翻译 refetch 和分支修正均按 older-first 冲刷年轻
-指令，slot1 不允许越过 slot0 提交。
-
-`vaddr_trans.v` 支持 direct、DMW 和 TLB 三类地址路径。`tlb.v` 为 32 项 TLB，
-支持 4 KiB/大页、ASID/global、双页属性、TLBSRCH/TLBRD/TLBWR/TLBFILL/INVTLB。
-
-## 5. Cache 与访存
-
-### 5.1 默认 L1
-
-`cache.v` 同时用于 ICache 和 DCache。两侧均为 2-way、256 sets、16 B line；
-DCache 为 write-back/write-allocate。默认每侧一个显式 blocking MSHR，保存请求
-generation、victim、beat mask、refill data、response/install 状态，并保证：
-
-- 每个请求、外部 refill、响应和 fill 最多发生一次；
-- killed cached fill 可继续安装，但不得向 CPU 响应；
-- dirty victim 可靠保存前不能覆盖；
-- line 收齐四个 beat 后才成为完整 valid line；
-- MMIO、LL/SC、CACOP 和 barrier 不进入普通合并路径。
-
-Cache trace 和断言只存在于仿真构建。精确 trace 支持地址、set/way、hit/miss、
-dirty eviction、generation、kill、refill latency 和访问关系离线分析。
-
-### 5.2 默认关闭的 Cache 实验特性
-
-以下结构实现完整、具有 directed test，但正式性能没有证明当前顺序核受益，因此默认
-关闭并由综合裁剪：
-
-| 宏 | 结构 |
-| --- | --- |
-| `MYCPU_ENABLE_DCACHE_EARLY_RESTART` | critical word 寄存化提前响应 |
-| `MYCPU_ENABLE_DCACHE_HIT_UNDER_MISS` | 单 miss 尾部的 different-set load hit |
-| `MYCPU_ENABLE_DCACHE_MISS_MERGE` | 同行 load secondary waiter |
-| `MYCPU_ENABLE_DCACHE_MULTI_MSHR` | 2-entry 内部 miss 队列；受 bridge 无 read ID 限制 |
-| `MYCPU_ENABLE_DCACHE_WRITEBACK_BUFFER` | 独立 dirty eviction buffer |
-| `MYCPU_ENABLE_EXACT_LRU` | L1 2-way exact LRU |
-| `MYCPU_ENABLE_L2_CACHE` | 64 KiB、4-way unified blocking L2 |
-
-统一 L2 支持 I/D 仲裁、L1D full-line writeback、dirty replacement、uncached bypass 和
-CACOP。DCache type1 维护先完成 L1D，再级联 L2，保证 DMA 描述符最终写回 DDR；
-ICache type0 保持 L1-only，显式 type2 直接维护 L2。最终 L2 开启版通过 58/58、
-两遍 20/20 和 Linux `/ #`，但固定 60 MHz 回退 1.598301%，所以不能默认开启。
-
-### 5.3 AXI 与 MMIO
-
-`sram_axi_bridge_2x1.v` 汇聚 I/D 请求。ICache 读使用 ID 0，数据读写使用 ID 1；
-cached line 为 4-beat burst，uncached 为单 beat。`core_Cache_wrap.v` 根据 MAT 路由
-cached/uncached 请求，并保持 CACOP 生命周期。
-
-L2 开启时，`1fe7xxxx` NAND/APB 和 `1fe8xxxx` SPI 的单拍请求使用寄存队列，地址、
-size、wstrb 和数据保持到握手完成，避免连续 MMIO 访问错误复用响应。
-
-## 6. 原子、屏障与软件预取
-
-- `LL.W/SC.W`：WB 精确维护 LLbit，失败的 SC 抑制内存写并返回失败。
-- `DBAR`：当前单核顺序实现中保持序列化边界。
-- `IBAR`：遍历 ICache set 清除 valid 后重新取指。
-- `CACOP`：支持 ICache、DCache 和实验 L2 维护。
-- `PRELD`：当前为合法、无异常、无 GPR/Cache/AXI 副作用的 no-op。
-- `IDLE`：WB 提交后停机，硬件中断唤醒。
-
-PRELD 和硬件预取只有在未来具备独立低优先级 prefetch entry、非阻塞 L2 和 demand
-优先仲裁后才重新进入。
-
-## 7. 验证状态
-
-当前默认路线已经完成 direct Difftest、Dhrystone、CoreMark CRC、官方功能 58/58、
-官方性能 20/20、routed timing 和 Linux 5.14 `/ #`。最终 L2 实验版也完成同等级
-门禁。固定频率下判断性能；WNS 只表示时序余量，不直接折算为未验证的提频收益。
-
-详细结果只保留在以下文档：
-
-- `docs/perf/dual_commit_v2_results.md`
-- `docs/perf/frontend_memory_roadmap_completion.md`
-- `docs/perf/full_cache_roadmap_completion.md`
-- `docs/perf/l2_cache_v1.md`
-
-## 8. 主要文件
-
-| 阅读层次 | 文件 | 作用 |
+| 项目 | 当前实现参数 | 说明 |
 | --- | --- | --- |
-| 全局类型 | `mycpu_bus_types.svh` | 流水 bus、译码、BPU、双提交结构 |
-| 顶层 | `core_top.sv` | Chiplab AXI/debug/Difftest 集成 |
-| 核心互连 | `mycpu_core_sram.sv` | 五级流水、CSR/TLB、双写回和计数器汇总 |
-| 前端 | `if_stage.sv` | BPU、Fetch Queue、取指翻译和 redirect |
-| 译码 | `decode_unit.sv`、`id_stage.sv` | 指令分类、相关性和双发 |
-| 执行提交 | `exe_stage.sv`、`mem_stage.sv`、`wb_stage.sv` | slot0 执行到双提交 |
-| 特权 | `CSR_regfile.v`、`tlb.v`、`vaddr_trans.v` | CSR、异常、中断和地址翻译 |
-| L1 | `cache.v`、`TAGV_RAM.v`、`DATA_BANK_RAM.v` | MSHR、替换、回填、维护 |
-| 包装/桥接 | `core_Cache_wrap.v`、`sram_axi_bridge_2x1.v` | Cache/MMIO 路由和 AXI |
-| 实验 L2 | `l2_cache.sv` | 默认关闭的统一 L2 |
+| 数据宽度 | 32 bit | GPR、ALU、CSR、AXI 数据通道均按 32 位组织 |
+| 流水线 | 5 级顺序非对称双发 | slot0 full，slot1 simple ALU |
+| GPR | 32 x 32 bit | `regfile.v`，四读二写 |
+| 分支预测 | 64 项 BTB + 64 项 2-bit BHT + 8 项 RAS | BHT 为默认方向预测器 |
+| Fetch Queue | 4 项 | 同一 64-bit 返回可保守入队两条指令 |
+| TLB | 32 项 | `TLBNUM=32`，索引宽度 5 bit |
+| TLB 查找端口 | 3 个 | 取指、数据/TLBSRCH、EX 数据地址转换 |
+| ICache | 8 KB | 2 路组相联，256 组，16B cache line |
+| DCache | 8 KB | 2 路组相联，256 组，16B cache line，写回/写分配 |
+| Cache line | 128 bit / 16 B | 4 个 32 bit bank |
+| Cache refill/writeback | 4 beat AXI burst | `ARLEN/AWLEN=3`，每 beat 32 bit |
+| Uncached/MMIO | 单 beat AXI | 根据 byte/halfword/word 生成 `ARSIZE/AWSIZE` |
+| 统一 L2 | 64 KB、4 路、16B line | blocking 实验结构，默认关闭 |
+| CSR 可见集合 | 25 项导出到 Difftest | CRMD、PRMD、ECFG、ESTAT、ERA、BADV、TLB/DMW、timer、LLBCTL 等 |
 
-## 9. 当前边界
+## 3. 已实现关键技术
 
-当前主要性能边界是单 LSU、单 outstanding、blocking refill 和单 memory port，而不是
-替换策略。未来乱序四发应先引入 ROB/LQ/SQ request identity 和带 AXI ID 的多
-outstanding bridge，再启用多 MSHR、同行合并、writeback buffer 和预取。接口边界见
-`docs/arch/cache_lsq_interface.md` 与 `docs/arch/banked_dcache_future_interface.md`。
+### 3.1 指令系统
+
+ID 阶段已实现的主要指令类型包括：
+
+- 算术逻辑：`ADD.W`、`SUB.W`、`SLT/SLTU`、`NOR/AND/OR/XOR`、立即数逻辑和比较指令。
+- 移位：`SLL.W`、`SRL.W`、`SRA.W` 及立即数移位。
+- 乘除法：`MUL.W`、`MULH.W`、`MULH.WU`、`DIV.W`、`MOD.W`、`DIV.WU`、`MOD.WU`。
+- 访存：`LD.B/H/W`、`LD.BU/HU`、`ST.B/H/W`，并包含 `LDL.W/LDR.W/STL.W/STR.W` 相关处理字段。
+- 分支跳转：`JIRL`、`B`、`BL`、`BEQ/BNE`、`BLT/BGE`、`BLTU/BGEU`。
+- 系统与特权：`CSRRD/CSRWR/CSRXCHG`、`ERTN`、`SYSCALL`、`BREAK`。
+- TLB：`TLBSRCH`、`TLBRD`、`TLBWR`、`TLBFILL`、`INVTLB`。
+- Linux/系统支撑：`LL.W`、`SC.W`、`DBAR`、`IBAR`、`IDLE`、`PRELD`、`CPUCFG`、`CACOP`、`RDCNT*`。
+
+### 3.2 分支与时序优化
+
+设计将部分分支判定从 ID 延后到 EX。ID 阶段向 EX 传递分支类型和偏移，EX 阶段产生 `es_br_flush` 和 `es_br_target`，再冲刷流水线并重定向 IF。这样避免了 ID 比较、EX 前递、IF nextpc、TLB/异常路径之间形成过长组合路径。
+
+IF 内实现 64 项直接映射 BTB、64 项 2-bit BHT 和 8 项 RAS。BTB 保存目标和分支类型，BHT 提供默认条件分支方向，RAS 预测函数返回；EX 回传真实结果更新预测器。redirect 目标先锁存一拍再进入取指翻译和 ICache 路径，已发出但被 redirect 作废的响应通过 stale 标记丢弃。
+
+源码保留 8-bit GHR、256 项 PHT 的 gshare 实验路径，但正式 20 项 A/B 收益没有超过重复运行波动，默认仍使用 2-bit BHT，不把 gshare 放入默认关键路径。
+
+乘法结果在 `md_alu.v` 中打一拍寄存，除法使用 Xilinx 有符号/无符号除法 IP 包装模块，执行单元通过 `md_alu_valid` 控制 EX 阶段停顿，保证多周期运算结果稳定提交。
+
+### 3.3 数据相关与流水线控制
+
+流水线实现了来自 EX/MEM/WB 的目的寄存器和值前递，并对 load-use、CSR 写后读、TLB 操作、Cache 维护、异常、`IDLE` 等场景进行停顿或冲刷控制。
+
+ID 同时检查同包 RAW/WAW、EX/MEM/WB 在途 producer、resident slot1 producer 和结构冲突。满足条件时 slot0 与 slot1 同拍发射；WB 使用两个物理写口和两路 debug/Difftest commit，保持 commit0 older、commit1 younger。真双提交相对旧 attached replay 的正式性能改善约 0.79%--0.87%。
+
+CSR 和 TLB 的副作用采用 WB 阶段精确提交：只有指令有效且未异常、未被 `ERTN` 冲刷时才真正写 CSR/TLB。这保证了异常精确性，避免推测执行中的 CSR/TLB 更新污染架构状态。
+
+### 3.4 CSR、异常与中断
+
+`CSR_regfile.v` 实现了主要系统 CSR：
+
+- 基础控制：`CRMD`、`PRMD`、`ECFG`、`ESTAT`、`ERA`、`BADV`、`EENTRY`。
+- 保存寄存器：`SAVE0` 到 `SAVE3`。
+- 定时器：`TID`、`TCFG`、`TVAL`、`TICLR`。
+- TLB/分页：`TLBIDX`、`TLBEHI`、`TLBELO0/1`、`ASID`、`TLBRENTRY`、`DMW0/1`、`PGDL/PGDH/PGD`。
+- 原子支持：`LLBCTL` 与内部 `LLbit`。
+
+异常入口支持普通异常入口 `EENTRY`、TLB 重填入口 `TLBRENTRY`，并根据 `ECFG.VS` 支持向量化异常偏移。硬件中断输入 `intrpt[7:0]` 与 `ESTAT.IS` 组合生成 `has_int`，可唤醒 `IDLE` 状态。
+
+### 3.5 地址转换与 TLB
+
+`vaddr_trans.v` 实现三类地址转换路径：
+
+- 直连模式：`CRMD.DA=1` 且 `CRMD.PG=0` 时虚实地址一致。
+- DMW 窗口：根据 `DMW0/DMW1` 的 `VSEG/PSEG/PLV/MAT` 做窗口映射。
+- TLB 分页：根据 VPPN、ASID、页大小、奇偶页选择 PPN，并输出权限、脏位、有效位、命中缺失异常。
+
+`tlb.v` 实现 32 项 TLB，包含 3 个查找端口、1 个写端口、1 个读端口和 `INVTLB` 失效端口。查找端口分别服务取指、ID/TLBSRCH 和 EX 数据地址转换。TLB 条目支持全局位、ASID 匹配、4KB/大页匹配、奇偶页 PPN、PLV/MAT/D/V 属性。
+
+TLB 的具体组织如下：
+
+| 字段/能力 | 当前实现 |
+| --- | --- |
+| 项数 | 32 项，`TLBNUM=32` |
+| 索引宽度 | 5 bit，`TLB_IDX_W=5` |
+| 每项虚页字段 | `E`、`VPPN[18:0]`、`PS[5:0]`、`ASID[9:0]`、`G` |
+| 每项物理页字段 | 奇偶页两套 `PPN[19:0]`、`PLV[1:0]`、`MAT[1:0]`、`D`、`V` |
+| 页大小 | `PS=12` 时按 4KB 页匹配；非 12 时按高位 VPPN 匹配大页路径 |
+| 查找端口 s0 | IF 取指地址转换 |
+| 查找端口 s1 | ID 阶段数据预查/TLBSRCH |
+| 查找端口 s2 | EX 阶段数据地址转换 |
+| 写端口 | WB 精确提交 `TLBWR/TLBFILL` |
+| 读端口 | `TLBRD` 按 `TLBIDX.Index` 读取条目 |
+| 失效端口 | `INVTLB`，支持 op 0 到 6 的全局、非全局、ASID、VPPN 条件失效 |
+| 随机填充 | `TLBFILL` 使用 8 bit LFSR 取低 5 bit 作为随机 index |
+
+地址转换异常按优先级输出：TLB miss、页无效、权限不足、脏位不允许写，并将 BADV/TLBEHI 等 CSR 更新推迟到 WB 的异常提交点。
+
+`tlb.v` 内的 `tlb_commit` 和 `random_index.v` 支撑 `TLBWR/TLBFILL/TLBRD/TLBSRCH/INVTLB` 的提交、随机索引和 CSR 回写。
+
+### 3.6 Cache 与访存系统
+
+`cache.v` 作为参数化 Cache 模块，同时实例化为 ICache 与 DCache：
+
+- 两路组相联结构。
+- 每个 Cache 为 8KB：2 ways x 256 sets x 16 bytes。
+- 256 组索引，4 个 32 位 bank 组成 128 位 cache line。
+- tag/valid RAM、data bank RAM、dirty 位维护。
+- 状态机覆盖 `IDLE`、`LOOKUP`、`MISS`、`REPLACE`、`REFILL`、`INIT`、`INV`、`WBWAIT` 等状态。
+- 支持脏行写回、随机替换、cache line burst refill。
+- 支持 `CACOP` init、index invalid/writeback、hit invalid/writeback。
+- ICache 额外支持 `IBAR` 全量 invalidation，通过遍历 256 个 index 清 valid。
+- miss 使用显式 blocking MSHR 保存 request generation、victim、beat mask、refill data、response 和 install 状态。
+- 仿真构建提供精确 Cache trace 和请求/响应/beat/install 不变量断言。
+
+Cache 组织参数如下：
+
+| 项目 | ICache | DCache |
+| --- | --- | --- |
+| 容量 | 8KB | 8KB |
+| 相联度 | 2 路组相联 | 2 路组相联 |
+| set 数 | 256 | 256 |
+| index | 访问地址 `[11:4]`，8 bit | 访问地址 `[11:4]`，8 bit |
+| tag | 地址 `[31:12]`，20 bit | 地址 `[31:12]`，20 bit |
+| offset | 地址 `[3:0]`，16B 行内偏移 | 地址 `[3:0]`，16B 行内偏移 |
+| line 大小 | 16B | 16B |
+| bank 组织 | 每路 4 个 256x32 data bank | 每路 4 个 256x32 data bank |
+| tagv RAM | 每路 256x21，`{valid, tag[19:0]}` | 每路 256x21，`{valid, tag[19:0]}` |
+| dirty | 模块内具备 dirty RAM | 使用 dirty 位进行写回 |
+| 写策略 | 基本只读，支持维护操作 | 写回、写分配 |
+| 替换策略 | 无效路优先，否则 1 bit LFSR 随机选路 | 无效路优先，否则 1 bit LFSR 随机选路 |
+| refill | 4 个 32 bit beat 填满 1 行 | 4 个 32 bit beat 填满 1 行 |
+| writeback | 维护/通用逻辑具备 128 bit 行写回路径 | 脏行 128 bit 写回 |
+| 维护指令 | `CACOP`、`IBAR` 全量失效 | `CACOP` init/index/hit invalid/writeback |
+
+Cache 地址切分与容量计算：
+
+```text
+tag    = addr[31:12]  // 20 bit
+index  = addr[11:4]   // 8 bit，256 sets
+offset = addr[3:0]    // 16B line
+
+capacity = 2 ways x 256 sets x 16B = 8192B = 8KB
+```
+
+每个 Cache 的 RAM 资源大致为：
+
+- TagV：2 路 x 256 x 21 bit。
+- Data：2 路 x 4 bank x 256 x 32 bit = 8192B。
+- Dirty：2 路 x 256 x 1 bit。
+
+当前源码还保留以下独立实验结构，默认均关闭并由综合裁剪：
+
+| 宏 | 实验结构 | 当前决策 |
+| --- | --- | --- |
+| `MYCPU_ENABLE_DCACHE_EARLY_RESTART` | critical word 提前响应 | 正式 A/B 无收益 |
+| `MYCPU_ENABLE_DCACHE_HIT_UNDER_MISS` | different-set load hit-under-miss | 正式 A/B 无收益 |
+| `MYCPU_ENABLE_DCACHE_MISS_MERGE` | 同行 load secondary waiter | 当前顺序核无可见收益 |
+| `MYCPU_ENABLE_DCACHE_MULTI_MSHR` | 2-entry 内部 miss 队列 | bridge 无 read ID，不能形成真实外部并发 |
+| `MYCPU_ENABLE_DCACHE_WRITEBACK_BUFFER` | 独立 dirty eviction buffer | 正式 A/B 无收益 |
+| `MYCPU_ENABLE_EXACT_LRU` | L1 2-way exact LRU | 正式 A/B 为负 |
+| `MYCPU_ENABLE_L2_CACHE` | 64KB 统一 blocking L2 | 固定 60MHz 回退 1.598301% |
+
+`core_Cache_wrap.v` 根据地址转换得到的 `mem_type` 选择缓存访问或非缓存访问：
+
+- cached 访问进入 DCache。
+- uncached/MMIO 访问绕过 DCache，直接通过 AXI 桥发单次读写。
+- `CACOP` 可对 ICache/DCache 路由；L2 开启时，DCache type1 在 L1D 完成后级联到 L2，显式 type2 直接维护 L2。
+- 对非缓存小宽度读写保留地址低位和访问宽度，保证 byte/halfword MMIO 返回对齐正确。
+
+访存路径分为三类：
+
+- ICache 取指：IF 发起类 SRAM 取指请求，ICache hit 直接返回；miss 时向 AXI 桥发 4 beat 行填充。
+- DCache 数据访问：EX 发起类 SRAM 数据请求，DCache hit 返回或写入；miss 时若替换行 dirty 先写回，再 refill。
+- Uncached/MMIO：绕过 DCache，保留原始字节地址和访问宽度，经 AXI 桥发单 beat 访问。
+
+实验 L2 为 64KB、4 路、16B line、write-back/write-allocate、统一 I/D 的 blocking Cache，支持 Tree-PLRU、SRRIP 和 DRRIP 比较。它已经通过 58/58、两遍 20/20、时序和 Linux `/ #`；但当前负载 local miss 约 99.8%，串行 lookup 造成稳定回退，因此默认关闭。L2 开启时，NAND/APB `1fe7xxxx` 和 SPI `1fe8xxxx` 单拍请求使用寄存队列保持地址、size、wstrb 和数据，直到下游握手完成。
+
+### 3.7 AXI 桥接
+
+`sram_axi_bridge_2x1.v` 将 ICache 和 DCache 请求转换为 AXI 事务：
+
+- ICache 读事务使用 AXI ID 0，DCache/uncached 数据读写事务使用 AXI ID 1，便于读响应返回时区分。
+- 支持 cache line burst 读写与 uncached 单次读写；cache line burst 长度为 4 个 32 bit beat。
+- 数据写通道包含写缓冲，保证 AW/W/B 时序和 DCache 脏行写回完整性。
+- `ARSIZE/AWSIZE` 根据访问宽度生成，适配 MMIO byte/halfword/word 设备。
+- 通过 busy、pending slot、same-ID 响应顺序逻辑避免重复发起读请求或错误消费响应。
+
+AXI 转换规则如下：
+
+| CPU/Cache 请求 | AXI 行为 |
+| --- | --- |
+| ICache miss refill | `ARID=0`，`ARLEN=3`，`ARSIZE=word`，4 beat 读 |
+| DCache miss refill | `ARID=1`，`ARLEN=3`，`ARSIZE=word`，4 beat 读 |
+| DCache 脏行写回 | `AWID/WID=1`，`AWLEN=3`，4 beat 写，写回 128 bit cache line |
+| Uncached load byte | `ARID=1`，`ARLEN=0`，`ARSIZE=byte` |
+| Uncached load halfword | `ARID=1`，`ARLEN=0`，`ARSIZE=halfword` |
+| Uncached load word | `ARID=1`，`ARLEN=0`，`ARSIZE=word` |
+| Uncached store | `AWID/WID=1`，`AWLEN=0`，`AWSIZE` 由 `WSTRB` 推导 |
+
+### 3.8 原子、屏障与低功耗指令
+
+- `LL.W/SC.W`：WB 阶段精确维护 `LLbit`；`SC.W` 在 `LLbit=0` 时抑制写内存并返回失败。
+- `ERTN` 与 `LLBCTL`：按 `KLO/WCLLB` 规则清除或保持 `LLbit`。
+- `IDLE`：在 WB 提交后进入 `idle_lock`，直到检测到中断唤醒。
+- `DBAR`：在当前单核顺序实现中按无副作用指令处理。
+- `PRELD`：保留合法 no-op 语义，不写 GPR、不访问 TLB/Cache/AXI；真实软件预取需等待独立低优先级 prefetch queue/MSHR。
+- `IBAR`：触发 ICache 全量失效，并重新取指。
+
+### 3.9 调试与验证支撑
+
+CPU 提供 Chiplab 写回 trace：
+
+- `debug0_wb_pc`
+- `debug0_wb_rf_wen`
+- `debug0_wb_rf_wnum`
+- `debug0_wb_rf_wdata`
+- `debug1_wb_pc`
+- `debug1_wb_rf_wen`
+- `debug1_wb_rf_wnum`
+- `debug1_wb_rf_wdata`
+
+同时提供 Difftest 总线：
+
+- commit0/commit1 总线：按 older/younger 顺序导出提交有效、异常、ERTN、PC、寄存器写回、load/store、timer、TLBFILL 等。
+- CSR 总线：导出主要 CSR 当前值。
+- GPR 总线：导出 32 个通用寄存器。
+
+顶层还将 Cache、AXI、访存地址、DMA/NAND 相关状态打包到 ILA 探针端口，方便 FPGA 上板定位 Cache 维护、外设访问和总线握手问题。
+
+## 4. 部件清单
+
+| 部件 | 主要文件 | 功能 |
+| --- | --- | --- |
+| SoC 接口顶层 | `core_top.sv` | AXI、trace、Difftest、ILA 探针集成 |
+| CPU 核 | `mycpu_core_sram.sv` | 五级流水线、双写回/双提交、CSR/TLB/异常/中断互连 |
+| 取指级 | `if_stage.sv` | BTB/BHT/RAS、Fetch Queue、取指异常和重定向 |
+| 译码单元 | `decode_unit.sv` | 指令字段、控制和类型分类 |
+| 译码级 | `id_stage.sv` | 四读口寄存器、双发配对、相关性检测、CSR/TLB stall |
+| 执行级 | `exe_stage.sv` | ALU、访存地址生成、分支判定、地址转换、异常初判 |
+| 访存级 | `mem_stage.sv` | load 数据整理、访存等待、异常/提交信息传递 |
+| 写回级 | `wb_stage.sv` | 双 GPR 写回、CSR/TLB 精确提交、IDLE/LLbit/Difftest |
+| 整数 ALU | `alu.sv` | 基础算术逻辑和移位 |
+| 乘除法单元 | `md_alu.v`、`div_ip_wrap.v` | 乘法流水、除法 IP 包装 |
+| 通用寄存器堆 | `regfile.v` | 32 个 GPR 读写 |
+| CSR 寄存器堆 | `CSR_regfile.v`、`csr_addr_decoder.v` | 系统 CSR、异常入口、中断、定时器 |
+| 地址转换 | `vaddr_trans.v` | 直连、DMW、TLB 转换和权限异常 |
+| TLB | `tlb.v` | 32 项 TLB，多查找端口、读写、失效 |
+| TLB 控制 | `tlb.v` 内的 `tlb_commit`、`random_index.v` | TLB 指令提交和随机索引 |
+| Cache 包装 | `core_Cache_wrap.v` | CPU SRAM 接口到 I/D Cache、cached/uncached 路由 |
+| Cache | `cache.v`、`TAGV_RAM.v`、`DATA_BANK_RAM.v` | ICache/DCache、替换、写回、CACOP/IBAR |
+| 统一 L2 | `l2_cache.sv` | 默认关闭的 64KB unified blocking L2 |
+| AXI 桥 | `sram_axi_bridge_2x1.v` | I/D 两路 Cache 请求到 AXI |
+| 定义文件 | `mycpu_bus_types.svh`、`mycpu_defs.vh`、`mycpu.h` | struct bus、CSR 地址、全局 include |
+
+## 5. 当前实现定位
+
+该方案已经完成基础裸机程序、官方功能 58/58、官方性能 20/20、routed timing 和 Linux 5.14 `/ #` 验证。当前默认定位是“顺序五级非对称双发 + 真双提交 + 精确异常 + TLB + blocking L1 Cache + AXI SoC 接入”；统一 L2 和高级 DCache 并发结构作为默认关闭实验能力保留。当前剩余主瓶颈是单 LSU、单 outstanding、blocking refill 和单 memory port，未来乱序四发应先引入 ROB/LQ/SQ request identity 与带 AXI ID 的多 outstanding bridge。
