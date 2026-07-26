@@ -13,13 +13,13 @@
 | 目标 | 状态 | 证据 |
 |---|---|---|
 | 稳定 baseline 与独立开发分支 | 完成 | `990ca93` 保留在 `perf/fetchq-after-bpu-v1`；开发位于 `feat/dual-issue-gshare-roadmap` |
-| `b40016c` 官方 20 项 A/B | 完成 | `docs/perf/nscscc_perf_ab_slot1_fetch.md` |
-| openLA500 / NutShell 实际参考 | 完成 | `docs/arch_ref/openla500_reference_notes.md`、`nutshell_reference_notes.md`、`reference_mapping_for_dual_issue_gshare.md` |
+| `b40016c` 官方 20 项 A/B | 完成 | 两遍 20/20；结果已汇总在本文“最终默认版本验证” |
+| openLA500 / NutShell 实际参考 | 完成 | 参考结论已落实到请求身份、精确提交和分支恢复边界，不再保留逐文件摘录 |
 | dual-issue v1 | 完成 | `0936a55` 建立 slot0 full + slot1 simple ALU；`a09c756` 完成 attached WB replay |
 | commit/debug 边界 | 完成 | 后续已升级为 4R2W 真双提交；见 `docs/perf/dual_commit_v2_results.md` |
-| 实际 timing 定点切分 | 完成 | IF redirect path WNS 从 `-0.628 ns` 修复到 `+0.708 ns`；见 `docs/perf/pipeline_cut_decisions.md` |
+| 实际 timing 定点切分 | 完成 | IF redirect path WNS 从 `-0.628 ns` 修复到 `+0.708 ns` |
 | gshare 第一版 | 完成 | 8-bit GHR、256-entry PHT、预测 index/old GHR metadata、speculative history/recovery 均已接通 |
-| gshare 正式 A/B | 完成 | `nscscc_perf` 20/20；结果处于 BHT 重复运行约 `0.025%` 波动内；见 `docs/perf/gshare_window_eval.md` |
+| gshare 正式 A/B | 完成 | `nscscc_perf` 20/20；结果处于 BHT 重复运行约 `0.025%` 波动内 |
 | gshare 保留决策 | 完成 | 默认回退并保留 BHT；gshare 仅保留显式实验宏和结构性 plumbing |
 
 ## 最终默认版本验证

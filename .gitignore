@@ -1,3 +1,5 @@
 /xilinx_ip/**
 !/xilinx_ip/**/
 !/xilinx_ip/**/*.xci
+__pycache__/
+*.pyc

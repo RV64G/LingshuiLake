@@ -144,6 +144,10 @@ always @(posedge clk) begin
 end
 
 `ifdef MYCPU_ENABLE_PERF_COUNTER
+// ============================================================================
+// 仿真/调优性能计数器
+// ============================================================================
+// 计数器按前端、配对、访存和load-use分类；宏关闭时端口和状态全部被预处理裁掉。
 reg [31:0] perf_cycle_cnt;
 reg [31:0] perf_commit_cnt;
 reg [31:0] perf_if_wait_data_cnt;
@@ -1693,6 +1697,12 @@ wire [ 4:0] wb_debug1_wb_rf_wnum;
 wire [31:0] wb_debug1_wb_rf_wdata;
 wire [`DIFFTEST_COMMIT_BUS_WD -1:0] wb_difftest_commit_bus;
 wire [`DIFFTEST_COMMIT_BUS_WD -1:0] wb_difftest_commit1_bus;
+
+// ============================================================================
+// 双发流水包、4R2W寄存器堆和双提交连线
+// ============================================================================
+// slot1只携带simple ALU结果，但在EX/MEM/WB驻留期间仍是独立producer，
+// ID相关性判断不能用级间handoff valid替代resident valid。
 // ID级前递和数据冒险判断用的目的寄存器/结果值。
 wire [ 4:0] es_to_ds_dest;
 wire [ 4:0] ms_to_ds_dest;
@@ -2000,6 +2010,10 @@ assign fetch_tlb_resp.v     = s0_v;
 wire slot1_flush_pending = wb_redirect_req | ws_idle_op
                          | addr_trans_refetch_req | es_br_flush;
 
+// ============================================================================
+// slot1提交模式选择
+// ============================================================================
+// 默认走真双提交；MYCPU_USE_SERIAL_SLOT1_REPLAY仅保留旧行为作A/B对照。
 `ifdef MYCPU_USE_SERIAL_SLOT1_REPLAY
 slot1_commit_queue u_slot1_commit_queue(
     .clk                         (clk),

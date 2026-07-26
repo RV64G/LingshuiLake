@@ -1,3 +1,2 @@
-// Compatibility placeholder for Vivado projects that already listed this file.
-// The module is defined in id_stage.sv so older projects that do not rescan
-// IP/myCPU still see it.
+// Vivado工程兼容占位文件。实际模块定义在id_stage.sv中；旧工程即使不会重新扫描
+// IP/myCPU源文件，也可继续保留原有文件列表。

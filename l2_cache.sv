@@ -58,6 +58,9 @@ module l2_cache #(
     output wire         uncached_data_ok
 );
 
+// ============================================================================
+// 1. 几何参数和替换策略
+// ============================================================================
 localparam integer SETS = CAPACITY_BYTES / (WAYS * LINE_BYTES);
 localparam integer INDEX_BITS = $clog2(SETS);
 localparam integer TAG_BITS = 32 - INDEX_BITS - 4;
@@ -86,6 +89,11 @@ initial begin
 `endif
 end
 
+// ============================================================================
+// 2. 阻塞式主状态机
+// ============================================================================
+// wb_action记录脏行写回完成后的唯一后继，避免 refill、维护和uncached请求
+// 各自复制一套写回状态。
 localparam [4:0] S_INIT          = 5'd0;
 localparam [4:0] S_IDLE          = 5'd1;
 localparam [4:0] S_LOOKUP        = 5'd2;
@@ -111,6 +119,9 @@ localparam [2:0] WB_THEN_UC_READ  = 3'd4;
 reg [4:0] state;
 reg [INDEX_BITS-1:0] init_index;
 
+// ============================================================================
+// 3. Tag/Data阵列和当前请求
+// ============================================================================
 reg [3:0] valid_bits [0:SETS-1];
 reg [3:0] dirty_bits [0:SETS-1];
 reg [2:0] plru_bits [0:SETS-1];
@@ -154,6 +165,12 @@ wire [TAG_BITS-1:0] req_tag = req_addr[31:INDEX_BITS+4];
 wire idle = state == S_IDLE;
 wire data_write_waiting = data_req && data_wr;
 wire data_read_waiting = data_req && !data_wr;
+
+// ============================================================================
+// 4. 请求仲裁和外设单拍队列
+// ============================================================================
+// NAND/APB与SPI的连续单拍访问必须锁存请求内容，直到下游真正接收并返回。
+// 普通uncached请求仍走主状态机，避免改变已验证的UART等地址窗口行为。
 wire data_write_is_mmio = data_write_waiting && data_wr_len == 8'h00
                         && (data_wr_addr[31:16] == 16'h1fe7
                             || data_wr_addr[31:16] == 16'h1fe8);
@@ -228,6 +245,9 @@ l2_way_array #(.DEPTH(SETS), .ADDR_BITS(INDEX_BITS), .TAG_BITS(TAG_BITS)) way_ar
     .write_addr(line_write_index), .write_tag(line_write_tag), .write_data(line_write_data)
 );
 
+// ============================================================================
+// 5. 命中、victim和替换状态
+// ============================================================================
 wire [3:0] lookup_hits = {valid_bits[req_index][3] && tag_out3 == req_tag,
                           valid_bits[req_index][2] && tag_out2 == req_tag,
                           valid_bits[req_index][1] && tag_out1 == req_tag,
@@ -387,6 +407,9 @@ task automatic replacement_install;
     end
 endtask
 
+// ============================================================================
+// 6. 上下游响应和写回后继
+// ============================================================================
 wire response_valid = state == S_RESPONSE;
 assign inst_ret_valid = response_valid && !req_source_data;
 assign data_ret_valid = (response_valid && req_source_data)
@@ -443,6 +466,10 @@ wire maint_present = maint_hit_mode ? lookup_hit : valid_bits[req_index][maint_w
 wire maint_writeback = req_maint_op != 2'b00 && maint_present
                      && dirty_bits[req_index][maint_way];
 
+// ============================================================================
+// 7. 回填完成和阵列写入口
+// ============================================================================
+// 最后一拍数据与此前三拍拼成完整line；metadata和data在同一拍安装。
 wire refill_complete = state == S_MEM_REFILL && mem_ret_valid
                      && (mem_ret_last || refill_beat == 2'd3);
 reg [127:0] refill_complete_line;
@@ -478,6 +505,9 @@ always @(*) begin
     end
 end
 
+// ============================================================================
+// 8. 时序状态更新
+// ============================================================================
 always @(posedge clk) begin
     if (!resetn) begin
         state <= S_INIT;
@@ -772,6 +802,11 @@ end
 
 endmodule
 
+// ============================================================================
+// 9. 单路同步Tag/Data RAM
+// ============================================================================
+// tag和128-bit line合并存储，保证Vivado能够推断BRAM；四路实例共享读索引，
+// 仅被选中的一路接受写入。
 module l2_way_array #(
     parameter integer DEPTH = 1024,
     parameter integer ADDR_BITS = 10,

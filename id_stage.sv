@@ -1796,10 +1796,11 @@ end
 
 endmodule
 
-// Slot1 result follows its older slot0 to WB.  This small scoreboard keeps the
-// pending value visible to ID and serializes the external single-commit view.
-// It lives in this already-listed source because the Linux Vivado project does
-// not automatically add new myCPU source files.
+// ============================================================================
+// 兼容串行slot1提交队列
+// ============================================================================
+// slot1结果跟随更老的slot0到WB。该scoreboard把pending结果暴露给ID，并为旧的
+// 单提交工程提供串行视图。模块保留在本文件中，以兼容不会自动扫描新源文件的工程。
 module slot1_commit_queue(
     input  wire                         clk,
     input  wire                         reset,
@@ -1892,9 +1893,8 @@ module slot1_retire_policy(
 wire pending_valid = slot1_commit_status.valid;
 wire slot0_issued = slot1_commit_status.slot0_issued;
 
-// Default v1 policy: serialized slot1 commit remains globally blocking.
-// Future age-aware retire control should relax these outputs here, not by
-// reaching back into slot1_commit_queue internals from ID pair logic.
+// 默认兼容策略在slot1串行提交期间全局阻塞。未来若引入age-aware retire，
+// 只在这里放宽策略，不允许ID配对逻辑层次引用queue内部状态。
 assign block_id_accept  = pending_valid && !slot0_issued;
 assign block_pair_issue = pending_valid;
 assign block_id_drain   = pending_valid && !slot0_issued;

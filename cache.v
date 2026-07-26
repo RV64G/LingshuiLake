@@ -170,8 +170,11 @@ reg         rq_request_killed;
 reg         rq_response_alive;
 reg         rq_response_sent;
 
-// One explicit blocking miss status holding register.  M2 intentionally keeps
-// one entry and preserves the old refill/write timing.
+// ============================================================================
+// 请求身份、MSHR和默认关闭的并发结构
+// ============================================================================
+// 主MSHR显式保存一条blocking miss。默认构建仍保持旧回填/写回节拍，
+// generation、alive和sent只负责精确kill与单次响应。
 reg         mshr_valid;
 reg  [27:0] mshr_line_addr;
 reg         mshr_victim_way;
@@ -198,8 +201,8 @@ reg  [ 1:0] rq_request_size;
 reg         rq_load_unsigned;
 reg         rq_request_is_llsc;
 
-// One-entry dirty victim buffer.  It owns a full line after eviction, allowing
-// the demand refill to proceed while the AXI write channel drains in parallel.
+// 一项脏victim buffer取得完整cache line所有权后，demand refill可以优先走读通道；
+// 该结构只在MYCPU_ENABLE_DCACHE_WRITEBACK_BUFFER下参与功能路径。
 reg         eviction_buffer_valid;
 reg         eviction_buffer_sent;
 reg         eviction_buffer_maint;
@@ -564,10 +567,8 @@ always @(*) begin
             end
         end
         REFILL: begin
-            // Use refill_bank_we for state transition instead of ret_last.
-            // refill_bank_we uses __Vdly (stable during Verilator multi-pass
-            // evaluation), preventing REFILL→IDLE within a single clock edge
-            // which would clear data_ok_f before the IF stage consumes rdata.
+            // 用refill_bank_we而不是ret_last决定退出，避免Verilator多轮组合求值时
+            // 同一时钟沿内提前从REFILL跳回IDLE并清掉data_ok_f。
             if(refill_bank_we == 4'b1000) begin
                 main_next_state = IDLE;
             end
@@ -587,7 +588,10 @@ always @(*) begin
         end
     endcase
 end
-    // operations
+
+// ============================================================================
+// 请求、MSHR和回填状态更新
+// ============================================================================
 always @(posedge clk) begin
     if(reset) begin
         main_state <=  IDLE;
@@ -1367,6 +1371,9 @@ assign wr_req = dcache_writeback_buffer_enabled
               ? (eviction_buffer_valid && !eviction_buffer_sent)
               : (replace_needs_wr || inv_needs_wr);
 
+// ============================================================================
+// CPU响应、维护完成和kill过滤
+// ============================================================================
 // 完成信号按用途拆开：
 // - cpu_data_ok：普通CPU读/写命中、refill完成；给流水线load/fetch使用。
 // - maint_data_ok：CACOP INIT/INV/WBWAIT完成；给CACOP提交等待使用。
@@ -1432,6 +1439,9 @@ assign perf_miss       = lookup_miss;
 assign perf_load_miss  = lookup_miss & ~rq_op;
 assign perf_store_miss = lookup_miss &  rq_op;
 
+// ============================================================================
+// 仿真trace和Cache不变量
+// ============================================================================
 // synthesis translate_off
 initial begin
     cache_trace_enabled = 1'b0;
@@ -1694,9 +1704,7 @@ assign perf_replace_wait   = (main_state == REPLACE) && !cache_maint_active;
 
 `ifdef MYCPU_ENABLE_PERF_COUNTER
 `ifndef SYNTHESIS
-// DCache refill attribution is simulation-only.  The cache has no architectural
-// flush/generation input today, so killed-request counters remain observable
-// placeholders until that identity crosses the cache interface.
+// DCache回填归因只存在于仿真；综合构建不生成这些计数器和输出。
 reg         sim_refill_dump_enabled;
 reg         sim_refill_detail_enabled;
 reg  [63:0] sim_cycle;

@@ -90,6 +90,11 @@ wire [31:0] cpu_data_request_vaddr;
 wire        cpu_data_request_load_unsigned;
 wire        cpu_data_request_is_llsc;
 
+// ============================================================================
+// 1. CACOP请求生命周期和L1/L2维护顺序
+// ============================================================================
+// CPU侧CACOP只接受一次。DCache type1先等L1维护完成，再把同一op/address
+// 入队到L2；显式type2直接入队。完成信号覆盖请求实际经过的全部层级。
 always @(posedge clk) begin
     if(~resetn) begin
         cacop_valid_r <= 1'b0;
@@ -222,6 +227,10 @@ end
 wire         data_mem_type_f; // fresh CPU数据请求的缓存属性：1=CC cached，0=SUC uncached
 reg  [ 1:0]  data_mem_type_r; // 已被addr_ok接收、正在等data_ok的请求类型：00空闲，01 cached，10 uncached
 
+// ============================================================================
+// 2. 数据请求缓存属性锁存
+// ============================================================================
+// addr_ok后CPU地址可以变化，因此cached/uncached归属必须保持到data_ok。
 always @(posedge clk) begin
     if(~resetn) begin
         data_mem_type_r <= 2'b00;
@@ -257,6 +266,9 @@ wire         cache_inst_wr_req;
 wire         dcache_bus_rd_req;
 wire         dcache_bus_wr_req;
 
+// ============================================================================
+// 3. ICache请求和维护路由
+// ============================================================================
 assign cache_inst_req    = cache_inst_rd_req | cache_inst_wr_req;
 assign cache_inst_wr     = cache_inst_wr_req;
 // Cache端口只发整条cache line：4个32-bit beat，所以AXI len固定为3。
@@ -388,6 +400,9 @@ wire [ 3:0] dcache_bus_wr_wstrb;
 wire [127:0] dcache_bus_wr_data;
 wire         dcache_writeback_pending;
 
+// ============================================================================
+// 4. DCache与uncached/MMIO互斥仲裁
+// ============================================================================
 // CPU 不在 DMA order 写入处做硬件特判。Linux/PMON 应通过通用 cache
 // 属性和 CACOP 保证 descriptor 对 DMA 可见
 wire dcache_cacop_any      = dcache_cacop;
@@ -473,6 +488,9 @@ wire no_data_cacop_selected        = ~select_unsupported_cacop_data
 wire select_cached_cpu_data        = no_data_cacop_selected & data_mem_type_resp;
 wire select_uncached_cpu_data      = no_data_cacop_selected & ~data_mem_type_resp;
 
+// ============================================================================
+// 5. CPU响应选择和重复响应防护
+// ============================================================================
 wire unsupported_cacop_data_ok = select_unsupported_cacop_data;
 wire cacop_l1_done_now = (icache_cacop_accepted && cpu_inst_maint_data_ok_c)
                        || (dcache_cacop_accepted && cpu_data_maint_data_ok_c);
@@ -503,8 +521,7 @@ assign cpu_data_data_ok = unsupported_cacop_data_ok
                         | l2_cacop_data_ok
                         | cached_cpu_data_ok
                         | uncached_cpu_data_ok;
-// Latch size and byte address when data request is accepted,
-// since EXE stage may advance to the next instruction before data_ok fires.
+// data请求被接受后锁存宽度和低位地址；data_ok返回前EX可能已经进入下一条指令。
 reg [1:0] cpu_data_size_r;
 reg [1:0] cpu_data_addr_lo_r;
 reg       cpu_data_wr_r;
@@ -520,15 +537,15 @@ always @(posedge clk) begin
         cpu_data_wr_r      <= cpu_data_wr;
     end
 end
-// Cached data already arrives as the natural 32-bit word containing the target byte
-// lane, and MEM stage performs the final sub-word extraction/sign extension.
-// Only the uncached/MMIO path needs align_read_data() because the AXI bridge shifts
-// return data according to ARSIZE/address.
+// cached返回的是包含目标byte lane的自然32-bit word，由MEM完成子字提取和符号扩展。
+// uncached/MMIO返回会受AXI ARSIZE和地址低位影响，因此只对该路径执行align_read_data。
 assign cpu_data_rdata   = data_mem_type_resp ? dcache_rdata
                                              : align_read_data(cache_data_ret_data, cpu_data_size_r, cpu_data_addr_lo_r);
 
 
-//cpu core(sram interface)
+// ============================================================================
+// 6. CPU核心和L1 Cache实例
+// ============================================================================
 mycpu_core cpu_core(
     .clk              (clk             ),
     .resetn           (resetn          ),  //low active
