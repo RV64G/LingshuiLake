@@ -145,12 +145,25 @@ O1 先允许整数、分支和 mul/div 与独立 ALU 乱序执行，memory 与�
 O2 再开放保守乱序 load；store、uncached/MMIO、LL/SC、CSR、TLB、CACOP、DBAR、
 IBAR 和 ERTN 仍按提交边界严格串行。
 
+### 4.1 M1 乱序外壳
+
+M1 已建立独立的 16-entry ROB、32-entry rename map、8-entry integer IQ、双
+completion 和双顺序提交外壳。ROB tag 使用 4-bit index 和 8-bit generation；
+分支 checkpoint 恢复 rename map 并只保留分支及更老项，全局 flush 提升全部槽位
+generation，迟到 completion 不能完成复用后的槽位。
+
+定向测试覆盖双分配/双发射、乱序完成/顺序提交、同包 RAW、completion 唤醒、分支
+恢复、flush 握手抑制、stale completion、memory 到头发射，以及提交和分支快照同拍
+的映射清理。默认 `mycpu_core` 尚未实例化该模块，因此 M1 不计为 O1 性能候选，
+生产行为和 M0 相同；详细证据见
+`docs/perf/evidence/prelim_ooo/m1_ooo_shell.md`。
+
 ## 5. 里程碑状态
 
 | 里程碑 | 状态 | 正式证据 |
 | --- | --- | --- |
 | M0 顺序双发冻结 | 完成 | 70 MHz、两遍 20/20、routed setup/hold 通过，修复版证据已冻结 |
-| M1 乱序外壳 | 未开始 | - |
+| M1 乱序外壳 | 完成 | directed PASS；默认路径 10/10、Dhrystone、CoreMark Difftest |
 | M2 O1 整数/分支乱序 | 未开始 | - |
 | M3 O2 保守 LSQ | 未开始 | - |
 | M4 性能与提频 | 未开始 | - |
