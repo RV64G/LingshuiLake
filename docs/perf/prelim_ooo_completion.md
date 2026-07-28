@@ -19,13 +19,13 @@ execution_time = cycles / frequency
 | 项目 | 冻结值 |
 | --- | --- |
 | Chiplab 框架 | `614c047a1961ad505cb86755115d1dc28229b22a` |
-| myCPU HEAD | `b5ef05dc72ba0435638a06037b34fc83c8ad9a21` |
+| myCPU 版本 | `baseline/prelim-m0`（本节修复提交） |
 | 回退分支 | `baseline/prelim-m0` |
 | 开发分支 | `feat/prelim-ooo` |
 | SoC 配置 | `RUN_PERF_TEST`，`RUN_FUNC_TEST` 关闭 |
 | CPU 频率 | 70.000 MHz |
 | allbench 镜像 SHA-256 | `282f5973ec19b0bd9f735b4f9dd62d319cd6df5d6e530985d14af346c43fa128` |
-| bitstream SHA-256 | `0f427f77e53b3a33ef979f9b7dc577a1498839758e937a79a61ac9f90615339a` |
+| bitstream SHA-256 | `ef60fd832dc962921a554148bfe802649b1c232622da39e9767f72ad7efb3dc4` |
 
 M0 是五级顺序非对称双发：slot0 支持完整指令，slot1 支持 simple ALU；前端为
 Fetch Queue、BTB、2-bit BHT 和 RAS，后端真双提交。高级 DCache 特性和 blocking
@@ -33,20 +33,25 @@ L2 默认关闭。
 
 ### 2.2 当前框架实测
 
-当前保存的 70 MHz bitstream 完成一次官方性能测试 20/20：
+修复性能配置的数据 Cache 属性后，当前保存的 70 MHz bitstream 连续完成两遍
+官方性能测试 20/20：
 
-| 指标 | 结果 |
-| --- | ---: |
-| CPU count 总和 | 1,144,261,687 |
-| SoC count 总和 | 1,636,737,093 |
-| 初赛实际执行时间 | 16.36737093 s |
-| routed WNS/WHS | +0.051/+0.053 ns |
-| LUT/FF | 30,846/27,146 |
-| BRAM tile/DSP | 4.5/8 |
+| 指标 | 第 1 遍 | 第 2 遍 | 平均 |
+| --- | ---: | ---: | ---: |
+| 通过项 | 20/20 | 20/20 | 20/20 |
+| CPU count 总和 | 115,702,377 | 115,624,733 | 115,663,555 |
+| SoC count 总和 | 165,764,707 | 165,653,447 | 165,709,077 |
+| 初赛实际执行时间 | 1.65764707 s | 1.65653447 s | 1.65709077 s |
 
-该次原始 CSV 位于 Chiplab 顶层
-`fpga/nscscc-team/perf_allbench_hw.csv`。当前精确源码和 bitstream 的第二遍
-20 项测试仍待补齐，因此本节暂不把单遍波动当作最终 A/B 结论。
+两遍 CPU count 总和相差 `0.067107%`，最大单项波动为测试 16 的
+`0.230793%`。实现后的 routed WNS/WHS 为 `+0.064/+0.054 ns`，0 个
+setup/hold failing endpoint；资源为 30,908 LUT、27,146 FF、4.5 BRAM tile
+和 8 DSP。
+
+原始结果保存在
+`docs/perf/evidence/prelim_ooo/m0_cached_70mhz_run1.csv` 和
+`m0_cached_70mhz_run2.csv`。修复前的单遍结果保留为问题复现证据，不再作为
+M0 性能基线。
 
 ### 2.3 已有回归证据
 
@@ -63,6 +68,35 @@ Dhrystone、CoreMark CRC 和 Linux 5.14 `/ #`。
 | --- | ---: | ---: | ---: |
 | Dhrystone | 1,865 | 503 | 0.270 |
 | CoreMark | 521,948 | 275,329 | 0.528 |
+
+### 2.4 OpenLA500 十倍差距根因
+
+OpenLA500 与 M0 使用同一份 bitcount 诊断镜像，均完成 10 轮 workload，排除了
+SIMU_FLAG、少跑循环和测试镜像差异。同一结束 PC 的 Verilator 对照如下：
+
+| CPU | cycles | instructions | IPC |
+| --- | ---: | ---: | ---: |
+| OpenLA500 | 376,790 | 312,763 | 0.830 |
+| M0，PERF 配置 | 484,312 | 312,763 | 0.646 |
+
+因此两者纯微架构差距约为 1.29 倍，不能解释板上 13.93 倍的 CPU count 差距。
+M0 PMU 进一步确认 PERF 配置下 28,577 次 load 和 8,477 次 store 全部走
+uncached，cached load/store 均为 0。原因是裁掉 TLB/MMU 后仍直接使用
+`CRMD.DATM[0]`；性能启动代码配置的 DMW/MAT 值使普通 DDR 数据访问落入
+uncached 路径。零延迟 SRAM 仿真掩盖了该问题，真实 DDR 延迟则把 37,054 次
+阻塞访问放大为数百万周期。
+
+临时 A/B 将 `0x1xxxxxxx` DDR 窗口恢复为 cached 后，在相同随机 AXI 延迟下，
+cycles 从 553,867 降至 451,719，DCache 只剩 35 次 load miss 和 45 次 store
+miss。正式修复仅作用于 `RUN_PERF_TEST`：`0x1xxxxxxx` 走 DCache，`0xbfafxxxx`
+等 MMIO 继续 uncached。
+
+70 MHz 修复版实现的 routed WNS/WHS 为 `+0.064/+0.054 ns`。原始 allbench
+bitcount 板测从 `4,644,925` 周期降至 `452,899` 周期，提升 `10.256x`；相比
+OpenLA500 的 `348,811` 周期只慢 `1.298x`，与同程序仿真的 `1.29x` 微架构差距
+一致。完整 20 项两遍实测的平均 SoC 时间为 `1.65709077 s`，相比修复前
+`16.36737093 s` 提升 `9.877x`。该结果闭环证明十倍差距来自错误的 uncached
+数据路径。
 
 ## 3. RIDECORE 参考映射
 
@@ -115,7 +149,7 @@ IBAR 和 ERTN 仍按提交边界严格串行。
 
 | 里程碑 | 状态 | 正式证据 |
 | --- | --- | --- |
-| M0 顺序双发冻结 | 进行中 | 分支和单遍 20/20 已冻结；当前精确 bitstream 第二遍待补 |
+| M0 顺序双发冻结 | 完成 | 70 MHz、两遍 20/20、routed setup/hold 通过，修复版证据已冻结 |
 | M1 乱序外壳 | 未开始 | - |
 | M2 O1 整数/分支乱序 | 未开始 | - |
 | M3 O2 保守 LSQ | 未开始 | - |

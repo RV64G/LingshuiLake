@@ -1,0 +1,2 @@
+bench_id,bench_name,status,soc_count_hex,cpu_count_hex,led_rg0_hex,led_rg1_hex,switch_vio_hex,debug_pc_hex,debug_excp_hex,debug_era_hex,debug_badv_hex,debug_axi_hex,debug_araddr_hex,debug_awaddr_hex,debug_cache_hex
+1,bitcount,pass,0009e3f0,0006e923,1,1,7E,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000

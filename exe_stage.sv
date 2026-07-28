@@ -792,7 +792,14 @@ assign es_to_ms_bus.is_tlbfill      = es_is_tlbfill;
 // 后续若按测试集裁掉MMU/TLB，优先从这里和流水线bus里的TLB管理字段一起包宏。
 `ifdef MYCPU_DISABLE_TLB_MMU
 assign data_access_paddr = data_access_vaddr;
+`ifdef RUN_PERF_TEST
+// 性能程序的代码、数据和栈位于0x1c000000 DDR窗口；该窗口必须走DCache。
+// confreg、UART和timer仍位于0xbfafxxxx，继续按CRMD.DATM走uncached直通。
+assign data_mem_type = (data_access_vaddr[31:28] == 4'h1)
+                     ? 1'b1 : crmd_datm[0];
+`else
 assign data_mem_type = crmd_datm[0];
+`endif
 assign data_trans_direct = 1'b1;
 assign data_trans_dmw0 = 1'b0;
 assign data_trans_dmw1 = 1'b0;
