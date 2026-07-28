@@ -34,6 +34,7 @@ module ooo_window (
 
     output wire [4:0]           rob_count,
     output wire [3:0]           iq_count,
+    output wire [3:0]           lsq_count,
     output ooo_rob_tag_t        rob_head_tag
 );
 
@@ -78,6 +79,14 @@ reg                     iq_store      [0:OOO_IQ_ENTRIES-1];
 reg                     iq_branch     [0:OOO_IQ_ENTRIES-1];
 reg                     iq_serializing[0:OOO_IQ_ENTRIES-1];
 
+localparam OOO_LSQ_ENTRIES = 8;
+reg                     lsq_valid [0:OOO_LSQ_ENTRIES-1];
+ooo_rob_tag_t           lsq_tag   [0:OOO_LSQ_ENTRIES-1];
+reg                     lsq_store [0:OOO_LSQ_ENTRIES-1];
+reg [3:0]               lsq_count_r;
+reg [2:0]               lsq_free;
+reg                     lsq_free_found;
+
 integer i;
 integer j;
 integer k;
@@ -117,12 +126,27 @@ always @(*) begin
     end
 end
 
+always @(*) begin
+    lsq_count_r = 4'b0;
+    lsq_free = 3'b0;
+    lsq_free_found = 1'b0;
+    for (i = 0; i < OOO_LSQ_ENTRIES; i = i + 1) begin
+        if (lsq_valid[i])
+            lsq_count_r = lsq_count_r + 1'b1;
+        else if (!lsq_free_found) begin
+            lsq_free = i[2:0];
+            lsq_free_found = 1'b1;
+        end
+    end
+end
+
 wire [4:0] requested_rob_count = rob_count_r + {{3{1'b0}}, dispatch_num};
 wire rob_has_space = (requested_rob_count <= OOO_ROB_ENTRIES);
 wire iq_has_space = !dispatch0.valid
                   || (iq_free0_found && (!dispatch1_valid || iq_free1_found));
+wire lsq_has_space = !dispatch0.memory || lsq_free_found;
 assign dispatch_ready = !global_flush && !branch_flush
-                      && rob_has_space && iq_has_space
+                      && rob_has_space && iq_has_space && lsq_has_space
                       && !rob_has_serializing
                       && (!dispatch0.serializing || (rob_count_r == 0));
 wire dispatch_fire0 = dispatch_ready && dispatch0.valid;
@@ -138,6 +162,7 @@ assign dispatch1_tag.generation = rob_generation[dispatch1_index] + 1'b1;
 
 assign rob_count = rob_count_r;
 assign iq_count = iq_count_r;
+assign lsq_count = lsq_count_r;
 assign rob_head_tag.index = rob_head;
 assign rob_head_tag.generation = rob_generation[rob_head];
 
@@ -268,6 +293,9 @@ reg [3:0] select0_age;
 reg [3:0] select1_age;
 reg       candidate_ready;
 reg [3:0] candidate_age;
+reg [31:0] candidate_addr;
+reg        candidate_has_older_store;
+reg        candidate_early_load;
 
 always @(*) begin
     select0_found = 1'b0;
@@ -279,8 +307,26 @@ always @(*) begin
 
     for (i = 0; i < OOO_IQ_ENTRIES; i = i + 1) begin
         candidate_age = rob_age(iq_tag[i].index);
+        candidate_addr = iq_src1_value[i] + iq_pipe[i].imm;
+        candidate_has_older_store = 1'b0;
+        for (j = 0; j < OOO_LSQ_ENTRIES; j = j + 1)
+            if (lsq_valid[j] && lsq_store[j]
+                && (rob_age(lsq_tag[j].index) < candidate_age))
+                candidate_has_older_store = 1'b1;
+        candidate_early_load = 1'b0;
+`ifdef RUN_PERF_TEST
+`ifdef MYCPU_DISABLE_TLB_MMU
+        // PERF no-MMU配置中0x1xxxxxxx是普通cached DDR；其余地址可能是MMIO。
+        candidate_early_load = iq_memory[i] && !iq_store[i]
+                             && iq_pipe[i].res_from_mem
+                             && !iq_pipe[i].inst_ll_w
+                             && (candidate_addr[31:28] == 4'h1)
+                             && !candidate_has_older_store;
+`endif
+`endif
         candidate_ready = iq_valid[i] && iq_src1_ready[i] && iq_src2_ready[i]
                         && (!(iq_serializing[i] || iq_memory[i] || iq_store[i])
+                            || candidate_early_load
                             || (iq_tag[i].index == rob_head
                                 && iq_tag[i].generation
                                    == rob_generation[rob_head]));
@@ -415,6 +461,11 @@ always @(posedge clk) begin
             iq_branch[i] <= 1'b0;
             iq_serializing[i] <= 1'b0;
         end
+        for (i = 0; i < OOO_LSQ_ENTRIES; i = i + 1) begin
+            lsq_valid[i] <= 1'b0;
+            lsq_tag[i] <= '0;
+            lsq_store[i] <= 1'b0;
+        end
     end
     else if (branch_tag_live) begin
         rob_tail <= branch_tag.index + 1'b1;
@@ -431,6 +482,11 @@ always @(posedge clk) begin
                 && (rob_age(iq_tag[i].index) > rob_age(branch_tag.index)))
                 iq_valid[i] <= 1'b0;
         end
+        for (i = 0; i < OOO_LSQ_ENTRIES; i = i + 1) begin
+            if (lsq_valid[i]
+                && (rob_age(lsq_tag[i].index) > rob_age(branch_tag.index)))
+                lsq_valid[i] <= 1'b0;
+        end
         for (i = 0; i < 32; i = i + 1) begin
             map_valid[i] <= checkpoint_map_valid[branch_tag.index][i];
             map_tag[i] <= checkpoint_map_tag[branch_tag.index][i];
@@ -443,6 +499,13 @@ always @(posedge clk) begin
         if (completion1_live) begin
             rob_complete[completion1.tag.index] <= 1'b1;
             rob_result[completion1.tag.index] <= completion1.pipe;
+        end
+        for (i = 0; i < OOO_LSQ_ENTRIES; i = i + 1) begin
+            if (lsq_valid[i]
+                && ((completion0_live && tag_equal(lsq_tag[i], completion0.tag))
+                    || (completion1_live
+                        && tag_equal(lsq_tag[i], completion1.tag))))
+                lsq_valid[i] <= 1'b0;
         end
         for (i = 0; i < OOO_IQ_ENTRIES; i = i + 1) begin
             if (iq_valid[i]
@@ -522,6 +585,13 @@ always @(posedge clk) begin
             rob_complete[completion1.tag.index] <= 1'b1;
             rob_result[completion1.tag.index] <= completion1.pipe;
         end
+        for (i = 0; i < OOO_LSQ_ENTRIES; i = i + 1) begin
+            if (lsq_valid[i]
+                && ((completion0_live && tag_equal(lsq_tag[i], completion0.tag))
+                    || (completion1_live
+                        && tag_equal(lsq_tag[i], completion1.tag))))
+                lsq_valid[i] <= 1'b0;
+        end
 
         if (issue_fire0)
             iq_valid[select0] <= 1'b0;
@@ -577,6 +647,11 @@ always @(posedge clk) begin
             iq_store[iq_free0] <= dispatch0.store;
             iq_branch[iq_free0] <= dispatch0.branch;
             iq_serializing[iq_free0] <= dispatch0.serializing;
+            if (dispatch0.memory) begin
+                lsq_valid[lsq_free] <= 1'b1;
+                lsq_tag[lsq_free] <= dispatch0_tag;
+                lsq_store[lsq_free] <= dispatch0.store;
+            end
 
             if (dispatch0.pipe.gr_we && (dispatch0.pipe.dest != 0)) begin
                 map_valid[dispatch0.pipe.dest] <= 1'b1;

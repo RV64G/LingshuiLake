@@ -169,6 +169,17 @@ O1 通过整核 lint、M1 directed test 和 10/10 direct Difftest。Dhrystone �
 增加 9.289%。因此 O1 是功能检查点，不是当前性能候选。详细证据见
 `docs/perf/evidence/prelim_ooo/o1_integer_branch.md`。
 
+### 4.3 O2 保守 LSQ
+
+O2 已增加 8-entry LSQ。只有 PERF/no-MMU 配置下、地址落入 `0x1xxxxxxx`
+cached DDR 且不存在更老 store 的普通 load 可以提前发射；MMIO、全 MMU、
+store、LL/SC 和 CACOP 保持 ROB 头串行。
+
+新增 early-load directed test 通过；全 MMU direct Difftest 10/10 通过且 cycles
+与 O1 逐项相同。PERF/no-MMU direct Difftest 存在 NEMU 地址别名不兼容，关闭
+Difftest 的长仿真又没有可靠退出，因此尚无可用的 O2 性能 A/B，必须由后续板测
+补齐。详细证据见 `docs/perf/evidence/prelim_ooo/o2_conservative_lsq.md`。
+
 ## 5. 里程碑状态
 
 | 里程碑 | 状态 | 正式证据 |
@@ -176,7 +187,7 @@ O1 通过整核 lint、M1 directed test 和 10/10 direct Difftest。Dhrystone �
 | M0 顺序双发冻结 | 完成 | 70 MHz、两遍 20/20、routed setup/hold 通过，修复版证据已冻结 |
 | M1 乱序外壳 | 完成 | directed PASS；默认路径 10/10、Dhrystone、CoreMark Difftest |
 | M2 O1 整数/分支乱序 | 完成，非性能候选 | 整核 lint、direct 10/10、两项性能 Difftest |
-| M3 O2 保守 LSQ | 未开始 | - |
+| M3 O2 保守 LSQ | 完成，待板测性能 | directed PASS；全 MMU direct 10/10且与O1等周期 |
 | M4 性能与提频 | 未开始 | - |
 | M5 Cache 复评 | 未开始 | - |
 

@@ -42,6 +42,7 @@ ooo_rob_tag_t dispatch0_tag;
 ooo_rob_tag_t dispatch1_tag;
 ooo_rob_tag_t branch_tag;
 ooo_rob_tag_t rob_head_tag;
+wire [3:0] lsq_count_unused;
 
 wire decode_branch = decode_pipe.br_op.uncond_pc | decode_pipe.br_op.beq
                    | decode_pipe.br_op.bne | decode_pipe.br_op.blt
@@ -188,6 +189,7 @@ ooo_window u_ooo_window (
     .commit1_ready   (commit_ready),
     .rob_count       (rob_count),
     .iq_count        (iq_count),
+    .lsq_count       (lsq_count_unused),
     .rob_head_tag    (rob_head_tag)
 );
 

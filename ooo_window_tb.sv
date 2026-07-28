@@ -25,6 +25,7 @@ reg commit0_ready;
 reg commit1_ready;
 wire [4:0] rob_count;
 wire [3:0] iq_count;
+wire [3:0] lsq_count;
 ooo_rob_tag_t rob_head_tag;
 
 ooo_rob_tag_t tag_a;
@@ -59,6 +60,7 @@ ooo_window dut(
     .commit1_ready(commit1_ready),
     .rob_count(rob_count),
     .iq_count(iq_count),
+    .lsq_count(lsq_count),
     .rob_head_tag(rob_head_tag)
 );
 
@@ -374,6 +376,50 @@ initial begin
     dispatch0 = '0;
     check_condition(issue0.valid && (issue0.pipe.src1_value == 32'h11),
            "branch recovery must not restore a same-cycle committed mapping");
+
+`ifdef RUN_PERF_TEST
+    // cached load在没有更老store时可越过未完成ALU执行，但仍须等待ROB顺序提交。
+    global_flush = 1'b1;
+    tick();
+    global_flush = 1'b0;
+    issue0_ready = 1'b0;
+    make_uop(dispatch0, 32'h8000, 1'b1, 5'd13,
+             1'b0, 0, 1, 1'b0, 0, 2, 1'b1, 1'b0, 1'b0);
+    #1;
+    tag_a = dispatch0_tag;
+    tick();
+    dispatch0 = '0;
+    issue0_ready = 1'b1;
+    tick();
+    issue0_ready = 1'b0;
+
+    make_uop(dispatch0, 32'h8004, 1'b1, 5'd14,
+             1'b0, 0, 32'h1c001000, 1'b0, 0, 0,
+             1'b0, 1'b0, 1'b0);
+    dispatch0.memory = 1'b1;
+    dispatch0.pipe.res_from_mem = 1'b1;
+    dispatch0.pipe.imm = 32'h20;
+    #1;
+    tag_b = dispatch0_tag;
+    tick();
+    dispatch0 = '0;
+    check_condition(lsq_count == 1, "early load must allocate one LSQ entry");
+    check_condition(issue0.valid && (issue0.tag == tag_b),
+           "cached load should bypass an incomplete older ALU");
+    issue0_ready = 1'b1;
+    tick();
+    issue0_ready = 1'b0;
+    make_completion(completion0, tag_b, 32'h8004, 5'd14, 32'h1414);
+    tick();
+    completion0 = '0;
+    check_condition(lsq_count == 0, "load completion must release its LSQ entry");
+    check_condition(!commit0.valid, "early load must not bypass ROB commit order");
+    make_completion(completion0, tag_a, 32'h8000, 5'd13, 32'h1313);
+    tick();
+    completion0 = '0;
+    check_condition(commit0.valid && commit1.valid,
+           "completed early load should retire after its older ALU");
+`endif
 
     $display("OOO_WINDOW_TB PASS");
     $finish;
