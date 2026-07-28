@@ -177,6 +177,8 @@ assign ms_to_ws_bus_pack.dest          = ms_dest;
 assign ms_to_ws_bus_pack.final_result  = ms_final_result;
 assign ms_to_ws_bus_pack.pc            = ms_pc;
 assign ms_to_ws_bus_pack.slot1_valid    = es_to_ms_bus_r.slot1_valid && !ms_ex;
+assign ms_to_ws_bus_pack.ooo_tag        = es_to_ms_bus_r.ooo_tag;
+assign ms_to_ws_bus_pack.slot1_ooo_tag  = es_to_ms_bus_r.slot1_ooo_tag;
 `ifdef SIMULATION
 assign ms_to_ws_bus_pack.slot1_verify_id         = es_to_ms_bus_r.slot1_verify_id;
 assign ms_to_ws_bus_pack.slot1_verify_generation = es_to_ms_bus_r.slot1_verify_generation;

@@ -15,6 +15,12 @@
 `endif
 `endif
 
+// 16-entry ROB + 8-entry IQ轻量乱序后端。O1已经接入原EX/MEM/WB语义路径，
+// 系统指令串行，访存仅允许在ROB头发射。
+`ifndef MYCPU_ENABLE_OOO_BACKEND
+`define MYCPU_ENABLE_OOO_BACKEND
+`endif
+
 // 流水线性能计数器开关。
 // 打开后会在core内部生成一组32位计数器，并汇总成perf_debug_bus，方便后续接ILA观察。
 // 需要测“无调试逻辑”的纯净频率上限时，可以在工程里预定义MYCPU_DISABLE_PERF_COUNTER，

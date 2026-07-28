@@ -518,9 +518,14 @@ wire load_use_data_wait = ~(wb_redirect_req | addr_trans_refetch_req | ws_idle_o
 wire mem_addr_or_store_data_wait_ex_forward = ~(wb_redirect_req | addr_trans_refetch_req | ws_idle_op)
                                            && (((res_from_mem | mem_we | dec.cache) && rj_hazard_from_es)
                                             || (mem_we && src_reg_is_rd && rd_hazard_from_es));
+`ifdef MYCPU_ENABLE_OOO_BACKEND
+// GPR依赖由rename map和ROB tag处理；CSR/TLB仍在首版窗口边界串行化。
+assign ds_ready_go = ~tlb_stall & ~csr_stall;
+`else
 assign ds_ready_go = ~load_use_data_wait & ~mem_addr_or_store_data_wait_ex_forward
                    & ~slot1_forward_data_wait
                    & ~tlb_stall & ~csr_stall;
+`endif
 
 `ifdef MYCPU_ENABLE_PERF_COUNTER
 assign perf_id_stall_load_use   = ds_valid && !ds_flush_req && load_use_data_wait;
@@ -1342,6 +1347,11 @@ assign slot1_commit_entry.src1_from_slot0 = pair_slot1_src1_from_slot0;
 assign slot1_commit_entry.src2_from_slot0 = pair_slot1_src2_from_slot0;
 
 assign ds_to_es_bus.slot1_valid    = slot1_ds_entry_r.valid;
+assign ds_to_es_bus.slot1_ooo_tag  = 12'b0;
+assign ds_to_es_bus.slot1_src1_uses_reg = slot1_ds_entry_r.src1_uses_reg;
+assign ds_to_es_bus.slot1_src1_arch = slot1_ds_entry_r.src1_raddr;
+assign ds_to_es_bus.slot1_src2_uses_reg = slot1_ds_entry_r.src2_uses_reg;
+assign ds_to_es_bus.slot1_src2_arch = slot1_ds_entry_r.src2_raddr;
 `ifdef SIMULATION
 assign ds_to_es_bus.slot1_verify_id         = slot1_ds_entry_r.verify_id;
 assign ds_to_es_bus.slot1_verify_generation = slot1_ds_entry_r.verify_generation;
@@ -1357,6 +1367,13 @@ assign ds_to_es_bus.slot1_alu_src1 = slot1_ds_alu_src1;
 assign ds_to_es_bus.slot1_alu_src2 = slot1_ds_alu_src2;
 assign ds_to_es_bus.slot1_src1_from_slot0 = slot1_ds_entry_r.src1_from_slot0;
 assign ds_to_es_bus.slot1_src2_from_slot0 = slot1_ds_entry_r.src2_from_slot0;
+assign ds_to_es_bus.ooo_tag         = 12'b0;
+assign ds_to_es_bus.src1_uses_reg   = src_uses_rj_value;
+assign ds_to_es_bus.src1_arch       = dec_fields.rj;
+assign ds_to_es_bus.src2_uses_reg   = src_reg_is_rd ? src_uses_rd_value
+                                                    : src_uses_rk_value;
+assign ds_to_es_bus.src2_arch       = src_reg_is_rd ? dec_fields.rd
+                                                    : dec_fields.rk;
 
 // 写回/CSR控制依赖异常优先级，必须放在ds_ex/error_inst/inst_priv_err之后生成。
 assign ds_rf_we = ~dec.store_no_result
@@ -1726,6 +1743,7 @@ always @(posedge clk) begin
             || pair_serializing || pair_slot1_dec.mem || pair_slot1_muldiv
             || !pair_slot1_simple_alu))
             $fatal(1, "slot1 issued outside the simple-ALU legality envelope");
+`ifndef MYCPU_ENABLE_OOO_BACKEND
         if (ds_issue && slot1_ds_entry_r.valid && slot1_forward_data_wait)
             $fatal(1, "slot1 issued before an older load result became valid");
         if (ds_issue && slot1_ds_entry_r.valid && slot1_src1_from_es1
@@ -1790,6 +1808,7 @@ always @(posedge clk) begin
             && !rk_forward_from_es_slot1 && !rk_forward_from_es
             && rk_forward_from_ms_slot1 && (rkd_value != ms_slot1_rf_wdata))
             $fatal(1, "slot1 MEM rk forwarding mismatch");
+`endif
     end
 end
 // synthesis translate_on

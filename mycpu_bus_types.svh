@@ -248,6 +248,11 @@ typedef struct packed {
 // ID -> EX流水线总线。字段顺序保持旧{...}打包顺序。
 typedef struct packed {
     reg        slot1_valid;
+    reg [11:0] slot1_ooo_tag;
+    reg        slot1_src1_uses_reg;
+    reg [ 4:0] slot1_src1_arch;
+    reg        slot1_src2_uses_reg;
+    reg [ 4:0] slot1_src2_arch;
 `ifdef SIMULATION
     reg [31:0] slot1_verify_id;
     reg [15:0] slot1_verify_generation;
@@ -263,6 +268,11 @@ typedef struct packed {
     reg [31:0] slot1_alu_src2;
     reg        slot1_src1_from_slot0;
     reg        slot1_src2_from_slot0;
+    reg [11:0] ooo_tag;
+    reg        src1_uses_reg;
+    reg [ 4:0] src1_arch;
+    reg        src2_uses_reg;
+    reg [ 4:0] src2_arch;
 `ifndef MYCPU_DISABLE_TLB_MMU
     reg        invtlb;       // INVTLB指令有效：提交时按op/asid/vppn使TLB项失效
     reg [ 4:0] invtlb_op;    // INVTLB失效范围选择，合法op为0..6
@@ -349,6 +359,8 @@ typedef struct packed {
 // EX -> MEM流水线总线。字段顺序保持旧{...}打包顺序。
 typedef struct packed {
     reg        slot1_valid;
+    reg [11:0] slot1_ooo_tag;
+    reg [11:0] ooo_tag;
 `ifdef SIMULATION
     reg [31:0] slot1_verify_id;
     reg [15:0] slot1_verify_generation;
@@ -429,6 +441,8 @@ typedef struct packed {
 // MEM -> WB流水线总线。字段顺序保持旧{...}打包顺序。
 typedef struct packed {
     reg        slot1_valid;
+    reg [11:0] slot1_ooo_tag;
+    reg [11:0] ooo_tag;
 `ifdef SIMULATION
     reg [31:0] slot1_verify_id;
     reg [15:0] slot1_verify_generation;

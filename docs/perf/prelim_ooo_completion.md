@@ -158,13 +158,24 @@ generation，迟到 completion 不能完成复用后的槽位。
 生产行为和 M0 相同；详细证据见
 `docs/perf/evidence/prelim_ooo/m1_ooo_shell.md`。
 
+### 4.2 O1 整数/分支乱序
+
+O1 已把乱序窗口接入生产流水：ID 双 uop 经 rename/dispatch 后由 IQ
+oldest-ready 选择，沿用原 EX/MEM 完成，再由 ROB 严格顺序双提交。CSR、TLB、
+异常和控制副作用保持串行；访存暂时只在 ROB 头发射。
+
+O1 通过整核 lint、M1 directed test 和 10/10 direct Difftest。Dhrystone 为
+16,036,233 cycles，相比 M1 增加 0.0523%；CoreMark 为 12,783,004 cycles，
+增加 9.289%。因此 O1 是功能检查点，不是当前性能候选。详细证据见
+`docs/perf/evidence/prelim_ooo/o1_integer_branch.md`。
+
 ## 5. 里程碑状态
 
 | 里程碑 | 状态 | 正式证据 |
 | --- | --- | --- |
 | M0 顺序双发冻结 | 完成 | 70 MHz、两遍 20/20、routed setup/hold 通过，修复版证据已冻结 |
 | M1 乱序外壳 | 完成 | directed PASS；默认路径 10/10、Dhrystone、CoreMark Difftest |
-| M2 O1 整数/分支乱序 | 未开始 | - |
+| M2 O1 整数/分支乱序 | 完成，非性能候选 | 整核 lint、direct 10/10、两项性能 Difftest |
 | M3 O2 保守 LSQ | 未开始 | - |
 | M4 性能与提频 | 未开始 | - |
 | M5 Cache 复评 | 未开始 | - |

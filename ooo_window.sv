@@ -91,6 +91,7 @@ reg [OOO_IQ_IDX_W-1:0] iq_free0;
 reg [OOO_IQ_IDX_W-1:0] iq_free1;
 reg       iq_free0_found;
 reg       iq_free1_found;
+reg       rob_has_serializing;
 
 always @(*) begin
     iq_count_r = 4'b0;
@@ -98,6 +99,10 @@ always @(*) begin
     iq_free1 = '0;
     iq_free0_found = 1'b0;
     iq_free1_found = 1'b0;
+    rob_has_serializing = 1'b0;
+    for (i = 0; i < OOO_ROB_ENTRIES; i = i + 1)
+        if (rob_valid[i] && rob_serializing[i])
+            rob_has_serializing = 1'b1;
     for (i = 0; i < OOO_IQ_ENTRIES; i = i + 1) begin
         if (iq_valid[i])
             iq_count_r = iq_count_r + 1'b1;
@@ -117,7 +122,9 @@ wire rob_has_space = (requested_rob_count <= OOO_ROB_ENTRIES);
 wire iq_has_space = !dispatch0.valid
                   || (iq_free0_found && (!dispatch1_valid || iq_free1_found));
 assign dispatch_ready = !global_flush && !branch_flush
-                      && rob_has_space && iq_has_space;
+                      && rob_has_space && iq_has_space
+                      && !rob_has_serializing
+                      && (!dispatch0.serializing || (rob_count_r == 0));
 wire dispatch_fire0 = dispatch_ready && dispatch0.valid;
 wire dispatch_fire1 = dispatch_ready && dispatch1_valid;
 wire [1:0] dispatch_fire_num = {1'b0, dispatch_fire0}
@@ -292,7 +299,9 @@ always @(*) begin
                         && !iq_store[i] && !iq_branch[i]
                         && !iq_serializing[i]
                         && (i[OOO_IQ_IDX_W-1:0] != select0);
-        if (candidate_ready && select0_found && !iq_serializing[select0]
+        if (candidate_ready && select0_found
+            && !(iq_serializing[select0] || iq_memory[select0]
+                 || iq_store[select0])
             && (!select1_found || (candidate_age < select1_age))) begin
             select1_found = 1'b1;
             select1 = i[OOO_IQ_IDX_W-1:0];
@@ -330,7 +339,12 @@ wire [OOO_ROB_IDX_W-1:0] rob_head1 = rob_head + 1'b1;
 wire commit1_available = (rob_count_r > 1) && commit0_available
                        && !rob_serializing[rob_head]
                        && !rob_serializing[rob_head1]
-                       && rob_valid[rob_head1] && rob_complete[rob_head1];
+                       && rob_valid[rob_head1] && rob_complete[rob_head1]
+                       && (rob_result[rob_head1].pc
+                           == (rob_result[rob_head].pc + 32'd4))
+                       && !(rob_dst_we[rob_head] && rob_dst_we[rob_head1]
+                            && (rob_dst[rob_head] != 5'd0)
+                            && (rob_dst[rob_head] == rob_dst[rob_head1]));
 
 always @(*) begin
     commit0 = '0;

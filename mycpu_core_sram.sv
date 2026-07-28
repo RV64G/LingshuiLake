@@ -1469,10 +1469,14 @@ wire         ds_allowin;
 wire         es_allowin;
 wire         ms_allowin;
 wire         ws_allowin;
+wire         id_es_allowin;
+wire         mem_ws_allowin;
 wire         fs_to_ds_valid;
+wire         id_to_backend_valid;
 wire         ds_to_es_valid;
 wire         es_to_ms_valid;
-	wire         ms_to_ws_valid;
+wire         mem_to_backend_valid;
+wire         ms_to_ws_valid;
 `ifdef MYCPU_ENABLE_PERF_COUNTER
 wire         perf_if_wait_data;
 wire         perf_if_backpressure;
@@ -1668,8 +1672,10 @@ wire        ds_pop_two;
 `ifdef MYCPU_ENABLE_PERF_COUNTER
 wire [3:0]  perf_frontend_supply_reason;
 `endif
+wire ds_to_es_bus_t id_to_backend_bus;
 wire ds_to_es_bus_t ds_to_es_bus;
 wire es_to_ms_bus_t es_to_ms_bus;
+wire ms_to_ws_bus_t mem_to_backend_bus;
 wire ms_to_ws_bus_t ms_to_ws_bus;
 wire ws_to_rf_bus_t ws_to_rf_bus;
 wire ws_to_rf_bus_t ws_to_rf_bus1;
@@ -1732,6 +1738,39 @@ wire [15:0] verify_slot1_mem_kill_generation;
 `endif
 wire        mem_data;
 wire        ms_ld_valid;
+
+`ifdef MYCPU_ENABLE_OOO_BACKEND
+wire [4:0] ooo_rob_count;
+wire [3:0] ooo_iq_count;
+ooo_backend_adapter u_ooo_backend_adapter (
+    .clk             (clk),
+    .reset           (reset),
+    .decode_valid    (id_to_backend_valid),
+    .decode_pipe     (id_to_backend_bus),
+    .decode_ready    (id_es_allowin),
+    .execute_valid   (ds_to_es_valid),
+    .execute_pipe    (ds_to_es_bus),
+    .execute_ready   (es_allowin),
+    .complete_valid  (mem_to_backend_valid),
+    .complete_pipe   (mem_to_backend_bus),
+    .branch_flush    (es_br_flush),
+    .branch_tag_raw  (es_to_ms_bus.ooo_tag),
+    .global_flush    (wb_redirect_req | ws_idle_op),
+    .commit_valid    (ms_to_ws_valid),
+    .commit_pipe     (ms_to_ws_bus),
+    .commit_ready    (ws_allowin),
+    .rob_count       (ooo_rob_count),
+    .iq_count        (ooo_iq_count)
+);
+assign mem_ws_allowin = 1'b1;
+`else
+assign id_es_allowin        = es_allowin;
+assign ds_to_es_valid       = id_to_backend_valid;
+assign ds_to_es_bus         = id_to_backend_bus;
+assign mem_ws_allowin       = ws_allowin;
+assign ms_to_ws_valid       = mem_to_backend_valid;
+assign ms_to_ws_bus         = mem_to_backend_bus;
+`endif
 
 // CSR读口和EX级CSR写载荷。
 wire [15:0] csr_rnum;
@@ -2163,7 +2202,7 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
     .clk            (clk            ),
     .reset          (reset          ),
     //allowin
-    .es_allowin     (es_allowin     ),
+    .es_allowin     (id_es_allowin  ),
     .ds_allowin     (ds_allowin     ),
     //from fs
     .fs_to_ds_valid (fs_to_ds_valid ),
@@ -2172,8 +2211,8 @@ id_stage #(.TLBNUM(TLBNUM)) id_stage(
     .fs_to_ds_slot1_bus  (fs_to_ds_slot1_bus  ),
     .ds_pop_two     (ds_pop_two     ),
     //to es
-    .ds_to_es_valid (ds_to_es_valid ),
-    .ds_to_es_bus   (ds_to_es_bus   ),
+    .ds_to_es_valid (id_to_backend_valid),
+    .ds_to_es_bus   (id_to_backend_bus),
     // GPR读口；写口在core顶层由WB统一接入regfile
     .rf_raddr1       (rf_raddr1      ),
     .rf_rdata1       (rf_rdata1      ),
@@ -2475,14 +2514,14 @@ mem_stage mem_stage(
     .clk            (clk            ),
     .reset          (reset          ),
     // 流水线握手
-    .ws_allowin     (ws_allowin     ),
+    .ws_allowin     (mem_ws_allowin ),
     .ms_allowin     (ms_allowin     ),
     // 来自EX
     .es_to_ms_valid (es_to_ms_valid ),
     .es_to_ms_bus   (es_to_ms_bus   ),
     // 送往WB
-    .ms_to_ws_valid (ms_to_ws_valid ),
-    .ms_to_ws_bus   (ms_to_ws_bus   ),
+    .ms_to_ws_valid (mem_to_backend_valid),
+    .ms_to_ws_bus   (mem_to_backend_bus),
     // 数据SRAM/cache返回
     .data_sram_rdata(data_sram_rdata),
     .data_sram_data_ok(data_sram_data_ok),
@@ -2611,6 +2650,7 @@ wb_stage wb_stage(
 
 `ifdef SIMULATION
 `ifndef MYCPU_USE_SERIAL_SLOT1_REPLAY
+`ifndef MYCPU_ENABLE_OOO_BACKEND
 wire verify_slot1_issue = ds_to_es_valid && es_allowin
                         && ds_to_es_bus.slot1_valid;
 
@@ -2631,6 +2671,7 @@ dual_commit_verify_monitor u_dual_commit_verify_monitor(
     .commit_id          (verify_commit1_id),
     .commit_generation  (verify_commit1_generation)
 );
+`endif
 `endif
 `endif
 
