@@ -135,7 +135,7 @@ Fetch/BPU/FQ
 | --- | --- |
 | rename/dispatch | 2-wide |
 | ROB | 16 entries |
-| integer IQ | 8 entries |
+| integer IQ | M1/O1/O2 初版 8 entries；最终时序收敛版 4 entries |
 | LSQ | 8 entries |
 | 执行单元 | ALU0 full + ALU1 simple + 单 LSU + 现有 mul/div |
 | completion | 最多两路 |
@@ -175,10 +175,49 @@ O2 已增加 8-entry LSQ。只有 PERF/no-MMU 配置下、地址落入 `0x1xxxxx
 cached DDR 且不存在更老 store 的普通 load 可以提前发射；MMIO、全 MMU、
 store、LL/SC 和 CACOP 保持 ROB 头串行。
 
-新增 early-load directed test 通过；全 MMU direct Difftest 10/10 通过且 cycles
-与 O1 逐项相同。PERF/no-MMU direct Difftest 存在 NEMU 地址别名不兼容，关闭
-Difftest 的长仿真又没有可靠退出，因此尚无可用的 O2 性能 A/B，必须由后续板测
-补齐。详细证据见 `docs/perf/evidence/prelim_ooo/o2_conservative_lsq.md`。
+为切断 IQ oldest-ready 选择、操作数大 MUX 到 EX 的长组合路径，最终版把 IQ 从
+8 项缩到 4 项，并把选择与操作数读取拆成两拍；adapter 前增加一项弹性寄存，维持
+普通指令每拍一包的接收能力。串行指令只在 ROB 和 adapter 均空时捕获，提交值旁路
+会刷新等待包中的架构回退值，CSR/TLB/LLbit 副作用后保留一拍屏障。
+
+最终 directed test 输出 `OOO_WINDOW_TB PASS`。全 MMU direct Difftest 10/10
+均以 syscall 正常结束；功能测试返回 `3a00003a`，即 58/58；Linux 5.14 启动到
+`/ #`。PERF 配置在 70 MHz 连续两遍完成官方性能测试 20/20。详细证据见
+`docs/perf/evidence/prelim_ooo/o2_conservative_lsq.md` 和
+`o2_final_validation.md`。
+
+### 4.4 O2 最终性能与频率
+
+| 指标 | 第 1 遍 | 第 2 遍 | 平均 |
+| --- | ---: | ---: | ---: |
+| 通过项 | 20/20 | 20/20 | 20/20 |
+| CPU count 总和 | 134,700,845 | 134,640,169 | 134,670,507 |
+| SoC count 总和 | 193,081,478 | 192,995,712 | 193,038,595 |
+| CPU cycles / 70 MHz | 1.92429779 s | 1.92343099 s | 1.92386439 s |
+| SoC count / 100 MHz | 1.93081478 s | 1.92995712 s | 1.93038595 s |
+
+同为 70 MHz 时，O2 相对 M0 的 CPU count 平均增加 `16.433%`，SoC count
+增加 `16.492%`。20 个单项 CPU count 全部回退，范围为 `+3.387%` 到
+`+75.102%`。因此无论按 CPU 时钟归一化，还是按板上 100 MHz SoC 计数器换算，
+O2 的实际执行时间都更长。
+
+O2 性能位流 routed WNS/WHS 为 `+0.019/+0.050 ns`，setup/hold failing
+endpoint 均为 0。资源为 CPU 43,957 LUT、25,385 FF、8 DSP，其中
+`ooo_backend_adapter + ooo_window` 为 22,834 LUT、12,110 FF。最终关键路径仍在
+IF/BPU/Fetch Queue 到 ICache data array，而不是 IQ；70 MHz 是本路线统一通过门禁
+的比较频率。
+
+### 4.5 O3 Cache 复评
+
+已有同框架、同 20 项、每配置两遍的独立 A/B 表明：early restart、
+hit-under-miss、writeback buffer 和 exact LRU 的逐项几何收益分别为
+`-0.039554%`、`-0.032736%`、`-0.028507%` 和 `-0.068782%`。当前 O2 仍只有
+单 LSU；较老 miss 阻塞 MEM 时，第二个 load 不能进入 DCache，因而没有新增
+hit-under-miss 或同线 miss merge 的触发通路。
+
+这些特性的影响量级远小于 O2 的 `16.433%` 回退，并且测得收益均为负。按照
+“没有触发机会则不生成 bitstream”的约束，O3 不实例化、不生成位流，也不把旧
+Cache 数据误记成 O3 性能结果。
 
 ## 5. 里程碑状态
 
@@ -187,11 +226,23 @@ Difftest 的长仿真又没有可靠退出，因此尚无可用的 O2 性能 A/B
 | M0 顺序双发冻结 | 完成 | 70 MHz、两遍 20/20、routed setup/hold 通过，修复版证据已冻结 |
 | M1 乱序外壳 | 完成 | directed PASS；默认路径 10/10、Dhrystone、CoreMark Difftest |
 | M2 O1 整数/分支乱序 | 完成，非性能候选 | 整核 lint、direct 10/10、两项性能 Difftest |
-| M3 O2 保守 LSQ | 完成，待板测性能 | directed PASS；全 MMU direct 10/10且与O1等周期 |
-| M4 性能与提频 | 未开始 | - |
-| M5 Cache 复评 | 未开始 | - |
+| M3 O2 保守 LSQ | 完成，非性能候选 | directed、direct 10/10、功能 58/58、Linux、两遍 20/20 |
+| M4 性能与提频 | 完成 | O2 70 MHz WNS/WHS 为正；同频实际时间比 M0 长约 16.5% |
+| M5 Cache 复评 | 完成，不生成 O3 | 旧独立 A/B 全负，当前单 LSU 无新增触发机会 |
 
 ## 6. 最终选择
 
-尚未完成。最终配置、回退配置、中文提交链、20 项多遍 A/B、Linux、频率和剩余
-瓶颈将在各里程碑完成后更新。
+四个检查点的最终判断如下：
+
+| 配置 | 状态 | 频率/性能结论 | 最终判断 |
+| --- | --- | --- | --- |
+| M0 顺序双发 | 完整门禁通过 | 70 MHz；平均 CPU count 115,663,555 | **胜出配置** |
+| O1 整数/分支乱序 | direct 10/10；两项性能仿真 | CoreMark 回退 9.289%，未生成最终位流 | 功能检查点 |
+| O2 保守 LSQ | 完整门禁通过 | 70 MHz；平均 CPU count 134,670,507，回退 16.433% | 不采用 |
+| O3 Cache 复评 | 无新增触发机会 | 已有四项独立 A/B 均为负 | 不生成位流 |
+
+最终推荐提交点为 `baseline/prelim-m0`。`feat/prelim-ooo` 保留 M1、O1、O2 的中文
+提交链和全部失败证据，便于后续重新设计；它不替代初赛默认提交点。O2 的增加结构
+没有转化成 workload IPC 收益，反而增加 dispatch 等待、发射延迟和串行副作用
+屏障。下一次若继续乱序，应先补真正非阻塞的访存返回通路、load/store 相关性处理和
+更低成本的物理寄存器/唤醒组织，再重做端到端 A/B。

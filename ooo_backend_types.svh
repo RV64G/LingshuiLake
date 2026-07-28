@@ -6,8 +6,8 @@
 localparam OOO_ROB_ENTRIES = 16;
 localparam OOO_ROB_IDX_W   = 4;
 localparam OOO_ROB_GEN_W   = 8;
-localparam OOO_IQ_ENTRIES  = 8;
-localparam OOO_IQ_IDX_W    = 3;
+localparam OOO_IQ_ENTRIES  = 4;
+localparam OOO_IQ_IDX_W    = 2;
 
 // ROB tag同时带槽号和复用代数。被冲刷请求的迟到响应只有两者都匹配时才能完成。
 typedef struct packed {

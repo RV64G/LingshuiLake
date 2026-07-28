@@ -2,7 +2,11 @@
 
 ## 1. 方案概述
 
-`IP/myCPU` 实现了一颗面向 Chiplab/LoongArch32 实验 SoC 的 32 位顺序非对称双发 CPU。设计保留经典五级主流水线，slot0 支持完整指令，slot1 只发射无副作用 simple ALU；内部以类 SRAM 握手机制连接取指和访存端口，外部通过 Cache 包装层和二路 SRAM-AXI 桥接模块接入 SoC AXI 总线。
+`IP/myCPU` 实现了一颗面向 Chiplab/LoongArch32 实验 SoC 的 32 位非对称双发 CPU。
+稳定提交点是经典五级顺序核：slot0 支持完整指令，slot1 只发射无副作用 simple
+ALU。`feat/prelim-ooo` 分支在相同前端、执行级、Cache 和 AXI 接口之间接入了
+轻量 O2 乱序后端，用于验证 16 项 ROB、4 项 IQ 和 8 项 LSQ；它完整通过功能、
+性能、Linux 和时序门禁，但实际执行时间回退，最终推荐配置仍为顺序 M0。
 
 当前实现重点覆盖：
 
@@ -11,6 +15,8 @@
 - TLB、直接映射窗口 DMW、分页/直连地址转换。
 - ICache/DCache、非缓存访问、Cache 维护指令 `CACOP`、指令屏障 `IBAR`。
 - BTB、2-bit BHT、RAS、Fetch Queue，以及 4R2W 真双写回和双提交。
+- 实验 O2 后端：双 rename/dispatch、16-entry ROB、4-entry IQ、8-entry LSQ、
+  最多双完成和严格顺序双提交。
 - 显式 blocking MSHR 和一组默认关闭的 Cache 并发/L2 实验结构。
 - Linux 运行所需的 `LL.W/SC.W`、`IDLE`、`DBAR/IBAR`、`PRELD`、`CPUCFG` 等指令支撑。
 - Chiplab trace、Difftest 提交/CSR/GPR 总线和 ILA 调试观测信号。
@@ -30,7 +36,9 @@
 core_top
   |-- core_cache_wrap
   |     |-- mycpu_core
-  |     |     |-- IF(BPU/Fetch Queue) -> ID(双发配对) -> EX -> MEM -> WB
+  |     |     |-- IF(BPU/Fetch Queue) -> ID(双发配对)
+  |     |     |     |-- M0: EX -> MEM -> WB
+  |     |     |     |-- O2: Rename/ROB/IQ/LSQ -> EX -> MEM -> Commit/WB
   |     |     |-- slot0 full + slot1 simple ALU，4R2W，commit0/commit1
   |     |     |-- CSR_regfile / TLB / vaddr_trans
   |     |-- ICache
@@ -52,12 +60,19 @@ CPU 核位于 `mycpu_core_sram.sv`，采用五级顺序主流水：
 
 slot0 始终比同包 slot1 更老。slot1 结果物理附着于 slot0 的级间包经过 EX/MEM/WB，不使用动态 PC 匹配身份；CSR、TLB、访存、乘除法、异常和维护指令仍由 slot0 单发。流水线级间通过 SystemVerilog struct 打包 bus 传递控制和数据，类型集中定义在 `mycpu_bus_types.svh`。
 
+`MYCPU_ENABLE_OOO_BACKEND` 打开时，ID 输出先经过一项弹性寄存，再进入
+`ooo_backend_adapter` 和 `ooo_window`。ROB 负责 rename tag、完成状态、异常和
+提交副作用，IQ 采用 oldest-ready 选择，并把选择与操作数读取拆为两拍；普通 cached
+load 可在没有更老 store 时提前发射。store、MMIO、LL/SC、CSR、TLB、CACOP、
+barrier 和 ERTN 仍保持严格串行，最终由原 WB 路径完成架构副作用。
+
 ### 2.3 关键规模参数
 
 | 项目 | 当前实现参数 | 说明 |
 | --- | --- | --- |
 | 数据宽度 | 32 bit | GPR、ALU、CSR、AXI 数据通道均按 32 位组织 |
 | 流水线 | 5 级顺序非对称双发 | slot0 full，slot1 simple ALU |
+| 实验 O2 后端 | 16 ROB + 4 IQ + 8 LSQ | 双分配/双提交，单 LSU |
 | GPR | 32 x 32 bit | `regfile.v`，四读二写 |
 | 分支预测 | 64 项 BTB + 64 项 2-bit BHT + 8 项 RAS | BHT 为默认方向预测器 |
 | Fetch Queue | 4 项 | 同一 64-bit 返回可保守入队两条指令 |
@@ -289,6 +304,8 @@ CPU 提供 Chiplab 写回 trace：
 | 执行级 | `exe_stage.sv` | ALU、访存地址生成、分支判定、地址转换、异常初判 |
 | 访存级 | `mem_stage.sv` | load 数据整理、访存等待、异常/提交信息传递 |
 | 写回级 | `wb_stage.sv` | 双 GPR 写回、CSR/TLB 精确提交、IDLE/LLbit/Difftest |
+| O2 后端适配 | `ooo_backend_adapter.sv` | ID 弹性寄存、发射/完成/WB 接口和串行副作用屏障 |
+| O2 乱序窗口 | `ooo_window.sv`、`ooo_backend_types.svh` | rename map、ROB、IQ、LSQ、恢复和顺序提交 |
 | 整数 ALU | `alu.sv` | 基础算术逻辑和移位 |
 | 乘除法单元 | `md_alu.v`、`div_ip_wrap.v` | 乘法流水、除法 IP 包装 |
 | 通用寄存器堆 | `regfile.v` | 32 个 GPR 读写 |
@@ -304,4 +321,14 @@ CPU 提供 Chiplab 写回 trace：
 
 ## 5. 当前实现定位
 
-该方案已经完成基础裸机程序、官方功能 58/58、官方性能 20/20、routed timing 和 Linux 5.14 `/ #` 验证。当前默认定位是“顺序五级非对称双发 + 真双提交 + 精确异常 + TLB + blocking L1 Cache + AXI SoC 接入”；统一 L2 和高级 DCache 并发结构作为默认关闭实验能力保留。当前剩余主瓶颈是单 LSU、单 outstanding、blocking refill 和单 memory port，未来乱序四发应先引入 ROB/LQ/SQ request identity 与带 AXI ID 的多 outstanding bridge。
+顺序 M0 和实验 O2 都完成基础裸机、官方功能 58/58、官方性能 20/20、routed
+timing 和 Linux 5.14 `/ #` 验证。M0 在 70 MHz 两遍性能测试的平均 CPU count
+为 115,663,555；O2 为 134,670,507，20 个单项全部回退，平均回退
+`16.433%`。因此当前默认定位仍是“顺序五级非对称双发 + 真双提交 + 精确异常 +
+TLB + blocking L1 Cache + AXI SoC 接入”，推荐提交点为 `baseline/prelim-m0`；
+O2 作为完整失败检查点保留在 `feat/prelim-ooo`。
+
+统一 L2 和高级 DCache 并发结构继续作为默认关闭实验能力保留。当前剩余主瓶颈是
+单 LSU、单 outstanding、blocking refill 和单 memory port；未来重新设计乱序核时，
+应先引入 ROB/LQ/SQ request identity、真正非阻塞的访存返回路径和带 AXI ID 的多
+outstanding bridge。完整过程和门禁证据见 `docs/perf/prelim_ooo_completion.md`。

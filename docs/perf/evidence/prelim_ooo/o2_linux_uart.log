@@ -1,0 +1,211 @@
+
+PMON2000 LOONGARCH Initializing. Standby...
+ CPUID=0x00000000
+
+Cache init over
+
+start copy copy program
+
+copy program copy over
+
+start copy all program
+
+copy text section done.
+
+start clear bss.
+
+bss clear over.
+
+ Uncompressing Bios 
+......................
+ OK,Booting Bios
+FREQ
+RTC time invalid, reset to epoch.
+FREI
+DONE
+DEVI
+ENVI
+MAPV
+in envinit
+nvram=1c000000
+NVRAM@1c070000
+STDV
+SBDD
+DINI
+==gpio: gpio status 0
+NETI
+RTCL
+====before configure
+in configure
+mainbus0 (root)
+localbus0 at mainbus0
+dmfe0 at localbus0: address 00:98:76:64:32:19
+in if attach
+
+In register function level is 1, func address is 7078c60, arg addresss is 7e01c00, newpoll address is 70d73e8
+loopdev0 at mainbus0out configure
+====before init ps/2 kbd
+devconfig done.
+ifinit done.
+domaininit done.
+init_proc....
+HSTI
+SYMI
+SBDE
+
+ * PMON2000 Professional *
+Configuration [FCR,EL,NET]
+Version: PMON2000 2.1 (ls1b) #6: 2023å 06æ 09æ—¥ ææä 14:13:18 CST commit 61cf4801fdb92b18b9df112a96297070993e683c Author: chenzeshuai <chenzeshuai@loongson.cn> Date:   Fri Sep 23 09:44:59 2022 +0800 .
+Supported loaders [srec, elf, bin]
+Supported filesystems [mtd, net, fs/yaffs2, fat, fs, disk, socket, tty, ram]
+This software may be redistributed under the BSD copyright.
+Copyright 2000-2002, Opsycon AB, Sweden.
+Copyright 2005, ICT CAS.
+CPU unidentified @ 99.99 MHz / Bus @ 99.99 MHz
+Memory size 128 MB (128 MB Low memory,   0 MB High memory) .
+Primary Instruction cache size 8kb (16 line, 2 way)
+Primary Data cache size 8kb (16 line, 2 way)
+
+BEV1
+BEV2
+BEV3
+BEV0
+BEV in SR set to zero.
+
+NAND DETE
+NAND device: Manufacturer ID: 0xec, Chip ID: 0xf1 (Samsung NAND 128MiB 3,3V 8-bit)
+NAND_ECC_NONE selected by board driver. This is not recommended !!
+Scanning device for bad blocks
+Bad eraseblock 515 at 0x04060000
+Bad eraseblock 1023 at 0x07fe0000
+NANDFlash info:
+erasesize	131072 B
+writesize	2048 B
+oobsize  	64 B
+AUTO
+Press <Enter> to execute loading image:/dev/mtd0
+Press any other key to abort.
+argp's addr is 700bdb4
+02argp's addr is 700bdb4
+01argp's addr is 700bdb4
+00argp's addr is 700bdb4
+
+Loading file: /dev/mtd0 (elf)
+0xa0300000/9649448  + 0xa0c33d28/535148(z)  + run here!
+e_entry is a07c5c28
+
+Entry address is a07c5c28
+g console=ttyS0,115200 rdinit=/sbin/init initcall_debug=1 loglevel=20
+/media/czs/E266FD5F66FD34BF/tools/lap-pmon/pmon/common/env.c:length of boot_param is 00000010
+ac = 0x2, nsp @ 0xa5f00000, env @ 0xa5f00040, en @ 0x0
+vsp = 08x7dfff68, ssp @ 08x7dfffb0
+[    0.000000] Linux version 5.14.0-rc2-g32a8c74db8fc-dirty (mengfanrui@5.5) (loongarch32r-linux-gnusf-gcc (GCC) 8.3.0, GNU ld (GNU Binutils) 2.31.1.20190122) #26 PREEMPT Tue May 31 13:46:54 CST 2022
+[    0.000000] Standard 32-bit Loongson Processor probed
+[    0.000000] the link is empty!
+[    0.000000] Scan bootparam failed
+[    0.000000] printk: bootconsole [early0] enabled
+[    0.000000] Can't find EFI system table.
+[    0.000000] start_pfn=0x0, end_pfn=0x8000, num_physpages:0x8000
+[    0.000000] The BIOS Version: (null)
+[    0.000000] Initrd not found or empty - disabling initrd
+[    0.000000] CPU0 revision is: 00004200 (Loongson-32bit)
+[    0.000000] Primary instruction cache 8kB, 2-way, VIPT, linesize 16 bytes.
+[    0.000000] Primary data cache 8kB, 2-way, VIPT, no aliases, linesize 16 bytes
+[    0.000000] Zone ranges:
+[    0.000000]   DMA32    [mem 0x0000000000000000-0x00000000ffffffff]
+[    0.000000]   Normal   empty
+[    0.000000] Movable zone start for each node
+[    0.000000] Early memory node ranges
+[    0.000000]   node   0: [mem 0x0000000000000000-0x0000000007ffffff]
+[    0.000000] Initmem setup node 0 [mem 0x0000000000000000-0x0000000007ffffff]
+[    0.000000] eentry = 0xa0210000,tlbrentry = 0xa0201000
+[    0.000000] pcpu-alloc: s0 r0 d32768 u32768 alloc=1*32768
+[    0.000000] pcpu-alloc: [0] 0 
+[    0.000000] Built 1 zonelists, mobility grouping on.  Total pages: 32480
+[    0.000000] Kernel command line: earlycon
+[    0.000000] Dentry cache hash table entries: 16384 (order: 4, 65536 bytes, linear)
+[    0.000000] Inode-cache hash table entries: 8192 (order: 3, 32768 bytes, linear)
+[    0.000000] mem auto-init: stack:off, heap alloc:off, heap free:off
+[    0.000000] Memory: 117732K/131072K available (4926K kernel code, 1114K rwdata, 944K rodata, 2480K init, 473K bss, 13340K reserved, 0K cma-reserved)
+[    0.000000] SLUB: HWalign=64, Order=0-3, MinObjects=0, CPUs=1, Nodes=1
+[    0.000000] rcu: Preemptible hierarchical RCU implementation.
+[    0.000000] rcu: 	RCU event tracing is enabled.
+[    0.000000] 	Trampoline variant of Tasks RCU enabled.
+[    0.000000] 	Tracing variant of Tasks RCU enabled.
+[    0.000000] rcu: RCU calculated value of scheduler-enlistment delay is 25 jiffies.
+[    0.000000] NR_IRQS: 320
+[    0.000000] Constant clock event device register
+[    0.000000] clocksource: Constant: mask: 0xffffffffffffffff max_cycles: 0x79c5e18f3, max_idle_ns: 440795202740 ns
+[    0.000000] Constant clock source device register
+[    0.008000] Console: colour dummy device 80x25
+[    0.016000] Calibrating delay loop (skipped), value calculated using timer frequency.. 66.00 BogoMIPS (lpj=132000)
+[    0.024000] pid_max: default: 32768 minimum: 301
+[    0.048000] Mount-cache hash table entries: 1024 (order: 0, 4096 bytes, linear)
+[    0.052000] Mountpoint-cache hash table entries: 1024 (order: 0, 4096 bytes, linear)
+[    0.304000] rcu: Hierarchical SRCU implementation.
+[    0.356000] devtmpfs: initialized
+[    0.492000] random: get_random_u32 called from bucket_table_alloc.isra.34+0x68/0x1d8 with crng_init=0
+[    0.532000] clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 7645041785100000 ns
+[    0.540000] futex hash table entries: 256 (order: -1, 3072 bytes, linear)
+[    0.604000] NET: Registered PF_NETLINK/PF_ROUTE protocol family
+[    1.024000] random: fast init done
+[    2.376000] pps_core: LinuxPPS API ver. 1 registered
+[    2.384000] pps_core: Software ver. 5.3.6 - Copyright 2005-2007 Rodolfo Giometti <giometti@linux.it>
+[    2.496000] clocksource: Switched to clocksource Constant
+[    2.588000] FS-Cache: Loaded
+[    6.216000] NET: Registered PF_INET protocol family
+[    6.264000] IP idents hash table entries: 2048 (order: 2, 16384 bytes, linear)
+[    6.508000] tcp_listen_portaddr_hash hash table entries: 512 (order: 0, 4096 bytes, linear)
+[    6.536000] TCP established hash table entries: 1024 (order: 0, 4096 bytes, linear)
+[    6.560000] TCP bind hash table entries: 1024 (order: 0, 4096 bytes, linear)
+[    6.580000] TCP: Hash tables configured (established 1024 bind 1024)
+[    6.620000] UDP hash table entries: 256 (order: 0, 4096 bytes, linear)
+[    6.640000] UDP-Lite hash table entries: 256 (order: 0, 4096 bytes, linear)
+[    6.704000] NET: Registered PF_UNIX/PF_LOCAL protocol family
+[    7.536000] workingset: timestamp_bits=14 max_order=15 bucket_order=1
+[   17.468000] IPMI message handler: version 39.2
+[   17.548000] ipmi device interface
+[   17.612000] ipmi_si: IPMI System Interface driver
+[   17.748000] ipmi_si: Unable to find any System Interface(s)
+[   21.948000] Serial: 8250/16550 driver, 16 ports, IRQ sharing enabled
+[   25.836000] printk: console [ttyS0] disabled
+[   25.924000] 1fe001e0.serial: ttyS0 at MMIO 0x1fe001e0 (irq = 18, base_baud = 2062500) is a 16550A
+[   25.980000] printk: console [ttyS0] enabled
+[   25.980000] printk: console [ttyS0] enabled
+[   26.020000] printk: bootconsole [early0] disabled
+[   26.020000] printk: bootconsole [early0] disabled
+[   26.760000] ls1a-nand driver initializing
+[   26.840000] ls1a_nand : mtd struct base address is a102b800
+[   26.912000] info->data_buff===================0x8115d000
+[   27.008000] nand: device found, Manufacturer ID: 0xec, Chip ID: 0xf1
+[   27.040000] nand: Samsung NAND 128MiB 3,3V 8-bit
+[   27.064000] nand: 128 MiB, SLC, erase size: 128 KiB, page size: 2048, OOB size: 64
+[   27.104000] nand: NAND_ECC_ENGINE_TYPE_NONE selected by board driver. This is not recommended!
+[   27.204000] Scanning device for bad blocks
+[   38.388000] Bad eraseblock 515 at 0x000004060000
+[   50.028000] Bad eraseblock 1023 at 0x000007fe0000
+[   50.588000] Creating 2 MTD partitions on "nand-flash":
+[   50.620000] 0x000000000000-0x000001500000 : "kernel"
+[   51.216000] 0x000001500000-0x000003800000 : "file system"
+[   51.996000] ITC MAC 10/100M Fast Ethernet Adapter driver 1.0 init
+[   53.768000] random: crng init done
+[   54.260000] libphy: Fixed MDIO Bus: probed
+[   54.720000] mousedev: PS/2 mouse device common for all mice
+[   55.104000] IR MCE Keyboard/mouse protocol handler initialized
+[   55.320000] hid: raw HID events driver (C) Jiri Kosina
+[   56.608000] NET: Registered PF_INET6 protocol family
+[   57.512000] Segment Routing with IPv6
+[   57.584000] sit: IPv6, IPv4 and MPLS over IPv4 tunneling driver
+[   99.124000] Warning: unable to open an initial console.
+[  102.852000] Freeing unused kernel image (initmem) memory: 2480K
+[  102.868000] This architecture does not have kernel memory protection.
+[  102.892000] Run /init as init process
+[  102.904000]   with arguments:
+[  102.912000]     /init
+[  102.920000]   with environment:
+[  102.932000]     HOME=/
+[  102.944000]     TERM=linux
+
+Processing /etc/profile... Done
+
+/ # 

@@ -39,12 +39,12 @@ PERF/no-MMU 整核 lint 通过。`ooo_window_tb` 新增 early-load 用例并输�
 | func_lab19 | 750,944 | 750,944 |
 | func_advance | 7,346 | 7,346 |
 
-## 性能测量限制
+## 最终板测补充
 
-`RUN_PERF_TEST` direct Difftest 在 benchmark 前的 UART 写入即因地址别名口径不同停止：
-DUT 使用 no-MMU `0xbfe001e2`，NEMU 折叠为 `0x1fe001e2`。关闭 Difftest 后，
-testbench 又没有 syscall trap 退出；改用 syscall PC 作为终点的长仿真运行八分钟
-仍未结束，已停止，不能记为性能结果。
+前述 PERF/no-MMU 仿真限制不影响板上正式测量。最终时序收敛版将 IQ 缩到 4 项，
+增加选择/读取流水级与一项 dispatch 弹性寄存；完整实现和门禁见
+`o2_final_validation.md`。
 
-O2 当前只有功能与调度定向证据，没有有效的性能 A/B。实际 cycles、频率和
-`cycles/frequency` 必须在综合后用板上 20 项脚本测量。
+70 MHz 性能位流连续两遍完成 20/20，平均 CPU count 为 134,670,507，相对同频
+M0 回退 `16.433%`，且 20 个单项全部回退。功能测试 58/58、direct Difftest
+10/10 和 Linux `/ #` 均通过。O2 因实际执行时间更长而不作为初赛提交点。

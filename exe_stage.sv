@@ -372,6 +372,7 @@ wire [31:0] es_alu_src2   ;
 wire [31:0] es_alu1_result;
 wire [31:0] es_alu2_result;
 wire [31:0] es_addr_result;
+wire [ 3:0] data_sram_byte_we;
 `ifndef MYCPU_USE_SERIAL_SLOT1_REPLAY
 wire [31:0] es_slot1_alu_src1 = ds_to_es_bus_r.slot1_src1_from_slot0
                                ? es_alu1_result : ds_to_es_bus_r.slot1_alu_src1;
@@ -589,9 +590,9 @@ wire [3:0] data_sram_b_we = (byte_addr == 2'b00) ? 4'b0001
                            : (byte_addr == 2'b10) ? 4'b0100
                                                   : 4'b1000;
 
-wire [3:0] data_sram_byte_we = es_mem_is_h ? data_sram_h_we
-                              : es_mem_is_b ? data_sram_b_we
-                              :      /*is_w*/ 4'b1111;
+assign data_sram_byte_we = es_mem_is_h ? data_sram_h_we
+                         : es_mem_is_b ? data_sram_b_we
+                         :      /*is_w*/ 4'b1111;
 
 assign es_csr_wdata    = es_alu1_result;
 

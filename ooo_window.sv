@@ -65,6 +65,7 @@ reg [OOO_ROB_IDX_W-1:0] map_tag   [0:31];
 reg [OOO_ROB_GEN_W-1:0] map_gen   [0:31];
 
 reg                     iq_valid      [0:OOO_IQ_ENTRIES-1];
+reg                     iq_reserved   [0:OOO_IQ_ENTRIES-1];
 ooo_rob_tag_t           iq_tag        [0:OOO_IQ_ENTRIES-1];
 ds_to_es_bus_t          iq_pipe       [0:OOO_IQ_ENTRIES-1];
 reg                     iq_src1_ready [0:OOO_IQ_ENTRIES-1];
@@ -78,6 +79,13 @@ reg                     iq_memory     [0:OOO_IQ_ENTRIES-1];
 reg                     iq_store      [0:OOO_IQ_ENTRIES-1];
 reg                     iq_branch     [0:OOO_IQ_ENTRIES-1];
 reg                     iq_serializing[0:OOO_IQ_ENTRIES-1];
+
+// 选择级只登记IQ索引，下一拍再用稳定索引读取完整流水包。reserved项仍占用IQ，
+// 直到EX真正接收才释放，避免大型年龄选择网络和操作数MUX串在同一拍。
+reg                     issue_pending0_valid;
+reg                     issue_pending1_valid;
+reg [OOO_IQ_IDX_W-1:0] issue_pending0_index;
+reg [OOO_IQ_IDX_W-1:0] issue_pending1_index;
 
 localparam OOO_LSQ_ENTRIES = 8;
 reg                     lsq_valid [0:OOO_LSQ_ENTRIES-1];
@@ -145,7 +153,9 @@ wire rob_has_space = (requested_rob_count <= OOO_ROB_ENTRIES);
 wire iq_has_space = !dispatch0.valid
                   || (iq_free0_found && (!dispatch1_valid || iq_free1_found));
 wire lsq_has_space = !dispatch0.memory || lsq_free_found;
-assign dispatch_ready = !global_flush && !branch_flush
+// 有效分支恢复在时序块中优先于正常dispatch，同拍不会写入年轻项。这里不再把
+// EX级branch_flush串进rename数据路径，避免重复门控形成EX到IQ的长组合反馈。
+assign dispatch_ready = !global_flush
                       && rob_has_space && iq_has_space && lsq_has_space
                       && !rob_has_serializing
                       && (!dispatch0.serializing || (rob_count_r == 0));
@@ -324,7 +334,8 @@ always @(*) begin
                              && !candidate_has_older_store;
 `endif
 `endif
-        candidate_ready = iq_valid[i] && iq_src1_ready[i] && iq_src2_ready[i]
+        candidate_ready = iq_valid[i] && !iq_reserved[i]
+                        && iq_src1_ready[i] && iq_src2_ready[i]
                         && (!(iq_serializing[i] || iq_memory[i] || iq_store[i])
                             || candidate_early_load
                             || (iq_tag[i].index == rob_head
@@ -340,7 +351,8 @@ always @(*) begin
 
     for (i = 0; i < OOO_IQ_ENTRIES; i = i + 1) begin
         candidate_age = rob_age(iq_tag[i].index);
-        candidate_ready = iq_valid[i] && iq_src1_ready[i] && iq_src2_ready[i]
+        candidate_ready = iq_valid[i] && !iq_reserved[i]
+                        && iq_src1_ready[i] && iq_src2_ready[i]
                         && iq_simple_alu[i] && !iq_memory[i]
                         && !iq_store[i] && !iq_branch[i]
                         && !iq_serializing[i]
@@ -359,24 +371,35 @@ end
 always @(*) begin
     issue0 = '0;
     issue1 = '0;
-    if (select0_found && !branch_flush && !global_flush) begin
+    if (issue_pending0_valid && !branch_flush && !global_flush) begin
         issue0.valid = 1'b1;
-        issue0.tag = iq_tag[select0];
-        issue0.pipe = iq_pipe[select0];
-        issue0.pipe.src1_value = iq_src1_value[select0];
-        issue0.pipe.src2_value = iq_src2_value[select0];
+        issue0.tag = iq_tag[issue_pending0_index];
+        issue0.pipe = iq_pipe[issue_pending0_index];
+        issue0.pipe.src1_value = iq_src1_value[issue_pending0_index];
+        issue0.pipe.src2_value = iq_src2_value[issue_pending0_index];
+`ifndef MYCPU_DISABLE_TLB_MMU
+        // INVTLB的ASID/VPPN在原顺序ID里由寄存器值预先展开。乱序等待后必须
+        // 用IQ最终捕获值重建，不能继续使用进入dispatch寄存级时的旧快照。
+        issue0.pipe.invtlb_asid = iq_src1_value[issue_pending0_index][9:0];
+        issue0.pipe.invtlb_vppn = iq_src2_value[issue_pending0_index][31:13];
+`endif
     end
-    if (select1_found && !branch_flush && !global_flush) begin
+    if (issue_pending1_valid && !branch_flush && !global_flush) begin
         issue1.valid = 1'b1;
-        issue1.tag = iq_tag[select1];
-        issue1.pipe = iq_pipe[select1];
-        issue1.pipe.src1_value = iq_src1_value[select1];
-        issue1.pipe.src2_value = iq_src2_value[select1];
+        issue1.tag = iq_tag[issue_pending1_index];
+        issue1.pipe = iq_pipe[issue_pending1_index];
+        issue1.pipe.src1_value = iq_src1_value[issue_pending1_index];
+        issue1.pipe.src2_value = iq_src2_value[issue_pending1_index];
     end
 end
 
 wire issue_fire0 = issue0.valid && issue0_ready;
 wire issue_fire1 = issue1.valid && issue1_ready && issue_fire0;
+wire issue_select_ready = !issue_pending0_valid
+                       || (issue_fire0
+                           && (!issue_pending1_valid || issue_fire1));
+wire issue_select_fire = issue_select_ready && select0_found
+                       && !branch_flush && !global_flush;
 
 wire commit0_available = !branch_flush && !global_flush
                        && (rob_count_r != 0) && rob_valid[rob_head]
@@ -391,7 +414,6 @@ wire commit1_available = (rob_count_r > 1) && commit0_available
                        && !(rob_dst_we[rob_head] && rob_dst_we[rob_head1]
                             && (rob_dst[rob_head] != 5'd0)
                             && (rob_dst[rob_head] == rob_dst[rob_head1]));
-
 always @(*) begin
     commit0 = '0;
     commit1 = '0;
@@ -447,6 +469,7 @@ always @(posedge clk) begin
         end
         for (i = 0; i < OOO_IQ_ENTRIES; i = i + 1) begin
             iq_valid[i] <= 1'b0;
+            iq_reserved[i] <= 1'b0;
             iq_tag[i] <= '0;
             iq_pipe[i] <= '0;
             iq_src1_ready[i] <= 1'b0;
@@ -461,6 +484,10 @@ always @(posedge clk) begin
             iq_branch[i] <= 1'b0;
             iq_serializing[i] <= 1'b0;
         end
+        issue_pending0_valid <= 1'b0;
+        issue_pending1_valid <= 1'b0;
+        issue_pending0_index <= '0;
+        issue_pending1_index <= '0;
         for (i = 0; i < OOO_LSQ_ENTRIES; i = i + 1) begin
             lsq_valid[i] <= 1'b0;
             lsq_tag[i] <= '0;
@@ -479,9 +506,19 @@ always @(posedge clk) begin
         end
         for (i = 0; i < OOO_IQ_ENTRIES; i = i + 1) begin
             if (iq_valid[i]
-                && (rob_age(iq_tag[i].index) > rob_age(branch_tag.index)))
+                && (rob_age(iq_tag[i].index) > rob_age(branch_tag.index))) begin
                 iq_valid[i] <= 1'b0;
+                iq_reserved[i] <= 1'b0;
+            end
         end
+        if (issue_pending0_valid
+            && (rob_age(iq_tag[issue_pending0_index].index)
+                > rob_age(branch_tag.index)))
+            issue_pending0_valid <= 1'b0;
+        if (issue_pending1_valid
+            && (rob_age(iq_tag[issue_pending1_index].index)
+                > rob_age(branch_tag.index)))
+            issue_pending1_valid <= 1'b0;
         for (i = 0; i < OOO_LSQ_ENTRIES; i = i + 1) begin
             if (lsq_valid[i]
                 && (rob_age(lsq_tag[i].index) > rob_age(branch_tag.index)))
@@ -593,10 +630,31 @@ always @(posedge clk) begin
                 lsq_valid[i] <= 1'b0;
         end
 
-        if (issue_fire0)
-            iq_valid[select0] <= 1'b0;
-        if (issue_fire1)
-            iq_valid[select1] <= 1'b0;
+        if (issue_fire0) begin
+            iq_valid[issue_pending0_index] <= 1'b0;
+            iq_reserved[issue_pending0_index] <= 1'b0;
+            issue_pending0_valid <= 1'b0;
+            if (issue_fire1) begin
+                iq_valid[issue_pending1_index] <= 1'b0;
+                iq_reserved[issue_pending1_index] <= 1'b0;
+                issue_pending1_valid <= 1'b0;
+            end
+            else if (issue_pending1_valid) begin
+                // slot1未被接收时顺延为下一拍slot0，保持IQ所有权不变。
+                issue_pending0_valid <= 1'b1;
+                issue_pending0_index <= issue_pending1_index;
+                issue_pending1_valid <= 1'b0;
+            end
+        end
+        if (issue_select_fire) begin
+            issue_pending0_valid <= 1'b1;
+            issue_pending0_index <= select0;
+            iq_reserved[select0] <= 1'b1;
+            issue_pending1_valid <= select1_found;
+            issue_pending1_index <= select1;
+            if (select1_found)
+                iq_reserved[select1] <= 1'b1;
+        end
 
         // 广播只唤醒tag和generation都匹配的源，迟到响应不能污染复用后的ROB槽。
         for (i = 0; i < OOO_IQ_ENTRIES; i = i + 1) begin

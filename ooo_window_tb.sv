@@ -168,6 +168,7 @@ initial begin
     dispatch0 = '0;
     dispatch1 = '0;
     check_condition(rob_count == 2 && iq_count == 2, "dual dispatch count");
+    tick();
     check_condition(issue0.valid && issue1.valid, "independent ALUs should dual issue");
     issue0_ready = 1'b1;
     issue1_ready = 1'b1;
@@ -206,6 +207,7 @@ initial begin
     tick();
     dispatch0 = '0;
     dispatch1 = '0;
+    tick();
     check_condition(issue0.valid && !issue1.valid, "RAW consumer must wait");
     issue0_ready = 1'b1;
     tick();
@@ -213,6 +215,7 @@ initial begin
     make_completion(completion0, tag_producer, 32'h2000, 5'd3, 32'h12345678);
     tick();
     completion0 = '0;
+    tick();
     check_condition(issue0.valid, "RAW consumer should wake after completion");
     check_condition(issue0.tag == tag_consumer, "woken consumer tag");
     check_condition(issue0.pipe.src1_value == 32'h12345678, "broadcast operand value");
@@ -240,6 +243,7 @@ initial begin
     tick();
     dispatch0 = '0;
     dispatch1 = '0;
+    tick();
     issue0_ready = 1'b1;
     issue1_ready = 1'b0;
     tick();
@@ -270,6 +274,7 @@ initial begin
     tag_stale = dispatch0_tag;
     tick();
     dispatch0 = '0;
+    tick();
     check_condition(issue0.valid && issue0.pipe.src1_value == 32'h66,
            "flushed destination mapping must be restored");
     issue0_ready = 1'b1;
@@ -311,6 +316,7 @@ initial begin
     tick();
     dispatch0 = '0;
     dispatch1 = '0;
+    tick();
     check_condition(issue0.valid && (issue0.tag == tag_a) && !issue1.valid,
            "younger memory must not use second issue slot");
     issue0_ready = 1'b1;
@@ -324,6 +330,7 @@ initial begin
     commit0_ready = 1'b1;
     tick();
     commit0_ready = 1'b0;
+    tick();
     check_condition(issue0.valid && (issue0.tag == tag_b),
            "memory may issue after reaching ROB head");
     issue0_ready = 1'b1;
@@ -343,6 +350,7 @@ initial begin
     tag_producer = dispatch0_tag;
     tick();
     dispatch0 = '0;
+    tick();
     issue0_ready = 1'b1;
     tick();
     issue0_ready = 1'b0;
@@ -358,6 +366,7 @@ initial begin
     tick();
     commit0_ready = 1'b0;
     dispatch0 = '0;
+    tick();
     issue0_ready = 1'b1;
     tick();
     issue0_ready = 1'b0;
@@ -374,6 +383,7 @@ initial begin
              1'b1, 5'd11, 32'h11, 1'b0, 0, 0, 1'b1, 1'b0, 1'b0);
     tick();
     dispatch0 = '0;
+    tick();
     check_condition(issue0.valid && (issue0.pipe.src1_value == 32'h11),
            "branch recovery must not restore a same-cycle committed mapping");
 
@@ -389,6 +399,7 @@ initial begin
     tag_a = dispatch0_tag;
     tick();
     dispatch0 = '0;
+    tick();
     issue0_ready = 1'b1;
     tick();
     issue0_ready = 1'b0;
@@ -404,6 +415,7 @@ initial begin
     tick();
     dispatch0 = '0;
     check_condition(lsq_count == 1, "early load must allocate one LSQ entry");
+    tick();
     check_condition(issue0.valid && (issue0.tag == tag_b),
            "cached load should bypass an incomplete older ALU");
     issue0_ready = 1'b1;

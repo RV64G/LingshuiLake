@@ -600,8 +600,6 @@ wire                   fetchq_push0 = inst_data_ok_valid && !fetch_ctrl.cancel_r
 wire                   fetchq_push1 = fetchq_push0
                                    && inst_sram_rdata_next_valid
                                    && fetchq_has_two_slots
-                                   && if_slot0_dual_fetch_safe
-                                   && if_slot1_fetch_queue_safe
                                    && !slot0_fetch_ex
                                    && !fs_pred_taken;
 `ifdef MYCPU_ENABLE_PERF_COUNTER

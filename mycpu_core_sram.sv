@@ -86,6 +86,12 @@ module mycpu_core #
 reg         reset;
 always @(posedge clk) reset <= ~resetn;
 
+wire        es_br_flush;
+wire        wb_redirect_req;
+wire        ws_idle_op;
+wire        fetch_cancel_req;
+wire [31:0] ws_pc;
+
 reg [15:0] data_request_generation_next;
 reg [15:0] data_request_pending_generation;
 reg        data_request_pending_valid;
@@ -1784,7 +1790,6 @@ wire [15:0] ws_csr_wnum;
 wire [31:0] ws_csr_wdata;
 wire        ws_is_cnt_inst;
 wire        ws_is_csr_rstat;
-wire        ws_idle_op;
 wire        idle_lock;
 wire [31:0] idle_entry;
 // IDLE被中断唤醒后应从IDLE后一条指令恢复取指。不要在IF看到has_int时
@@ -1807,11 +1812,9 @@ wire        ms_has_tlb_op;
 wire        ms_csr_we;
 wire [15:0] ms_csr_wnum;
 // WB提交级重定向请求：异常、ERTN、TLB/CSR管理指令refetch都会冲刷流水线并改PC。
-wire        wb_redirect_req;
 wire [31:0] wb_redirect_target;
 wire        fetch_redirect_req;
 wire [31:0] fetch_redirect_target;
-wire        fetch_cancel_req;
 wire        fetch_hold_req;
 // IF专用结构化接口。core内部仍保留CSR/TLB/redirect的标量线给其他级复用，
 // 这里把IF需要的一组控制/翻译/TLB线打包后送进IF，字段含义见mycpu_bus_types.svh。
@@ -1826,7 +1829,6 @@ wire        ertn_flush;
 wire        has_int;
 wire [ 5:0] ecode;
 wire [ 8:0] esubcode;
-wire [31:0] ws_pc;
 wire [31:0] csr_redirect_target;
 wire [31:0] wb_refetch_target;
 wire        ws_refetch_flush;
@@ -1983,7 +1985,6 @@ wire [ 2:0] dmw1_pseg;
 wire        addr_trans_refetch_req;
 wire [31:0] addr_trans_refetch_pc;
 // EX级分支重定向结果
-wire        es_br_flush;
 wire [31:0] es_br_target;
 wire bpu_update_t bpu_update;
 
