@@ -96,3 +96,23 @@ WNS/WHS 为 `+0.001/+0.053 ns`。位流 SHA-256 为
 完整逐项结果位于
 `docs/perf/evidence/final_cache_reevaluation/m0_early_hum_lru_70mhz_run1.csv`
 和 `m0_early_hum_lru_70mhz_run2.csv`。
+
+## Same-line miss merge
+
+检查点 `78cc15f` 从 early + HUM 基线上增加
+`MYCPU_ENABLE_DCACHE_MISS_MERGE`。Cache 请求身份测试和 direct Difftest
+10/10 均通过。
+
+| 运行 | 通过项 | SoC count 总和 | CPU count 总和 |
+| --- | ---: | ---: | ---: |
+| run1 | 20/20 | 165,306,586 | 115,382,178 |
+| run2 | 20/20 | 165,241,084 | 115,336,262 |
+| 平均 | 20/20 | 165,273,835 | 115,359,220 |
+
+平均 SoC count 相对 early + HUM 改善 `0.034717%`，两遍差异为
+`0.039632%`。但 70 MHz routed WNS/WHS 为 `-0.075/+0.053 ns`，setup
+时序不合格，故当前不采纳为默认配置。位流 SHA-256 为
+`ca2bc9e9c126e4e55421d1b400e21d0c9dff7240f7332103d6bb03954c6a795d`。
+完整逐项结果位于
+`docs/perf/evidence/final_cache_reevaluation/m0_early_hum_merge_70mhz_run1.csv`
+和 `m0_early_hum_merge_70mhz_run2.csv`。
