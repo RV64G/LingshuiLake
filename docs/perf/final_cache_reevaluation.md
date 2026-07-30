@@ -116,3 +116,20 @@ WNS/WHS 为 `+0.001/+0.053 ns`。位流 SHA-256 为
 完整逐项结果位于
 `docs/perf/evidence/final_cache_reevaluation/m0_early_hum_merge_70mhz_run1.csv`
 和 `m0_early_hum_merge_70mhz_run2.csv`。
+
+## Internal dual MSHR
+
+检查点 `f1d617a` 从 early + HUM 基线上增加
+`MYCPU_ENABLE_DCACHE_MULTI_MSHR`。Cache 请求身份测试和 direct Difftest
+10/10 均通过，70 MHz routed WNS/WHS 为 `+0.008/+0.052 ns`。
+
+完整 allbench 连续两遍均只有 19/20：`fireye_D1` 都以 `done` 结束且 LED0
+为 `2`，不是 pass。两遍 SoC count 总和分别为 `165,255,049` 和
+`165,311,637`，但失败运行的 count 不参与性能比较。该配置存在可复现的板级
+功能问题，故不采纳。
+
+位流 SHA-256 为
+`631c1072f5238714ccc3a755c737034cded035d6443416b13dc7b269d70ac4ef`。
+完整逐项结果位于
+`docs/perf/evidence/final_cache_reevaluation/m0_early_hum_multimshr_70mhz_run1.csv`
+和 `m0_early_hum_multimshr_70mhz_run2.csv`。
