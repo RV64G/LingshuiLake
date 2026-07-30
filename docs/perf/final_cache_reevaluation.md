@@ -133,3 +133,24 @@ WNS/WHS 为 `+0.001/+0.053 ns`。位流 SHA-256 为
 完整逐项结果位于
 `docs/perf/evidence/final_cache_reevaluation/m0_early_hum_multimshr_70mhz_run1.csv`
 和 `m0_early_hum_multimshr_70mhz_run2.csv`。
+
+## Unified blocking L2
+
+检查点 `361ec53` 从 early + HUM 基线上增加 `MYCPU_ENABLE_L2_CACHE`。
+L2 专用定向测试和 direct Difftest 10/10 均通过。
+
+| 运行 | 通过项 | SoC count 总和 | CPU count 总和 |
+| --- | ---: | ---: | ---: |
+| run1 | 20/20 | 86,252,509 | 60,264,863 |
+| run2 | 20/20 | 86,245,439 | 60,260,170 |
+| 平均 | 20/20 | 86,248,974 | 60,262,516.5 |
+
+平均 SoC count 相对 early + HUM 改善 `47.832619%`，两遍差异仅
+`0.008197%`。70 MHz routed WNS/WHS 为 `+0.071/+0.051 ns`，功能、性能和
+时序均满足采纳条件，因此更新为当前性能最佳配置。
+
+位流 SHA-256 为
+`2f141937ca59975af387be6e3858b58f81087d0dd780872169b7d32ab2bdd678`。
+完整逐项结果位于
+`docs/perf/evidence/final_cache_reevaluation/m0_early_hum_l2_70mhz_run1.csv`
+和 `m0_early_hum_l2_70mhz_run2.csv`。
