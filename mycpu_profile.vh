@@ -25,6 +25,9 @@
 `endif
 `endif
 
+// DCache实验特性。每项只在修正后的cached性能路径完成独立A/B后进入默认配置。
+`define MYCPU_ENABLE_DCACHE_EARLY_RESTART
+
 // perf_debug_bus字段宽度：80个32位计数器。
 `ifndef MYCPU_PERF_COUNTER_BUS_WD
 `define MYCPU_PERF_COUNTER_BUS_WD 2560
