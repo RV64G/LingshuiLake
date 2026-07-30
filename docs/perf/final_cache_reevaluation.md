@@ -36,3 +36,25 @@ WNS/WHS 为 `-0.001/+0.051 ns`，只有 2 ps setup 违例；该配置暂列性�
 完整逐项结果位于
 `docs/perf/evidence/final_cache_reevaluation/m0_early_70mhz_run1.csv` 和
 `m0_early_70mhz_run2.csv`。
+
+## M0 + early restart + hit-under-miss
+
+检查点 `312a817` 在 early restart 上增加
+`MYCPU_ENABLE_DCACHE_HIT_UNDER_MISS`。Cache 定向测试和强制重编译后的
+direct Difftest 10/10 均通过。
+
+| 运行 | 通过项 | SoC count 总和 | CPU count 总和 |
+| --- | ---: | ---: | ---: |
+| run1 | 20/20 | 165,315,492 | 115,388,360 |
+| run2 | 20/20 | 165,346,975 | 115,410,379 |
+| 平均 | 20/20 | 165,331,233.5 | 115,399,369.5 |
+
+该配置相对 early-only 的 SoC count 再改善 `0.040649%`，相对原始 M0 改善
+`0.228016%`；两遍差异为 `0.019042%`。70 MHz routed WNS/WHS 为
+`+0.232/+0.052 ns`，因此更新为当前性能最佳基线。
+
+位流 SHA-256 为
+`7155ca4f945456e3e086e7831ef2bc223ed9366732f0a69786afe9093fbb59f1`。
+完整逐项结果位于
+`docs/perf/evidence/final_cache_reevaluation/m0_early_hum_70mhz_run1.csv` 和
+`m0_early_hum_70mhz_run2.csv`。
