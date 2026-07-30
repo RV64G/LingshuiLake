@@ -154,3 +154,24 @@ L2 专用定向测试和 direct Difftest 10/10 均通过。
 完整逐项结果位于
 `docs/perf/evidence/final_cache_reevaluation/m0_early_hum_l2_70mhz_run1.csv`
 和 `m0_early_hum_l2_70mhz_run2.csv`。
+
+## Final gates
+
+最终默认 profile 开启 early restart、hit-under-miss 和 unified blocking L2。
+除上面的两遍完整性能测试外，最终配置还通过：
+
+- L2 directed test 和 direct Difftest 10/10；
+- 60 MHz `nscscc_func` 返回 `3a00003a`，LED0/LED1 均为 `1`，即 58/58；
+- 40 MHz system_run 从 PMON 启动 Linux 5.14，完成 NAND/MTD、`/init` 和
+  `/etc/profile`，进入 `/ #`，无 panic；
+- 70 MHz 性能 WNS/WHS `+0.071/+0.051 ns`；
+- 60 MHz 功能 WNS/WHS `+0.255/+0.052 ns`；
+- 40 MHz Linux WNS/WHS `+0.502/+0.056 ns`。
+
+功能位流 SHA-256 为
+`b6c8f6fa15abd4ad273966d36aee42dc5633d8351d7cb815727f0aebf81afecc`；
+Linux 位流 SHA-256 为
+`8dfcc5dba34433f6f14eeb6b303d466f14924e1eb16ca9b61b15e867b2964cee`。
+验证结束后，nscscc 工程和板卡均恢复为 SHA-256
+`2f141937ca59975af387be6e3858b58f81087d0dd780872169b7d32ab2bdd678`
+的 70 MHz 性能最优位流。

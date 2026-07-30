@@ -18,7 +18,7 @@ Linux 和时序门禁，但实际执行时间仍回退，最终推荐配置为�
 - BTB、2-bit BHT、RAS、Fetch Queue，以及 4R2W 真双写回和双提交。
 - 实验 O2/O3 后端：双 rename/dispatch、16-entry ROB、4-entry IQ、8-entry LSQ、
   最多双完成和严格顺序双提交。
-- 显式 blocking MSHR 和一组默认关闭的 Cache 并发/L2 实验结构。
+- 显式 blocking MSHR、默认开启的统一 L2 和一组默认关闭的 Cache 并发实验结构。
 - Linux 运行所需的 `LL.W/SC.W`、`IDLE`、`DBAR/IBAR`、`PRELD`、`CPUCFG` 等指令支撑。
 - Chiplab trace、Difftest 提交/CSR/GPR 总线和 ILA 调试观测信号。
 
@@ -44,6 +44,7 @@ core_top
   |     |     |-- CSR_regfile / TLB / vaddr_trans
   |     |-- ICache
   |     |-- DCache
+  |     |-- 64KB unified blocking L2
   |
   |-- sram_axi_bridge_2x1
         |-- AXI AR/R/AW/W/B
@@ -84,7 +85,7 @@ barrier 和 ERTN 仍保持严格串行，最终由原 WB 路径完成架构副�
 | Cache line | 128 bit / 16 B | 4 个 32 bit bank |
 | Cache refill/writeback | 4 beat AXI burst | `ARLEN/AWLEN=3`，每 beat 32 bit |
 | Uncached/MMIO | 单 beat AXI | 根据 byte/halfword/word 生成 `ARSIZE/AWSIZE` |
-| 统一 L2 | 64 KB、4 路、16B line | blocking 实验结构，默认关闭 |
+| 统一 L2 | 64 KB、4 路、16B line | blocking，最终默认开启 |
 | CSR 可见集合 | 25 项导出到 Difftest | CRMD、PRMD、ECFG、ESTAT、ERA、BADV、TLB/DMW、timer、LLBCTL 等 |
 
 ## 3. 已实现关键技术
@@ -214,18 +215,18 @@ capacity = 2 ways x 256 sets x 16B = 8192B = 8KB
 - Data：2 路 x 4 bank x 256 x 32 bit = 8192B。
 - Dirty：2 路 x 256 x 1 bit。
 
-当前源码保留以下独立实验结构。O3 分支打开 early restart 与 hit-under-miss；
-最终提交的 M0 分支全部关闭并由综合裁剪：
+当前源码保留以下独立实验结构。修正性能配置的数据 Cache 属性后，在顺序 M0 上
+重新完成逐项 A/B；最终配置打开 early restart、hit-under-miss 和统一 L2：
 
 | 宏 | 实验结构 | 当前决策 |
 | --- | --- | --- |
-| `MYCPU_ENABLE_DCACHE_EARLY_RESTART` | critical word 提前响应 | O3 保留，cached A/B 小幅改善 |
-| `MYCPU_ENABLE_DCACHE_HIT_UNDER_MISS` | different-set load hit-under-miss | O3 保留，cached A/B 小幅改善 |
+| `MYCPU_ENABLE_DCACHE_EARLY_RESTART` | critical word 提前响应 | 默认开启，20 项 SoC count 改善 |
+| `MYCPU_ENABLE_DCACHE_HIT_UNDER_MISS` | different-set load hit-under-miss | 默认开启，20 项 SoC count 继续改善 |
 | `MYCPU_ENABLE_DCACHE_MISS_MERGE` | 同行 load secondary waiter | 70 MHz WNS 转负，不保留 |
-| `MYCPU_ENABLE_DCACHE_MULTI_MSHR` | 2-entry 内部 miss 队列 | bridge 无 read ID，不能形成真实外部并发 |
-| `MYCPU_ENABLE_DCACHE_WRITEBACK_BUFFER` | 独立 dirty eviction buffer | 复评计数零触发，不生成位流 |
-| `MYCPU_ENABLE_EXACT_LRU` | L1 2-way exact LRU | 旧 A/B 数据路径无效，保持关闭 |
-| `MYCPU_ENABLE_L2_CACHE` | 64KB 统一 blocking L2 | 固定 60MHz 回退 1.598301% |
+| `MYCPU_ENABLE_DCACHE_MULTI_MSHR` | 2-entry 内部 miss 队列 | `fireye_D1` 可复现失败，不保留 |
+| `MYCPU_ENABLE_DCACHE_WRITEBACK_BUFFER` | 独立 dirty eviction buffer | 20 项平均回退 `0.016805%` |
+| `MYCPU_ENABLE_EXACT_LRU` | L1 2-way exact LRU | 20 项平均回退 `2.003785%` |
+| `MYCPU_ENABLE_L2_CACHE` | 64KB 统一 blocking L2 | 默认开启，20 项平均改善 `47.832619%` |
 
 `core_Cache_wrap.v` 根据地址转换得到的 `mem_type` 选择缓存访问或非缓存访问：
 
@@ -240,7 +241,13 @@ capacity = 2 ways x 256 sets x 16B = 8192B = 8KB
 - DCache 数据访问：EX 发起类 SRAM 数据请求，DCache hit 返回或写入；miss 时若替换行 dirty 先写回，再 refill。
 - Uncached/MMIO：绕过 DCache，保留原始字节地址和访问宽度，经 AXI 桥发单 beat 访问。
 
-实验 L2 为 64KB、4 路、16B line、write-back/write-allocate、统一 I/D 的 blocking Cache，支持 Tree-PLRU、SRRIP 和 DRRIP 比较。它已经通过 58/58、两遍 20/20、时序和 Linux `/ #`；但当前负载 local miss 约 99.8%，串行 lookup 造成稳定回退，因此默认关闭。L2 开启时，NAND/APB `1fe7xxxx` 和 SPI `1fe8xxxx` 单拍请求使用寄存队列保持地址、size、wstrb 和数据，直到下游握手完成。
+统一 L2 为 64KB、4 路、16B line、write-back/write-allocate、统一 I/D 的
+blocking Cache，支持 Tree-PLRU、SRRIP 和 DRRIP 比较。修正性能配置后，它在
+70 MHz 两遍完整 20 项 SoC count 上稳定改善 `47.832619%`，并通过 58/58、
+时序和 Linux `/ #`，因此改为默认开启。旧的 `99.8%` local miss 和回退结论来自
+DDR 数据误走 uncached 的历史配置，不再用于最终决策。L2 开启时，NAND/APB
+`1fe7xxxx` 和 SPI `1fe8xxxx` 单拍请求使用寄存队列保持地址、size、wstrb 和
+数据，直到下游握手完成。
 
 ### 3.7 AXI 桥接
 
@@ -317,24 +324,23 @@ CPU 提供 Chiplab 写回 trace：
 | TLB 控制 | `tlb.v` 内的 `tlb_commit`、`random_index.v` | TLB 指令提交和随机索引 |
 | Cache 包装 | `core_Cache_wrap.v` | CPU SRAM 接口到 I/D Cache、cached/uncached 路由 |
 | Cache | `cache.v`、`TAGV_RAM.v`、`DATA_BANK_RAM.v` | ICache/DCache、替换、写回、CACOP/IBAR |
-| 统一 L2 | `l2_cache.sv` | 默认关闭的 64KB unified blocking L2 |
+| 统一 L2 | `l2_cache.sv` | 默认开启的 64KB unified blocking L2 |
 | AXI 桥 | `sram_axi_bridge_2x1.v` | I/D 两路 Cache 请求到 AXI |
 | 定义文件 | `mycpu_bus_types.svh`、`mycpu_defs.vh`、`mycpu.h` | struct bus、CSR 地址、全局 include |
 
 ## 5. 当前实现定位
 
-顺序 M0、实验 O1、O2 和 O3 都完成基础裸机、官方功能 58/58、官方性能 20/20、
-routed timing 和 Linux 5.14 `/ #` 验证。O3 还完成 DCache 定向和板级复评：
-PERF 配置在 70 MHz 收敛，全功能配置在精确 60 MHz 收敛，Linux system_run
-按标准 40 MHz 收敛。
-M0 在 70 MHz 两遍性能测试的平均 CPU count 为 115,663,555；O2 为
-134,670,507，O3 early + HUM 两遍平均为 134,336,280.5。O3 相对 O2 改善
-`0.248%`，但相对 M0 仍回退 `16.144%`，20 个单项全部回退。因此当前
-默认定位仍是“顺序五级非对称双发 + 真双提交 + 精确异常 +
-TLB + blocking L1 Cache + AXI SoC 接入”，推荐提交点为 `baseline/prelim-m0`；
-O1-O3 作为完整失败检查点保留在 `feat/prelim-ooo`。
+顺序 M0、实验 O1、O2 和 O3 都完成基础裸机、官方功能、官方性能、routed timing
+和 Linux 验证。乱序 O1-O3 的失败结论继续保留，但当前正式提交点已回到顺序 M0，
+并在修正后的 cached 性能路径上开启 early restart、hit-under-miss 和统一 L2。
 
-统一 L2 和高级 DCache 并发结构继续作为默认关闭实验能力保留。当前剩余主瓶颈是
-单 LSU、单 outstanding、blocking refill 和单 memory port；未来重新设计乱序核时，
-应先引入 ROB/LQ/SQ request identity、真正非阻塞的访存返回路径和带 AXI ID 的多
-outstanding bridge。完整过程和门禁证据见 `docs/perf/prelim_ooo_completion.md`。
+最终 70 MHz 性能配置两遍完整 20 项 SoC count 为 `86,252,509` 和
+`86,245,439`，均值 `86,248,974`；相对不含 L2 的 early + HUM 均值
+`165,331,233.5` 改善 `47.832619%`。性能 WNS/WHS 为 `+0.071/+0.051 ns`；
+60 MHz 功能配置返回 `3a00003a`，WNS/WHS 为 `+0.255/+0.052 ns`；标准
+40 MHz Linux system_run 的 WNS/WHS 为 `+0.502/+0.056 ns`，启动到 `/ #`。
+
+当前默认定位是“顺序五级非对称双发 + 真双提交 + 精确异常 + TLB +
+blocking L1 Cache + 64KB unified blocking L2 + AXI SoC 接入”。同行 merge、
+内部双 MSHR、writeback buffer 和 exact LRU 继续作为默认关闭实验能力保留。
+完整复评证据见 `docs/perf/final_cache_reevaluation.md`。
