@@ -1,5 +1,14 @@
 # 高性能 Cache 完整路线审计
 
+## 2026-07-30 性能口径修正
+
+M0-M20 期间以及本路线更早保存的 `nscscc_perf` 板测，都发生在 `3401bea`
+修复性能配置的数据 Cache 属性之前。当时普通 `0x1xxxxxxx` DDR 数据实际走
+uncached，故这些测试可以保留为旧配置的正确性、时序、资源和重复运行证据，
+但不能证明 DCache 高级结构的性能收益。下文 early restart、hit-under-miss、
+writeback buffer 和 exact LRU 的“正式 A/B 为负”均应理解为历史结论；修复后的
+O3 复评及触发数据见 `docs/perf/evidence/prelim_ooo/o3_cache_reevaluation.md`。
+
 ## 最终配置
 
 本路线从 `1a990fd` 后的实际工作区建立 M0，完成 M0-M19。当前默认硬件仍为分离式
@@ -44,14 +53,15 @@ generation/kill 基础默认保留。下列高级结构均有独立实验宏且�
 generation、kill、replay、MSHR full、bank conflict、store commit 和 fence drain。
 当前接常量的字段与需要由 LSQ 替换的边界已明确，不留下半完成双端口功能 RTL。
 
-## 正式性能结论
+## 历史性能结论
 
 路线中曾默认开启的 early restart、hit-under-miss、writeback buffer 和 exact LRU 均完成
-独立 bitstream 双遍 20/20 A/B。四项逐项几何收益分别为
+独立 bitstream 双遍 20/20 A/B，但普通 DDR 数据实际绕过 DCache。旧配置下四项
+逐项几何收益分别为
 `-0.039554%`、`-0.032736%`、`-0.028507%`、`-0.068782%`，因此全部改为默认关闭。
 最终默认关闭配置两遍 CPU cycles 合计为 998,934,471 和 1,000,677,092，均值
 999,805,781.5，自身波动 0.063254%。路线中默认行为相对 M0 的已记录差值只有噪声
-量级，故累计正式收益记为 0，不虚报提升。
+量级，故当时累计收益记为 0。该结论不再用于修复后的 DCache 特性排序。
 
 L2 开启最终版两遍为 1,015,846,340 和 1,015,725,044，均值 1,015,785,692，
 自身波动 0.011941%；相对默认关闭增加 1.598301%，固定 60 MHz 下明确回退。性能版

@@ -5,8 +5,9 @@
 `IP/myCPU` 实现了一颗面向 Chiplab/LoongArch32 实验 SoC 的 32 位非对称双发 CPU。
 稳定提交点是经典五级顺序核：slot0 支持完整指令，slot1 只发射无副作用 simple
 ALU。`feat/prelim-ooo` 分支在相同前端、执行级、Cache 和 AXI 接口之间接入了
-轻量 O2 乱序后端，用于验证 16 项 ROB、4 项 IQ 和 8 项 LSQ；它完整通过功能、
-性能、Linux 和时序门禁，但实际执行时间回退，最终推荐配置仍为顺序 M0。
+轻量 O2 乱序后端，用于验证 16 项 ROB、4 项 IQ 和 8 项 LSQ；O3 又在该后端
+启用 DCache early restart 与 hit-under-miss。乱序路线完整通过功能、性能、
+Linux 和时序门禁，但实际执行时间仍回退，最终推荐配置为顺序 M0。
 
 当前实现重点覆盖：
 
@@ -15,7 +16,7 @@ ALU。`feat/prelim-ooo` 分支在相同前端、执行级、Cache 和 AXI 接口
 - TLB、直接映射窗口 DMW、分页/直连地址转换。
 - ICache/DCache、非缓存访问、Cache 维护指令 `CACOP`、指令屏障 `IBAR`。
 - BTB、2-bit BHT、RAS、Fetch Queue，以及 4R2W 真双写回和双提交。
-- 实验 O2 后端：双 rename/dispatch、16-entry ROB、4-entry IQ、8-entry LSQ、
+- 实验 O2/O3 后端：双 rename/dispatch、16-entry ROB、4-entry IQ、8-entry LSQ、
   最多双完成和严格顺序双提交。
 - 显式 blocking MSHR 和一组默认关闭的 Cache 并发/L2 实验结构。
 - Linux 运行所需的 `LL.W/SC.W`、`IDLE`、`DBAR/IBAR`、`PRELD`、`CPUCFG` 等指令支撑。
@@ -213,16 +214,17 @@ capacity = 2 ways x 256 sets x 16B = 8192B = 8KB
 - Data：2 路 x 4 bank x 256 x 32 bit = 8192B。
 - Dirty：2 路 x 256 x 1 bit。
 
-当前源码还保留以下独立实验结构，默认均关闭并由综合裁剪：
+当前源码保留以下独立实验结构。O3 分支打开 early restart 与 hit-under-miss；
+最终提交的 M0 分支全部关闭并由综合裁剪：
 
 | 宏 | 实验结构 | 当前决策 |
 | --- | --- | --- |
-| `MYCPU_ENABLE_DCACHE_EARLY_RESTART` | critical word 提前响应 | 正式 A/B 无收益 |
-| `MYCPU_ENABLE_DCACHE_HIT_UNDER_MISS` | different-set load hit-under-miss | 正式 A/B 无收益 |
-| `MYCPU_ENABLE_DCACHE_MISS_MERGE` | 同行 load secondary waiter | 当前顺序核无可见收益 |
+| `MYCPU_ENABLE_DCACHE_EARLY_RESTART` | critical word 提前响应 | O3 保留，cached A/B 小幅改善 |
+| `MYCPU_ENABLE_DCACHE_HIT_UNDER_MISS` | different-set load hit-under-miss | O3 保留，cached A/B 小幅改善 |
+| `MYCPU_ENABLE_DCACHE_MISS_MERGE` | 同行 load secondary waiter | 70 MHz WNS 转负，不保留 |
 | `MYCPU_ENABLE_DCACHE_MULTI_MSHR` | 2-entry 内部 miss 队列 | bridge 无 read ID，不能形成真实外部并发 |
-| `MYCPU_ENABLE_DCACHE_WRITEBACK_BUFFER` | 独立 dirty eviction buffer | 正式 A/B 无收益 |
-| `MYCPU_ENABLE_EXACT_LRU` | L1 2-way exact LRU | 正式 A/B 为负 |
+| `MYCPU_ENABLE_DCACHE_WRITEBACK_BUFFER` | 独立 dirty eviction buffer | 复评计数零触发，不生成位流 |
+| `MYCPU_ENABLE_EXACT_LRU` | L1 2-way exact LRU | 旧 A/B 数据路径无效，保持关闭 |
 | `MYCPU_ENABLE_L2_CACHE` | 64KB 统一 blocking L2 | 固定 60MHz 回退 1.598301% |
 
 `core_Cache_wrap.v` 根据地址转换得到的 `mem_type` 选择缓存访问或非缓存访问：
@@ -321,12 +323,16 @@ CPU 提供 Chiplab 写回 trace：
 
 ## 5. 当前实现定位
 
-顺序 M0 和实验 O2 都完成基础裸机、官方功能 58/58、官方性能 20/20、routed
-timing 和 Linux 5.14 `/ #` 验证。M0 在 70 MHz 两遍性能测试的平均 CPU count
-为 115,663,555；O2 为 134,670,507，20 个单项全部回退，平均回退
-`16.433%`。因此当前默认定位仍是“顺序五级非对称双发 + 真双提交 + 精确异常 +
+顺序 M0、实验 O1、O2 和 O3 都完成基础裸机、官方功能 58/58、官方性能 20/20、
+routed timing 和 Linux 5.14 `/ #` 验证。O3 还完成 DCache 定向和板级复评：
+PERF 配置在 70 MHz 收敛，全功能配置在精确 60 MHz 收敛，Linux system_run
+按标准 40 MHz 收敛。
+M0 在 70 MHz 两遍性能测试的平均 CPU count 为 115,663,555；O2 为
+134,670,507，O3 early + HUM 两遍平均为 134,336,280.5。O3 相对 O2 改善
+`0.248%`，但相对 M0 仍回退 `16.144%`，20 个单项全部回退。因此当前
+默认定位仍是“顺序五级非对称双发 + 真双提交 + 精确异常 +
 TLB + blocking L1 Cache + AXI SoC 接入”，推荐提交点为 `baseline/prelim-m0`；
-O2 作为完整失败检查点保留在 `feat/prelim-ooo`。
+O1-O3 作为完整失败检查点保留在 `feat/prelim-ooo`。
 
 统一 L2 和高级 DCache 并发结构继续作为默认关闭实验能力保留。当前剩余主瓶颈是
 单 LSU、单 outstanding、blocking refill 和单 memory port；未来重新设计乱序核时，

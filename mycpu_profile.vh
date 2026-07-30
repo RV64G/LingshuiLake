@@ -31,6 +31,11 @@
 `endif
 `endif
 
+// O3缓存复评保留项：critical word返回后允许CPU提前继续，并在refill尾段
+// 接受其他set的命中请求。同线miss merge因时序负收益保持关闭。
+`define MYCPU_ENABLE_DCACHE_EARLY_RESTART
+`define MYCPU_ENABLE_DCACHE_HIT_UNDER_MISS
+
 // perf_debug_bus字段宽度：80个32位计数器。
 `ifndef MYCPU_PERF_COUNTER_BUS_WD
 `define MYCPU_PERF_COUNTER_BUS_WD 2560

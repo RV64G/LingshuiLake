@@ -164,10 +164,13 @@ O1 已把乱序窗口接入生产流水：ID 双 uop 经 rename/dispatch 后由 
 oldest-ready 选择，沿用原 EX/MEM 完成，再由 ROB 严格顺序双提交。CSR、TLB、
 异常和控制副作用保持串行；访存暂时只在 ROB 头发射。
 
-O1 通过整核 lint、M1 directed test 和 10/10 direct Difftest。Dhrystone 为
-16,036,233 cycles，相比 M1 增加 0.0523%；CoreMark 为 12,783,004 cycles，
-增加 9.289%。因此 O1 是功能检查点，不是当前性能候选。详细证据见
-`docs/perf/evidence/prelim_ooo/o1_integer_branch.md`。
+O1 通过整核 lint、M1 directed test、10/10 direct Difftest、功能 58/58 和
+Linux `/ #`。70 MHz routed WNS/WHS 为 `+0.117/+0.051 ns`，两遍官方性能测试
+均为 20/20，平均 CPU/SoC count 为 151,124,722.5/216,567,125；相对 M0
+分别回退 `30.658895%`/`30.691166%`，20 个单项全部回退。因此 O1 是功能
+检查点，不是最终性能候选。详细证据见
+`docs/perf/evidence/prelim_ooo/o1_integer_branch.md` 和
+`o1_final_validation.md`。
 
 ### 4.3 O2 保守 LSQ
 
@@ -205,19 +208,51 @@ O2 性能位流 routed WNS/WHS 为 `+0.019/+0.050 ns`，setup/hold failing
 endpoint 均为 0。资源为 CPU 43,957 LUT、25,385 FF、8 DSP，其中
 `ooo_backend_adapter + ooo_window` 为 22,834 LUT、12,110 FF。最终关键路径仍在
 IF/BPU/Fetch Queue 到 ICache data array，而不是 IQ；70 MHz 是本路线统一通过门禁
-的比较频率。
+的 PERF 比较频率。
 
 ### 4.5 O3 Cache 复评
 
-已有同框架、同 20 项、每配置两遍的独立 A/B 表明：early restart、
-hit-under-miss、writeback buffer 和 exact LRU 的逐项几何收益分别为
-`-0.039554%`、`-0.032736%`、`-0.028507%` 和 `-0.068782%`。当前 O2 仍只有
-单 LSU；较老 miss 阻塞 MEM 时，第二个 load 不能进入 DCache，因而没有新增
-hit-under-miss 或同线 miss merge 的触发通路。
+M20 及更早的 Cache 性能 A/B 发生在 `3401bea` 修复之前，普通 DDR 数据实际走
+uncached，因此不能用于判断这些 DCache 结构。修复后的 O2 触发仿真表明，
+Dhrystone/CoreMark 分别有 367/303 次 critical word 早于最后一拍，HUM
+各有 1 次有效 accept/response，同线 merge 分别有 3/2 次 accept/response；
+victim writeback wait 都为 0。
 
-这些特性的影响量级远小于 O2 的 `16.433%` 回退，并且测得收益均为负。按照
-“没有触发机会则不生成 bitstream”的约束，O3 不实例化、不生成位流，也不把旧
-Cache 数据误记成 O3 性能结果。
+因此为 early restart、HUM 和 merge 分别生成 70 MHz 位流。early 两遍平均
+CPU/SoC count 为 134,427,420/192,691,236.5；在此基础上加入 HUM 的两遍平均为
+134,336,280.5/192,560,509.5，CPU count 改善 `0.0678%`。加入 merge 的两个版本
+WNS 分别为 `-0.163 ns` 和 `-0.130 ns`，且 HUM 之上的额外改善只有约
+`0.019%`，故不保留 merge。writeback buffer 因零触发不生成位流。
+
+最终 O3 开启 early restart 与 hit-under-miss。其两遍平均相对 O2 CPU count
+改善 `0.248181%`，但相对 M0 仍回退 `16.144001%`，20 个单项全部回退，不能
+改变最终回退 M0 的选择。完整触发、位流身份、时序和 CSV 见
+`docs/perf/evidence/prelim_ooo/o3_cache_reevaluation.md`。
+
+### 4.6 同口径最终对比
+
+官方 allbench 的实际时间按 100 MHz SoC count 换算；CPU count / 70 MHz
+同时列出，用于确认 CPU 周期方向。四个版本的 PERF 配置均在板上稳定验证到
+70 MHz；“时序上限”只按 PERF routed CPU period 减去 WNS 外推，不冒充已上板
+Fmax。O3 的全功能配置另在精确 60 MHz 下通过 setup/hold 和 58/58，Linux
+system_run 在标准 40 MHz 下通过 setup/hold 并启动到 `/ #`。
+
+| 版本 | CPU count 平均 | SoC count 平均 | CPU 时间 | 初赛实际时间 | PERF 70 MHz WNS/WHS | PERF 板验 Fmax | PERF 时序上限 | LUT/FF/DSP |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| M0 | 115,663,555 | 165,709,077 | 1.65233650 s | **1.65709077 s** | +0.064/+0.054 | 70 MHz | 70.315 MHz | 30,908/27,146/8 |
+| O1 | 151,124,722.5 | 216,567,125 | 2.15892461 s | 2.16567125 s | +0.117/+0.051 | 70 MHz | 70.578 MHz | 42,600/25,235/8 |
+| O2 | 134,670,507 | 193,038,595 | 1.92386439 s | 1.93038595 s | +0.019/+0.050 | 70 MHz | 70.093 MHz | 43,957/25,385/8 |
+| O3 | 134,336,280.5 | 192,560,509.5 | 1.91908972 s | 1.92560510 s | +0.168/+0.051 | 70 MHz | 70.833 MHz | 44,285/25,525/8 |
+
+O3 即使按其 routed slack 外推到 70.833 MHz，CPU count / frequency 仍约
+1.8966 s，明显慢于 M0 在已验证 70 MHz 下的 1.6523 s，提频余量不能反转结论。
+
+allbench 硬件接口没有提交指令数，不能从 CPU/SoC count 反推出 IPC。可复现的
+同程序 Difftest 计数如下：O1 Dhrystone/CoreMark IPC 为
+`0.203358/0.329107`；O2 为 `0.169498/0.264498`；O3 early restart 为
+`0.169510/0.264528`。M0 另有计时窗口 PMU 的 `0.270/0.528`，但窗口边界不同，
+只作瓶颈参考，不与前三项伪作严格 A/B。最终排序使用同镜像、同频率的两遍
+CPU/SoC count 和实际时间。
 
 ## 5. 里程碑状态
 
@@ -225,10 +260,10 @@ Cache 数据误记成 O3 性能结果。
 | --- | --- | --- |
 | M0 顺序双发冻结 | 完成 | 70 MHz、两遍 20/20、routed setup/hold 通过，修复版证据已冻结 |
 | M1 乱序外壳 | 完成 | directed PASS；默认路径 10/10、Dhrystone、CoreMark Difftest |
-| M2 O1 整数/分支乱序 | 完成，非性能候选 | 整核 lint、direct 10/10、两项性能 Difftest |
+| M2 O1 整数/分支乱序 | 完成，非性能候选 | lint、direct 10/10、58/58、Linux、两遍 20/20、时序通过 |
 | M3 O2 保守 LSQ | 完成，非性能候选 | directed、direct 10/10、功能 58/58、Linux、两遍 20/20 |
 | M4 性能与提频 | 完成 | O2 70 MHz WNS/WHS 为正；同频实际时间比 M0 长约 16.5% |
-| M5 Cache 复评 | 完成，不生成 O3 | 旧独立 A/B 全负，当前单 LSU 无新增触发机会 |
+| M5 Cache 复评 | 完成，O3 非最终候选 | cached 路径有触发；early + HUM 小幅改善，merge 时序失败，writeback 零触发 |
 
 ## 6. 最终选择
 
@@ -237,12 +272,12 @@ Cache 数据误记成 O3 性能结果。
 | 配置 | 状态 | 频率/性能结论 | 最终判断 |
 | --- | --- | --- | --- |
 | M0 顺序双发 | 完整门禁通过 | 70 MHz；平均 CPU count 115,663,555 | **胜出配置** |
-| O1 整数/分支乱序 | direct 10/10；两项性能仿真 | CoreMark 回退 9.289%，未生成最终位流 | 功能检查点 |
+| O1 整数/分支乱序 | 完整门禁通过 | 70 MHz；平均 CPU count 151,124,722.5，回退 30.659% | 功能检查点 |
 | O2 保守 LSQ | 完整门禁通过 | 70 MHz；平均 CPU count 134,670,507，回退 16.433% | 不采用 |
-| O3 Cache 复评 | 无新增触发机会 | 已有四项独立 A/B 均为负 | 不生成位流 |
+| O3 early + HUM | 完整门禁通过 | PERF 70 MHz；平均 CPU count 134,336,280.5，仍回退 16.144% | 不采用 |
 
 最终推荐提交点为 `baseline/prelim-m0`。`feat/prelim-ooo` 保留 M1、O1、O2 的中文
-提交链和全部失败证据，便于后续重新设计；它不替代初赛默认提交点。O2 的增加结构
+提交链和全部失败证据，便于后续重新设计；它不替代初赛默认提交点。O1-O3 的增加结构
 没有转化成 workload IPC 收益，反而增加 dispatch 等待、发射延迟和串行副作用
 屏障。下一次若继续乱序，应先补真正非阻塞的访存返回通路、load/store 相关性处理和
 更低成本的物理寄存器/唤醒组织，再重做端到端 A/B。
