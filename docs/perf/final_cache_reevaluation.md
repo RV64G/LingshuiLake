@@ -1,0 +1,38 @@
+# 最终顺序核 Cache 特性复评
+
+## 测试口径
+
+本轮以 `3401bea` 修正性能配置数据 Cache 属性后的顺序双发 M0 为起点，只复评
+已经完整实现且可独立开关的 Cache 特性。所有性能决策使用主办方 allbench 的
+20 项板测 SoC count 总和；Dhrystone、CoreMark 和定向测试只用于功能及触发检查，
+不代替完整性能测试。
+
+固定环境如下：
+
+- Chiplab 框架：`614c047a1961ad505cb86755115d1dc28229b22a`
+- SoC 配置：`RUN_PERF_TEST`
+- 时钟：CPU/SoC/DDR = 70/100/200 MHz
+- M0 两遍平均：SoC count `165,709,077`，CPU count `115,663,555`
+
+## M0 + DCache early restart
+
+检查点 `bec2886` 只开启 `MYCPU_ENABLE_DCACHE_EARLY_RESTART`。Cache 请求身份
+定向测试通过，强制重编译后的 direct Difftest 为 10/10，无状态差异。
+
+同一位流连续运行两遍完整 allbench：
+
+| 运行 | 通过项 | SoC count 总和 | CPU count 总和 |
+| --- | ---: | ---: | ---: |
+| run1 | 20/20 | 165,453,705 | 115,484,548 |
+| run2 | 20/20 | 165,343,229 | 115,407,438 |
+| 平均 | 20/20 | 165,398,467 | 115,445,993 |
+
+SoC count 相对 M0 改善 `0.187443%`，两遍差异为 `0.066794%`。70 MHz routed
+WNS/WHS 为 `-0.001/+0.051 ns`，只有 2 ps setup 违例；该配置暂列性能最佳，
+若最终胜出需重新布局布线取得非负 WNS。
+
+位流 SHA-256 为
+`8b9c53e125b7b2a3bb2216ed3a2a34a84b316a3d37f785ceee199ef8d1955de8`。
+完整逐项结果位于
+`docs/perf/evidence/final_cache_reevaluation/m0_early_70mhz_run1.csv` 和
+`m0_early_70mhz_run2.csv`。
