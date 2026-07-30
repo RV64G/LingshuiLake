@@ -58,3 +58,22 @@ direct Difftest 10/10 均通过。
 完整逐项结果位于
 `docs/perf/evidence/final_cache_reevaluation/m0_early_hum_70mhz_run1.csv` 和
 `m0_early_hum_70mhz_run2.csv`。
+
+## Writeback buffer
+
+检查点 `d296fbd` 在 early + HUM 上增加
+`MYCPU_ENABLE_DCACHE_WRITEBACK_BUFFER`。专用 dirty eviction/CACOP 定向测试、
+请求身份测试和 direct Difftest 10/10 均通过。
+
+| 运行 | 通过项 | SoC count 总和 | CPU count 总和 |
+| --- | ---: | ---: | ---: |
+| run1 | 20/20 | 165,346,193 | 115,409,578 |
+| run2 | 20/20 | 165,371,842 | 115,426,788 |
+| 平均 | 20/20 | 165,359,017.5 | 115,418,183 |
+
+平均 SoC count 相对 early + HUM 回退 `0.016805%`，故不采纳。70 MHz routed
+WNS/WHS 为 `+0.001/+0.053 ns`。位流 SHA-256 为
+`04328aae7d3e9e8a8e3c78943b1c002a70bf1cc7b6ed9440d332c3431e637e2d`。
+完整逐项结果位于
+`docs/perf/evidence/final_cache_reevaluation/m0_early_hum_wb_70mhz_run1.csv`
+和 `m0_early_hum_wb_70mhz_run2.csv`。
