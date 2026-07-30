@@ -77,3 +77,22 @@ WNS/WHS 为 `+0.001/+0.053 ns`。位流 SHA-256 为
 完整逐项结果位于
 `docs/perf/evidence/final_cache_reevaluation/m0_early_hum_wb_70mhz_run1.csv`
 和 `m0_early_hum_wb_70mhz_run2.csv`。
+
+## Exact LRU
+
+检查点 `1492be1` 从 early + HUM 基线上增加 `MYCPU_ENABLE_EXACT_LRU`。
+替换策略定向测试、Cache 请求身份测试和 direct Difftest 10/10 均通过。
+
+| 运行 | 通过项 | SoC count 总和 | CPU count 总和 |
+| --- | ---: | ---: | ---: |
+| run1 | 20/20 | 168,644,599 | 117,860,298 |
+| run2 | 20/20 | 168,643,633 | 117,859,874 |
+| 平均 | 20/20 | 168,644,116 | 117,860,086 |
+
+两遍差异仅 `0.000573%`，但平均 SoC count 相对 early + HUM 回退
+`2.003785%`，故不采纳。70 MHz routed WNS/WHS 为 `+0.110/+0.050 ns`。
+位流 SHA-256 为
+`393dfac94dd69cd7d0134df5eb7016c7cac803716699bdf757ba6688c252abf6`。
+完整逐项结果位于
+`docs/perf/evidence/final_cache_reevaluation/m0_early_hum_lru_70mhz_run1.csv`
+和 `m0_early_hum_lru_70mhz_run2.csv`。
