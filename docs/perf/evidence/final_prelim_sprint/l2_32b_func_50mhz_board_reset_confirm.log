@@ -1,0 +1,398 @@
+
+****** Vivado v2023.2 (64-bit)
+  **** SW Build 4029153 on Fri Oct 13 20:13:54 MDT 2023
+  **** IP Build 4028589 on Sat Oct 14 00:45:43 MDT 2023
+  **** SharedData Build 4025554 on Tue Oct 10 17:18:54 MDT 2023
+    ** Copyright 1986-2022 Xilinx, Inc. All Rights Reserved.
+    ** Copyright 2022-2023 Advanced Micro Devices, Inc. All Rights Reserved.
+
+# set script_dir [file dirname [file normalize [info script]]]
+# set run_vivado_dir [file join $script_dir run_vivado]
+# set impl_dir [file join $run_vivado_dir project loongson.runs impl_1]
+# set bit_file [file normalize [file join $impl_dir soc_top.bit]]
+# set default_bin_file [file normalize [file join $script_dir .. .. software examples nscscc_perf obj allbench inst_data.bin]]
+# set bin_file $default_bin_file
+# if {[info exists ::bin_file_override]} {
+#     set bin_file [file normalize $::bin_file_override]
+# }
+# set ltx_candidates [list \
+#     [file normalize [file join $impl_dir soc_top.ltx]] \
+#     [file normalize [file join $impl_dir debug_nets.ltx]] \
+# ]
+# set ltx_file ""
+# foreach candidate $ltx_candidates {
+#     if {[file exists $candidate]} {
+#         set ltx_file $candidate
+#         break
+#     }
+# }
+# proc fail {msg} {
+#     error $msg
+# }
+# if {![file exists $bit_file]} {
+#     fail "Bitstream not found: $bit_file"
+# }
+# if {$ltx_file eq ""} {
+#     fail "No .ltx probes file found under $impl_dir"
+# }
+# if {![file exists $bin_file]} {
+#     fail "Allbench binary not found: $bin_file"
+# }
+# catch {open_hw_manager}
+# catch {set_msg_config -id {Labtoolstcl 44-481} -suppress}
+# if {[catch {connect_hw_server} connect_err]} {
+#     if {[string first "Labtoolstcl 44-586" $connect_err] < 0} {
+#         error $connect_err
+#     }
+# }
+INFO: [Labtools 27-2285] Connecting to hw_server url TCP:localhost:3121
+INFO: [Labtools 27-2222] Launching hw_server...
+INFO: [Labtools 27-2221] Launch Output:
+
+****** Xilinx hw_server v2023.2
+  **** Build date : Oct 13 2023 at 20:26:23
+    ** Copyright 1986-2022 Xilinx, Inc. All Rights Reserved.
+
+
+INFO: [Labtools 27-3415] Connecting to cs_server url TCP:localhost:0
+INFO: [Labtools 27-3417] Launching cs_server...
+INFO: [Labtools 27-2221] Launch Output:
+
+
+******** Xilinx cs_server v2023.2.0
+  ****** Build date   : Oct 10 2023-12:01:56
+    **** Build number : 2023.2.1696910516
+      ** Copyright 2017-2022 Xilinx, Inc. All Rights Reserved.
+      ** Copyright 2022-2026 Advanced Micro Devices, Inc. All Rights Reserved.
+
+
+
+# set hw_targets [get_hw_targets -quiet]
+# if {[llength $hw_targets] == 0} {
+#     fail "No hardware target found"
+# }
+# set hw_target [lindex $hw_targets 0]
+# current_hw_target $hw_target
+# if {[llength [get_hw_devices -quiet]] == 0} {
+#     open_hw_target $hw_target
+# }
+INFO: [Labtoolstcl 44-466] Opening hw_target localhost:3121/xilinx_tcf/Digilent/210251A08870
+# set hw_device [lindex [get_hw_devices] 0]
+# if {$hw_device eq ""} {
+#     fail "No hardware device found"
+# }
+# set_property PROBES.FILE $ltx_file $hw_device
+# set_property FULL_PROBES.FILE $ltx_file $hw_device
+# set_property PROGRAM.FILE $bit_file $hw_device
+# program_hw_devices $hw_device
+INFO: [Labtools 27-3164] End of startup status: HIGH
+program_hw_devices: Time (s): cpu = 00:00:06 ; elapsed = 00:00:06 . Memory (MB): peak = 1569.504 ; gain = 0.000 ; free physical = 5059 ; free virtual = 20210
+# refresh_hw_device $hw_device
+INFO: [Labtools 27-2302] Device xc7a200t (JTAG device index = 0) is programmed with a design that has 1 JTAG AXI core(s).
+INFO: [Labtools 27-2302] Device xc7a200t (JTAG device index = 0) is programmed with a design that has 1 VIO core(s).
+INFO: [Labtools 27-1889] Uploading output probe values for VIO core [hw_vio_1]
+# after 5000  ;
+# set hw_axi [lindex [get_hw_axis] 0]
+# if {$hw_axi eq ""} {
+#     fail "No hw_axi instance found after programming"
+# }
+# set hw_vio [lindex [get_hw_vios] 0]
+# if {$hw_vio eq ""} {
+#     fail "No hw_vio instance found after programming"
+# }
+# proc ReadRegValue {address} {
+#     global hw_axi
+#     create_hw_axi_txn read_txn $hw_axi -address $address -type read
+#     RunHwAxiWithRetry read_txn
+#     set read_value [lindex [report_hw_axi_txn read_txn] 1]
+#     delete_hw_axi_txn read_txn
+#     return $read_value
+# }
+# proc WriteReg {address data} {
+#     global hw_axi
+#     create_hw_axi_txn write_txn $hw_axi -address $address -data $data -type write
+#     RunHwAxiWithRetry write_txn
+#     delete_hw_axi_txn write_txn
+# }
+# proc SetVioOutput {probe_name value} {
+#     set probe [lindex [get_hw_probes $probe_name] 0]
+#     if {$probe eq ""} {
+#         fail "VIO probe not found: $probe_name"
+#     }
+#     set_property OUTPUT_VALUE $value $probe
+#     commit_hw_vio $probe
+# }
+# proc ReadVioInput {probe_name} {
+#     global hw_vio
+#     refresh_hw_vio $hw_vio
+#     set probe [lindex [get_hw_probes -quiet $probe_name] 0]
+#     if {$probe eq "" && $probe_name eq "num_data"} {
+#         set probe [lindex [get_hw_probes -quiet num_data_vio] 0]
+#     }
+#     if {$probe eq ""} {
+#         fail "VIO probe not found: $probe_name"
+#     }
+#     return [get_property INPUT_VALUE $probe]
+# }
+# proc ReadTimeoutDebugPages {} {
+#     set debug_pc 00000000
+#     set debug_excp 00000000
+#     set debug_era 00000000
+#     set debug_badv 00000000
+#     set debug_axi 00000000
+#     set debug_araddr 00000000
+#     set debug_awaddr 00000000
+#     set debug_cache 00000000
+#     foreach {page value_var} {A0 debug_pc A1 debug_excp A2 debug_era A3 debug_badv A4 debug_axi A5 debug_araddr A6 debug_awaddr A7 debug_cache} {
+#         after 200
+#         SetVioOutput switch_vio $page
+#         after 200
+#         set $value_var [ReadVioInput num_data]
+#     }
+#     return [list $debug_pc $debug_excp $debug_era $debug_badv $debug_axi $debug_araddr $debug_awaddr $debug_cache]
+# }
+# proc HexToInt {hex_string} {
+#     set value 0
+#     scan $hex_string %x value
+#     return $value
+# }
+# proc RunHwAxiWithRetry {txn_name {retries 5} {delay_ms 1000}} {
+#     set last_err ""
+#     for {set attempt 1} {$attempt <= $retries} {incr attempt} {
+#         set rc [catch {run_hw_axi $txn_name} err]
+#         if {!$rc} {
+#             return
+#         }
+#         set last_err $err
+#         if {$attempt < $retries} {
+#             after $delay_ms
+#         }
+#     }
+#     error $last_err
+# }
+# proc LoadBinaryToDdr {path} {
+#     # Touch DDR at 0x80000000 (also mapped to DDR) to verify calibration complete.
+#     # This is non-fatal since DDR may need extra time; burst writes below will retry.
+#     catch {WriteReg 80000000 00000000}
+# 
+#     set fd [open $path "rb"]
+#     fconfigure $fd -translation binary
+# 
+#     set addr_d 469762048 ;# 0x1c000000
+#     set chunk_size 1024
+# 
+#     while {![eof $fd]} {
+#         set data [read $fd $chunk_size]
+#         set data_len [string length $data]
+#         if {$data_len == 0} {
+#             break
+#         }
+# 
+#         set burst_words [list]
+#         for {set i 0} {$i < $data_len} {incr i 4} {
+#             if {[expr {$i + 3}] >= $data_len} {
+#                 break
+#             }
+#             set bytes_data [string range $data $i [expr {$i + 3}]]
+#             if {[string length $bytes_data] != 4} {
+#                 break
+#             }
+# 
+#             binary scan $bytes_data B* binary_data
+#             set bytes [list]
+#             for {set j 0} {$j < 32} {incr j 8} {
+#                 set byte [string range $binary_data $j [expr {$j + 7}]]
+#                 lappend bytes [expr "0b$byte"]
+#             }
+# 
+#             lappend burst_words [format "%02X%02X%02X%02X" \
+#                 [lindex $bytes 3] \
+#                 [lindex $bytes 2] \
+#                 [lindex $bytes 1] \
+#                 [lindex $bytes 0]]
+#         }
+# 
+#         if {[llength $burst_words] > 0} {
+#             set burst_data [join [lreverse $burst_words] "_"]
+#             create_hw_axi_txn burst_write_txn $::hw_axi \
+#                 -address [format "%08x" $addr_d] \
+#                 -len [llength $burst_words] \
+#                 -type write \
+#                 -data $burst_data
+#             RunHwAxiWithRetry burst_write_txn 8 2000
+#             delete_hw_axi_txn burst_write_txn
+#         }
+# 
+#         incr addr_d $data_len
+#     }
+# 
+#     close $fd
+#     # Touch DDR at 0x40000000 (also mapped to DDR) — harmless, mirrors original flow.
+#     catch {WriteReg 40000000 00000000}
+# }
+# proc RunOneBench {bench_id bench_name csv_fd} {
+#     # 沿用官方 vio.tcl 的映射：
+#     # benchmark 1..20 对应 switch_vio = 0x7e..0x6b
+#     set switch_value [expr {0x7f - $bench_id}]
+# 
+#     SetVioOutput switch_vio [format "%02X" $switch_value]
+# 
+#     # resetn_vio 拉低会进入虚拟输入模式，并复位整套 SoC。
+#     after 200
+#     SetVioOutput resetn_vio 0
+#     after 200
+#     SetVioOutput resetn_vio 1
+# 
+#     set timeout_ms 180000
+#     set interval_ms 200
+#     set elapsed_ms 0
+# 
+#     set cpu_count_hex 00000000
+#     set soc_count_hex 00000000
+#     set led0_hex 00000000
+#     set led1_hex 00000000
+#     set status timeout
+#     set debug_pc_hex 00000000
+#     set debug_excp_hex 00000000
+#     set debug_era_hex 00000000
+#     set debug_badv_hex 00000000
+#     set debug_axi_hex 00000000
+#     set debug_araddr_hex 00000000
+#     set debug_awaddr_hex 00000000
+#     set debug_cache_hex 00000000
+# 
+#     while {$elapsed_ms < $timeout_ms} {
+#         after $interval_ms
+#         incr elapsed_ms $interval_ms
+# 
+#         # 官方 vio.tcl 也是通过双色 LED 判断 benchmark 是否结束。
+#         set led0_hex [ReadVioInput led_rg0_OBUF]
+#         set led1_hex [ReadVioInput led_rg1_OBUF]
+#         set led0_val [HexToInt $led0_hex]
+#         set led1_val [HexToInt $led1_hex]
+# 
+#         if {$led0_val != 0 && $led1_val != 0} {
+#             # bit7=0 时，test_finish 会把 SoC count 显示到 num_data。
+#             after 200
+#             set soc_count_hex [ReadVioInput num_data]
+# 
+#             # 将 switch[7] 置 1，再读一次 num_data，可切到 CPU count。
+#             after 200
+#             SetVioOutput switch_vio [format "%02X" [expr {$switch_value + 0x80}]]
+#             after 200
+#             set cpu_count_hex [ReadVioInput num_data]
+# 
+#             # 恢复 bit7=0，便于下一轮保持一致。
+#             after 200
+#             SetVioOutput switch_vio [format "%02X" $switch_value]
+# 
+#             if {$led0_val == 1 && $led1_val == 1} {
+#                 set status pass
+#             } else {
+#                 set status done
+#             }
+#             break
+#         }
+#     }
+# 
+#     if {$status eq "timeout"} {
+#         set led0_hex [ReadVioInput led_rg0_OBUF]
+#         set led1_hex [ReadVioInput led_rg1_OBUF]
+#         lassign [ReadTimeoutDebugPages] debug_pc_hex debug_excp_hex debug_era_hex debug_badv_hex debug_axi_hex debug_araddr_hex debug_awaddr_hex debug_cache_hex
+#         after 200
+#         SetVioOutput switch_vio [format "%02X" $switch_value]
+#     }
+# 
+#     puts [format "%2d %-16s status=%-7s soc=%s cpu=%s led0=%s led1=%s switch=%02X dbgpc=%s dbgex=%s dbgera=%s dbgbadv=%s dbgaxi=%s dbar=%s dbaw=%s dbgdc=%s" \
+#         $bench_id $bench_name $status $soc_count_hex $cpu_count_hex $led0_hex $led1_hex $switch_value \
+#         $debug_pc_hex $debug_excp_hex $debug_era_hex $debug_badv_hex $debug_axi_hex $debug_araddr_hex $debug_awaddr_hex $debug_cache_hex]
+#     puts $csv_fd [format "%d,%s,%s,%s,%s,%s,%s,%02X,%s,%s,%s,%s,%s,%s,%s,%s" \
+#         $bench_id $bench_name $status $soc_count_hex $cpu_count_hex $led0_hex $led1_hex $switch_value \
+#         $debug_pc_hex $debug_excp_hex $debug_era_hex $debug_badv_hex $debug_axi_hex $debug_araddr_hex $debug_awaddr_hex $debug_cache_hex]
+#     flush $csv_fd
+#     return $status
+# }
+# set bench_names {
+#     bitcount
+#     bubble_sort
+#     coremark
+#     crc32
+#     dhrystone
+#     quick_sort
+#     select_sort
+#     sha
+#     stream_copy
+#     stringsearch
+#     fireye_A0
+#     fireye_B2
+#     fireye_C0
+#     fireye_D1
+#     fireye_I2
+#     inner_product
+#     lookup_table
+#     loop_induction
+#     my_memcmp
+#     minmax_sequence
+# }
+# puts "Programming device with:"
+Programming device with:
+# puts "  bit: $bit_file"
+  bit: /home/raychane/Desktop/chiplab/fpga/nscscc-team/run_vivado/project/loongson.runs/impl_1/soc_top.bit
+# puts "  ltx: $ltx_file"
+  ltx: /home/raychane/Desktop/chiplab/fpga/nscscc-team/run_vivado/project/loongson.runs/impl_1/soc_top.ltx
+# if {![info exists ::helper_lib_only] || !$::helper_lib_only} {
+#     puts "Loading test binary:"
+#     puts "  bin: $bin_file"
+# 
+#     LoadBinaryToDdr $bin_file
+# 
+#     # 先进入一次虚拟输入模式；之后不要再按物理复位键，
+#     # 否则 virtual_flag 会切回实体拨码模式。
+#     SetVioOutput switch_vio FF
+#     after 200
+#     SetVioOutput resetn_vio 0
+#     after 200
+#     SetVioOutput resetn_vio 1
+# 
+#     set csv_path [file normalize [file join $script_dir perf_allbench_hw.csv]]
+#     set csv_fd [open $csv_path "w"]
+#     puts $csv_fd "bench_id,bench_name,status,soc_count_hex,cpu_count_hex,led_rg0_hex,led_rg1_hex,switch_vio_hex,debug_pc_hex,debug_excp_hex,debug_era_hex,debug_badv_hex,debug_axi_hex,debug_araddr_hex,debug_awaddr_hex,debug_cache_hex"
+# 
+#     set start_bench_id 1
+#     if {[info exists ::bench_start_id]} {
+#         set start_bench_id $::bench_start_id
+#     }
+# 
+#     set end_bench_id [llength $bench_names]
+#     if {[info exists ::bench_end_id]} {
+#         set end_bench_id $::bench_end_id
+#     }
+# 
+#     set stop_on_timeout 0
+#     if {[info exists ::stop_on_timeout]} {
+#         set stop_on_timeout $::stop_on_timeout
+#     }
+# 
+#     set bench_id 1
+#     foreach bench_name $bench_names {
+#         if {$bench_id < $start_bench_id || $bench_id > $end_bench_id} {
+#             incr bench_id
+#             continue
+#         }
+# 
+#         set bench_status [RunOneBench $bench_id $bench_name $csv_fd]
+#         if {$stop_on_timeout && $bench_status eq "timeout"} {
+#             puts "Stop on timeout at bench $bench_id ($bench_name)"
+#             break
+#         }
+#         incr bench_id
+#     }
+# 
+#     close $csv_fd
+#     puts "Saved results to $csv_path"
+# }
+FUNC_RESET_RESULT=06000006
+FUNC_PROGRESS elapsed_ms=100 result=3A00003A
+FUNC_FINAL status=pass result=3A00003A led0=1 led1=1
+exit
+INFO: [Common 17-206] Exiting Vivado at Sat Aug  1 14:03:28 2026...

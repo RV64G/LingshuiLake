@@ -255,7 +255,12 @@ core_cache_wrap core_with_caches(
 	);
 
 `ifdef MYCPU_ENABLE_L2_CACHE
-l2_cache unified_l2(
+`ifdef MYCPU_ENABLE_L2_32B_LINE
+localparam integer MYCPU_L2_LINE_BYTES = 32;
+`else
+localparam integer MYCPU_L2_LINE_BYTES = 16;
+`endif
+l2_cache #(.LINE_BYTES(MYCPU_L2_LINE_BYTES)) unified_l2(
     .clk                    (aclk),
     .resetn                 (aresetn),
     .inst_req               (l1_inst_req),
@@ -303,6 +308,149 @@ l2_cache unified_l2(
     .uncached_addr_ok       (data_sram_addr_ok),
     .uncached_data_ok       (data_sram_data_ok)
 );
+
+`ifdef MYCPU_ENABLE_PERF_COUNTER
+`ifndef SYNTHESIS
+// 仿真时按性能程序的rdcnt窗口截取L2事件，排除启动和UART轮询。
+wire perf_l2_window_en = core_with_caches.cpu_core.perf_window_count_en;
+reg [63:0] perf_win_l2_cycle_cnt;
+reg [63:0] perf_win_l2_busy_cycle_cnt;
+reg [63:0] perf_win_l2_inst_accept_cnt;
+reg [63:0] perf_win_l2_data_read_accept_cnt;
+reg [63:0] perf_win_l2_data_write_accept_cnt;
+reg [63:0] perf_win_l2_inst_blocked_by_data_cnt;
+reg [63:0] perf_win_l2_inst_blocked_busy_cnt;
+reg [63:0] perf_win_l2_data_blocked_busy_cnt;
+reg [63:0] perf_win_l2_inst_hit_cnt;
+reg [63:0] perf_win_l2_inst_miss_cnt;
+reg [63:0] perf_win_l2_data_read_hit_cnt;
+reg [63:0] perf_win_l2_data_read_miss_cnt;
+reg [63:0] perf_win_l2_data_writeback_hit_cnt;
+reg [63:0] perf_win_l2_data_writeback_miss_cnt;
+reg [63:0] perf_win_l2_dirty_evict_cnt;
+reg [63:0] perf_win_l2_adjacent_miss_cnt;
+reg [63:0] perf_win_l2_response_cycle_cnt;
+reg [63:0] perf_win_l2_mem_read_req_wait_cnt;
+reg [63:0] perf_win_l2_mem_refill_cycle_cnt;
+reg [63:0] perf_win_l2_mem_refill_wait_cnt;
+reg [63:0] perf_win_l2_mem_write_req_wait_cnt;
+reg [63:0] perf_win_l2_mem_write_wait_cycle_cnt;
+reg        perf_win_l2_dump_enabled;
+
+initial perf_win_l2_dump_enabled = $test$plusargs("MYCPU_DUMP_PERF");
+
+always @(posedge aclk) begin
+    if (!aresetn) begin
+        perf_win_l2_cycle_cnt <= 64'b0;
+        perf_win_l2_busy_cycle_cnt <= 64'b0;
+        perf_win_l2_inst_accept_cnt <= 64'b0;
+        perf_win_l2_data_read_accept_cnt <= 64'b0;
+        perf_win_l2_data_write_accept_cnt <= 64'b0;
+        perf_win_l2_inst_blocked_by_data_cnt <= 64'b0;
+        perf_win_l2_inst_blocked_busy_cnt <= 64'b0;
+        perf_win_l2_data_blocked_busy_cnt <= 64'b0;
+        perf_win_l2_inst_hit_cnt <= 64'b0;
+        perf_win_l2_inst_miss_cnt <= 64'b0;
+        perf_win_l2_data_read_hit_cnt <= 64'b0;
+        perf_win_l2_data_read_miss_cnt <= 64'b0;
+        perf_win_l2_data_writeback_hit_cnt <= 64'b0;
+        perf_win_l2_data_writeback_miss_cnt <= 64'b0;
+        perf_win_l2_dirty_evict_cnt <= 64'b0;
+        perf_win_l2_adjacent_miss_cnt <= 64'b0;
+        perf_win_l2_response_cycle_cnt <= 64'b0;
+        perf_win_l2_mem_read_req_wait_cnt <= 64'b0;
+        perf_win_l2_mem_refill_cycle_cnt <= 64'b0;
+        perf_win_l2_mem_refill_wait_cnt <= 64'b0;
+        perf_win_l2_mem_write_req_wait_cnt <= 64'b0;
+        perf_win_l2_mem_write_wait_cycle_cnt <= 64'b0;
+    end else if (perf_l2_window_en) begin
+        perf_win_l2_cycle_cnt <= perf_win_l2_cycle_cnt + 64'b1;
+        if (!unified_l2.idle)
+            perf_win_l2_busy_cycle_cnt <= perf_win_l2_busy_cycle_cnt + 64'b1;
+        if (unified_l2.accept_inst_read)
+            perf_win_l2_inst_accept_cnt <= perf_win_l2_inst_accept_cnt + 64'b1;
+        if (unified_l2.accept_data_read)
+            perf_win_l2_data_read_accept_cnt <= perf_win_l2_data_read_accept_cnt + 64'b1;
+        if (unified_l2.accept_data_write)
+            perf_win_l2_data_write_accept_cnt <= perf_win_l2_data_write_accept_cnt + 64'b1;
+        if (unified_l2.idle && l1_inst_req && l1_data_req)
+            perf_win_l2_inst_blocked_by_data_cnt <= perf_win_l2_inst_blocked_by_data_cnt + 64'b1;
+        if (!unified_l2.idle && l1_inst_req)
+            perf_win_l2_inst_blocked_busy_cnt <= perf_win_l2_inst_blocked_busy_cnt + 64'b1;
+        if (!unified_l2.idle && l1_data_req)
+            perf_win_l2_data_blocked_busy_cnt <= perf_win_l2_data_blocked_busy_cnt + 64'b1;
+        if (unified_l2.state == 5'd2 && !unified_l2.req_source_data) begin
+            if (unified_l2.lookup_hit)
+                perf_win_l2_inst_hit_cnt <= perf_win_l2_inst_hit_cnt + 64'b1;
+            else
+                perf_win_l2_inst_miss_cnt <= perf_win_l2_inst_miss_cnt + 64'b1;
+        end
+        if (unified_l2.state == 5'd2 && unified_l2.req_source_data
+            && !unified_l2.req_is_writeback) begin
+            if (unified_l2.lookup_hit)
+                perf_win_l2_data_read_hit_cnt <= perf_win_l2_data_read_hit_cnt + 64'b1;
+            else
+                perf_win_l2_data_read_miss_cnt <= perf_win_l2_data_read_miss_cnt + 64'b1;
+        end
+        if (unified_l2.state == 5'd2 && unified_l2.req_source_data
+            && unified_l2.req_is_writeback) begin
+            if (unified_l2.lookup_hit)
+                perf_win_l2_data_writeback_hit_cnt <= perf_win_l2_data_writeback_hit_cnt + 64'b1;
+            else
+                perf_win_l2_data_writeback_miss_cnt <= perf_win_l2_data_writeback_miss_cnt + 64'b1;
+        end
+        if (unified_l2.state == 5'd2 && !unified_l2.lookup_hit) begin
+            if (unified_l2.replacement_dirty)
+                perf_win_l2_dirty_evict_cnt <= perf_win_l2_dirty_evict_cnt + 64'b1;
+            if (unified_l2.perf_last_miss_valid
+                && ((unified_l2.req_addr[31:4] == unified_l2.perf_last_miss_line + 28'b1)
+                    || (unified_l2.perf_last_miss_line == unified_l2.req_addr[31:4] + 28'b1)))
+                perf_win_l2_adjacent_miss_cnt <= perf_win_l2_adjacent_miss_cnt + 64'b1;
+        end
+        if (unified_l2.state == 5'd3)
+            perf_win_l2_response_cycle_cnt <= perf_win_l2_response_cycle_cnt + 64'b1;
+        if (unified_l2.state == 5'd6 && !unified_l2.mem_rd_rdy)
+            perf_win_l2_mem_read_req_wait_cnt <= perf_win_l2_mem_read_req_wait_cnt + 64'b1;
+        if (unified_l2.state == 5'd7) begin
+            perf_win_l2_mem_refill_cycle_cnt <= perf_win_l2_mem_refill_cycle_cnt + 64'b1;
+            if (!unified_l2.mem_ret_valid)
+                perf_win_l2_mem_refill_wait_cnt <= perf_win_l2_mem_refill_wait_cnt + 64'b1;
+        end
+        if (unified_l2.state == 5'd4 && !unified_l2.mem_wr_rdy)
+            perf_win_l2_mem_write_req_wait_cnt <= perf_win_l2_mem_write_req_wait_cnt + 64'b1;
+        if (unified_l2.state == 5'd5)
+            perf_win_l2_mem_write_wait_cycle_cnt <= perf_win_l2_mem_write_wait_cycle_cnt + 64'b1;
+    end
+end
+
+final begin
+    if (perf_win_l2_dump_enabled) begin
+        $display("MYCPU_L2_PERF win_cycle=%0d", perf_win_l2_cycle_cnt);
+        $display("MYCPU_L2_PERF win_busy_cycle=%0d", perf_win_l2_busy_cycle_cnt);
+        $display("MYCPU_L2_PERF win_inst_accept=%0d", perf_win_l2_inst_accept_cnt);
+        $display("MYCPU_L2_PERF win_data_read_accept=%0d", perf_win_l2_data_read_accept_cnt);
+        $display("MYCPU_L2_PERF win_data_write_accept=%0d", perf_win_l2_data_write_accept_cnt);
+        $display("MYCPU_L2_PERF win_inst_blocked_by_data=%0d", perf_win_l2_inst_blocked_by_data_cnt);
+        $display("MYCPU_L2_PERF win_inst_blocked_busy=%0d", perf_win_l2_inst_blocked_busy_cnt);
+        $display("MYCPU_L2_PERF win_data_blocked_busy=%0d", perf_win_l2_data_blocked_busy_cnt);
+        $display("MYCPU_L2_PERF win_inst_hit=%0d", perf_win_l2_inst_hit_cnt);
+        $display("MYCPU_L2_PERF win_inst_miss=%0d", perf_win_l2_inst_miss_cnt);
+        $display("MYCPU_L2_PERF win_data_read_hit=%0d", perf_win_l2_data_read_hit_cnt);
+        $display("MYCPU_L2_PERF win_data_read_miss=%0d", perf_win_l2_data_read_miss_cnt);
+        $display("MYCPU_L2_PERF win_data_writeback_hit=%0d", perf_win_l2_data_writeback_hit_cnt);
+        $display("MYCPU_L2_PERF win_data_writeback_miss=%0d", perf_win_l2_data_writeback_miss_cnt);
+        $display("MYCPU_L2_PERF win_dirty_evict=%0d", perf_win_l2_dirty_evict_cnt);
+        $display("MYCPU_L2_PERF win_adjacent_16B_miss=%0d", perf_win_l2_adjacent_miss_cnt);
+        $display("MYCPU_L2_PERF win_response_cycle=%0d", perf_win_l2_response_cycle_cnt);
+        $display("MYCPU_L2_PERF win_mem_read_req_wait=%0d", perf_win_l2_mem_read_req_wait_cnt);
+        $display("MYCPU_L2_PERF win_mem_refill_cycle=%0d", perf_win_l2_mem_refill_cycle_cnt);
+        $display("MYCPU_L2_PERF win_mem_refill_wait=%0d", perf_win_l2_mem_refill_wait_cnt);
+        $display("MYCPU_L2_PERF win_mem_write_req_wait=%0d", perf_win_l2_mem_write_req_wait_cnt);
+        $display("MYCPU_L2_PERF win_mem_write_wait_cycle=%0d", perf_win_l2_mem_write_wait_cycle_cnt);
+    end
+end
+`endif
+`endif
 
 assign cache_inst_req = 1'b0;
 assign cache_inst_wr = 1'b0;
