@@ -339,6 +339,10 @@ reg        perf_win_l2_dump_enabled;
 
 initial perf_win_l2_dump_enabled = $test$plusargs("MYCPU_DUMP_PERF");
 
+reg perf_post32_l2_trace_enabled;
+reg perf_post32_l2_prev_window;
+initial perf_post32_l2_trace_enabled = $test$plusargs("MYCPU_POST32_ATTR");
+
 always @(posedge aclk) begin
     if (!aresetn) begin
         perf_win_l2_cycle_cnt <= 64'b0;
@@ -363,7 +367,9 @@ always @(posedge aclk) begin
         perf_win_l2_mem_refill_wait_cnt <= 64'b0;
         perf_win_l2_mem_write_req_wait_cnt <= 64'b0;
         perf_win_l2_mem_write_wait_cycle_cnt <= 64'b0;
+        perf_post32_l2_prev_window <= 1'b0;
     end else if (perf_l2_window_en) begin
+        perf_post32_l2_prev_window <= 1'b1;
         perf_win_l2_cycle_cnt <= perf_win_l2_cycle_cnt + 64'b1;
         if (!unified_l2.idle)
             perf_win_l2_busy_cycle_cnt <= perf_win_l2_busy_cycle_cnt + 64'b1;
@@ -420,6 +426,37 @@ always @(posedge aclk) begin
             perf_win_l2_mem_write_req_wait_cnt <= perf_win_l2_mem_write_req_wait_cnt + 64'b1;
         if (unified_l2.state == 5'd5)
             perf_win_l2_mem_write_wait_cycle_cnt <= perf_win_l2_mem_write_wait_cycle_cnt + 64'b1;
+        if (perf_post32_l2_trace_enabled && unified_l2.state == 5'd2) begin
+            $display("MYCPU_POST32_L2_ACCESS addr=%08x kind=%0d hit=%0d replacement_dirty=%0d",
+                     unified_l2.req_addr,
+                     !unified_l2.req_source_data ? 0
+                     : unified_l2.req_is_writeback ? 2 : 1,
+                     unified_l2.lookup_hit,
+                     unified_l2.replacement_dirty);
+        end
+    end else begin
+        perf_post32_l2_prev_window <= 1'b0;
+        if (perf_post32_l2_trace_enabled && perf_post32_l2_prev_window) begin
+            $display("MYCPU_POST32_L2_SUM demand_miss=%0d dirty_evict=%0d refill_cycle=%0d refill_wait=%0d write_wait=%0d",
+                     perf_win_l2_inst_miss_cnt + perf_win_l2_data_read_miss_cnt,
+                     perf_win_l2_dirty_evict_cnt,
+                     perf_win_l2_mem_refill_cycle_cnt,
+                     perf_win_l2_mem_refill_wait_cnt,
+                     perf_win_l2_mem_write_wait_cycle_cnt);
+            $display("MYCPU_POST32_L2_END");
+        end
+    end
+end
+
+final begin
+    if (perf_post32_l2_trace_enabled) begin
+        $display("MYCPU_POST32_L2_SUM demand_miss=%0d dirty_evict=%0d refill_cycle=%0d refill_wait=%0d write_wait=%0d",
+                 perf_win_l2_inst_miss_cnt + perf_win_l2_data_read_miss_cnt,
+                 perf_win_l2_dirty_evict_cnt,
+                 perf_win_l2_mem_refill_cycle_cnt,
+                 perf_win_l2_mem_refill_wait_cnt,
+                 perf_win_l2_mem_write_wait_cycle_cnt);
+        $display("MYCPU_POST32_L2_END");
     end
 end
 

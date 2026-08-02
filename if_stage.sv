@@ -126,8 +126,13 @@ reg  [31:0] fs_pc;
 // ============================================================================
 // 1.1 BPU v1: BTB + 2-bit BHT + RAS
 // ============================================================================
+`ifdef MYCPU_ENABLE_BTB_128
+localparam BTB_ENTRIES = 128;
+localparam BTB_IDX_W   = 7;
+`else
 localparam BTB_ENTRIES = 64;
 localparam BTB_IDX_W   = 6;
+`endif
 localparam BTB_TAG_W   = 32 - BTB_IDX_W - 2;
 localparam BHT_ENTRIES = 64;
 localparam BHT_IDX_W   = 6;

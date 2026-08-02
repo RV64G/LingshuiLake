@@ -15,7 +15,7 @@ Linux 和时序门禁，但实际执行时间仍回退，最终推荐配置为�
 - CSR、异常、中断、定时器、`ERTN` 返回。
 - TLB、直接映射窗口 DMW、分页/直连地址转换。
 - ICache/DCache、非缓存访问、Cache 维护指令 `CACOP`、指令屏障 `IBAR`。
-- BTB、2-bit BHT、RAS、Fetch Queue，以及 4R2W 真双写回和双提交。
+- 128 项 BTB、2-bit BHT、RAS、Fetch Queue，以及 4R2W 真双写回和双提交。
 - 实验 O2/O3 后端：双 rename/dispatch、16-entry ROB、4-entry IQ、8-entry LSQ、
   最多双完成和严格顺序双提交。
 - 显式 blocking MSHR、默认开启的统一 L2 和一组默认关闭的 Cache 并发实验结构。
@@ -76,16 +76,17 @@ barrier 和 ERTN 仍保持严格串行，最终由原 WB 路径完成架构副�
 | 流水线 | 5 级顺序非对称双发 | slot0 full，slot1 simple ALU |
 | 实验 O2 后端 | 16 ROB + 4 IQ + 8 LSQ | 双分配/双提交，单 LSU |
 | GPR | 32 x 32 bit | `regfile.v`，四读二写 |
-| 分支预测 | 64 项 BTB + 64 项 2-bit BHT + 8 项 RAS | BHT 为默认方向预测器 |
+| 分支预测 | 128 项 BTB + 64 项 2-bit BHT + 8 项 RAS | BHT 为默认方向预测器 |
 | Fetch Queue | 4 项 | 同一 64-bit 返回可保守入队两条指令 |
 | TLB | 32 项 | `TLBNUM=32`，索引宽度 5 bit |
 | TLB 查找端口 | 3 个 | 取指、数据/TLBSRCH、EX 数据地址转换 |
 | ICache | 8 KB | 2 路组相联，256 组，16B cache line |
 | DCache | 8 KB | 2 路组相联，256 组，16B cache line，写回/写分配 |
-| Cache line | 128 bit / 16 B | 4 个 32 bit bank |
-| Cache refill/writeback | 4 beat AXI burst | `ARLEN/AWLEN=3`，每 beat 32 bit |
+| L1 Cache line | 128 bit / 16 B | 4 个 32 bit bank |
+| L1 refill/writeback | 4 beat 内部 burst | `ARLEN/AWLEN=3`，每 beat 32 bit |
 | Uncached/MMIO | 单 beat AXI | 根据 byte/halfword/word 生成 `ARSIZE/AWSIZE` |
-| 统一 L2 | 64 KB、4 路、16B line | blocking，最终默认开启 |
+| 统一 L2 | 64 KB、4 路、512 组、32B line | 256 bit line，blocking，最终默认开启 |
+| L2 refill/writeback | 8 beat 读、两次 4 beat 写 | DDR refill `ARLEN=7`；dirty victim 分两个 16B burst 写回 |
 | CSR 可见集合 | 25 项导出到 Difftest | CRMD、PRMD、ECFG、ESTAT、ERA、BADV、TLB/DMW、timer、LLBCTL 等 |
 
 ## 3. 已实现关键技术
@@ -107,7 +108,7 @@ ID 阶段已实现的主要指令类型包括：
 
 设计将部分分支判定从 ID 延后到 EX。ID 阶段向 EX 传递分支类型和偏移，EX 阶段产生 `es_br_flush` 和 `es_br_target`，再冲刷流水线并重定向 IF。这样避免了 ID 比较、EX 前递、IF nextpc、TLB/异常路径之间形成过长组合路径。
 
-IF 内实现 64 项直接映射 BTB、64 项 2-bit BHT 和 8 项 RAS。BTB 保存目标和分支类型，BHT 提供默认条件分支方向，RAS 预测函数返回；EX 回传真实结果更新预测器。redirect 目标先锁存一拍再进入取指翻译和 ICache 路径，已发出但被 redirect 作废的响应通过 stale 标记丢弃。
+IF 内实现 128 项直接映射 BTB、64 项 2-bit BHT 和 8 项 RAS。BTB 保存目标和分支类型，BHT 提供默认条件分支方向，RAS 预测函数返回；EX 回传真实结果更新预测器。redirect 目标先锁存一拍再进入取指翻译和 ICache 路径，已发出但被 redirect 作废的响应通过 stale 标记丢弃。BTB 从 64 项扩为 128 项后，70 MHz 两遍完整 20 项 SoC count 平均改善 `0.320775%`，因此作为最终配置保留。
 
 源码保留 8-bit GHR、256 项 PHT 的 gshare 实验路径，但正式 20 项 A/B 收益没有超过重复运行波动，默认仍使用 2-bit BHT，不把 gshare 放入默认关键路径。
 
@@ -227,6 +228,7 @@ capacity = 2 ways x 256 sets x 16B = 8192B = 8KB
 | `MYCPU_ENABLE_DCACHE_WRITEBACK_BUFFER` | 独立 dirty eviction buffer | 20 项平均回退 `0.016805%` |
 | `MYCPU_ENABLE_EXACT_LRU` | L1 2-way exact LRU | 20 项平均回退 `2.003785%` |
 | `MYCPU_ENABLE_L2_CACHE` | 64KB 统一 blocking L2 | 默认开启，20 项平均改善 `47.832619%` |
+| `MYCPU_ENABLE_L2_32B_LINE` | L2 line 从 16B 扩到 32B | 默认开启，相对 16B L2 改善 `1.619919%` |
 
 `core_Cache_wrap.v` 根据地址转换得到的 `mem_type` 选择缓存访问或非缓存访问：
 
@@ -237,35 +239,46 @@ capacity = 2 ways x 256 sets x 16B = 8192B = 8KB
 
 访存路径分为三类：
 
-- ICache 取指：IF 发起类 SRAM 取指请求，ICache hit 直接返回；miss 时向 AXI 桥发 4 beat 行填充。
-- DCache 数据访问：EX 发起类 SRAM 数据请求，DCache hit 返回或写入；miss 时若替换行 dirty 先写回，再 refill。
+- ICache 取指：IF 发起类 SRAM 取指请求，ICache hit 直接返回；miss 时向 L2 发起
+  4 beat、16B 行请求。
+- DCache 数据访问：EX 发起类 SRAM 数据请求，DCache hit 返回或写入；miss 时若
+  替换行 dirty，先向 L2 写回 4 beat、16B 行，再请求 refill。
 - Uncached/MMIO：绕过 DCache，保留原始字节地址和访问宽度，经 AXI 桥发单 beat 访问。
 
-统一 L2 为 64KB、4 路、16B line、write-back/write-allocate、统一 I/D 的
-blocking Cache，支持 Tree-PLRU、SRRIP 和 DRRIP 比较。修正性能配置后，它在
-70 MHz 两遍完整 20 项 SoC count 上稳定改善 `47.832619%`，并通过 58/58、
-时序和 Linux `/ #`，因此改为默认开启。旧的 `99.8%` local miss 和回退结论来自
-DDR 数据误走 uncached 的历史配置，不再用于最终决策。L2 开启时，NAND/APB
-`1fe7xxxx` 和 SPI `1fe8xxxx` 单拍请求使用寄存队列保持地址、size、wstrb 和
-数据，直到下游握手完成。
+统一 L2 为 64KB、4 路、512 组、32B line、write-back/write-allocate、统一 I/D
+的 blocking Cache，支持 Tree-PLRU、SRRIP 和 DRRIP 比较。L1 与 L2 的接口仍以
+16B 为单位：L1 read miss 选择 32B L2 line 的对应半行返回，L1D dirty writeback
+按地址 bit 4 合并到对应半行。L2 miss 从 DDR 读取 8 个 32 bit beat；32B dirty
+victim 拆成地址相差 16B 的两个 4-beat burst 写回。
+
+修正性能配置后，16B L2 相对不含 L2 的配置在 70 MHz 两遍完整 20 项 SoC count
+上稳定改善 `47.832619%`；进一步扩为 32B line，相对 16B L2 再改善
+`1.619919%`，并通过 58/58、时序和 Linux `/ #`，因此两个宏均默认开启。旧的
+`99.8%` local miss 和回退结论来自 DDR 数据误走 uncached 的历史配置，不再用于
+最终决策。L2 开启时，NAND/APB `1fe7xxxx` 和 SPI `1fe8xxxx` 单拍请求使用寄存
+队列保持地址、size、wstrb 和数据，直到下游握手完成。
 
 ### 3.7 AXI 桥接
 
-`sram_axi_bridge_2x1.v` 将 ICache 和 DCache 请求转换为 AXI 事务：
+`sram_axi_bridge_2x1.v` 将最终一级存储请求转换为外部 AXI 事务。L2 关闭时请求
+直接来自 ICache/DCache；当前 profile 开启 L2，请求来自统一 L2：
 
-- ICache 读事务使用 AXI ID 0，DCache/uncached 数据读写事务使用 AXI ID 1，便于读响应返回时区分。
-- 支持 cache line burst 读写与 uncached 单次读写；cache line burst 长度为 4 个 32 bit beat。
+- L2 refill 和 dirty writeback 走数据端口并使用 AXI ID 1；L2 关闭时 ICache 读
+  使用 AXI ID 0，DCache/uncached 数据读写使用 AXI ID 1。
+- 当前 32B L2 refill 为 8 个 32 bit beat；dirty victim 受桥内 128 bit 写缓冲宽度
+  限制，拆成两个 4-beat burst。
 - 数据写通道包含写缓冲，保证 AW/W/B 时序和 DCache 脏行写回完整性。
 - `ARSIZE/AWSIZE` 根据访问宽度生成，适配 MMIO byte/halfword/word 设备。
 - 通过 busy、pending slot、same-ID 响应顺序逻辑避免重复发起读请求或错误消费响应。
 
 AXI 转换规则如下：
 
-| CPU/Cache 请求 | AXI 行为 |
+| 当前 profile 请求 | 行为 |
 | --- | --- |
-| ICache miss refill | `ARID=0`，`ARLEN=3`，`ARSIZE=word`，4 beat 读 |
-| DCache miss refill | `ARID=1`，`ARLEN=3`，`ARSIZE=word`，4 beat 读 |
-| DCache 脏行写回 | `AWID/WID=1`，`AWLEN=3`，4 beat 写，写回 128 bit cache line |
+| L1 ICache/DCache miss | L1 到 L2 的内部 4 beat、16B 请求，不直接访问外部 AXI |
+| L1 DCache 脏行写回 | L1 到 L2 的内部 4 beat、16B 写请求 |
+| L2 miss refill | `ARID=1`，`ARLEN=7`，`ARSIZE=word`，8 beat 读 |
+| L2 32B 脏行写回 | 两次 `AWID/WID=1`、`AWLEN=3` 的 4 beat 写，地址相差 16B |
 | Uncached load byte | `ARID=1`，`ARLEN=0`，`ARSIZE=byte` |
 | Uncached load halfword | `ARID=1`，`ARLEN=0`，`ARSIZE=halfword` |
 | Uncached load word | `ARID=1`，`ARLEN=0`，`ARSIZE=word` |
@@ -334,11 +347,18 @@ CPU 提供 Chiplab 写回 trace：
 和 Linux 验证。乱序 O1-O3 的失败结论继续保留，但当前正式提交点已回到顺序 M0，
 并在修正后的 cached 性能路径上开启 early restart、hit-under-miss 和统一 L2。
 
-最终 70 MHz 性能配置两遍完整 20 项 SoC count 为 `86,252,509` 和
-`86,245,439`，均值 `86,248,974`；相对不含 L2 的 early + HUM 均值
-`165,331,233.5` 改善 `47.832619%`。性能 WNS/WHS 为 `+0.071/+0.051 ns`；
-60 MHz 功能配置返回 `3a00003a`，WNS/WHS 为 `+0.255/+0.052 ns`；标准
-40 MHz Linux system_run 的 WNS/WHS 为 `+0.502/+0.056 ns`，启动到 `/ #`。
+最终 70 MHz 性能配置两遍完整 20 项 SoC count 为 `84,571,865` 和
+`84,574,957`，均值 `84,573,411`；相对 64 项 BTB 基线均值
+`84,845,574.5` 改善 `0.320775%`。最终 post-route physical optimization
+的 WNS/WHS 为 `+0.012/+0.054 ns`；同一 70 MHz bitstream 切换正式功能测试
+后返回 `3a00003a`。标准 40 MHz Linux system_run 的 WNS/WHS 为
+`+0.502/+0.056 ns`，当前 RTL 的 Verilator Linux 5.14 也启动到 `/ #`。
+
+最终 RTL 还通过 58/58 正式功能测试、两遍 20/20 正式性能测试和直接 Difftest
+10/10。直接 Difftest 的 testbench 以 `TRACE_COMP=y` 编译、以 `TRACE_COMP=n`
+运行，从而绕过 golden trace 文件比较但保留 NEMU 逐提交比对；固定总线随机种子
+`5570815` 下，补跑的 `func_lab15` 与 `func_lab19` 分别在 `891,176` 和
+`894,993` cycles 正常结束。
 
 当前默认定位是“顺序五级非对称双发 + 真双提交 + 精确异常 + TLB +
 blocking L1 Cache + 64KB unified blocking L2 + AXI SoC 接入”。同行 merge、

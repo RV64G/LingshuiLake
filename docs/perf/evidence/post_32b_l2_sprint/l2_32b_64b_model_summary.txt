@@ -1,0 +1,8 @@
+cycles=29622675
+observed_total_miss=7067 observed_demand_miss=7067 observed_dirty=0
+model64_total_miss=3625 model64_demand_miss=3625 model64_dirty_evict=0
+adjacent32_pair_events=3420
+refill_cycle32=137474 refill_wait32=81098 wait_per_miss=11.4755907740201
+predicted_refill_cycle64=99599.0165558228 predicted_cycle_delta=37874.9834441772 predicted_full20_pct=0.127858079812769
+m32_warm_seed=612 m32_replay_mismatch=0
+subblock_utilization=0.94084737239125

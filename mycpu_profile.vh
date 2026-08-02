@@ -31,6 +31,9 @@
 `define MYCPU_ENABLE_L2_CACHE
 `define MYCPU_ENABLE_L2_32B_LINE
 
+// BTB扩为128项，降低直接映射表的容量冲突。
+`define MYCPU_ENABLE_BTB_128
+
 // perf_debug_bus字段宽度：80个32位计数器。
 `ifndef MYCPU_PERF_COUNTER_BUS_WD
 `define MYCPU_PERF_COUNTER_BUS_WD 2560

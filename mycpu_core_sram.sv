@@ -431,6 +431,286 @@ wire perf_win_fetchq_empty_class_other = perf_window_count_en && perf_fetchq_emp
                                        && !perf_win_fetchq_empty_class_cancel
                                        && !perf_win_fetchq_empty_class_no_req;
 
+`ifndef SYNTHESIS
+// post-32B归因只在仿真中启用。FQ empty采用固定优先级，七类严格排他，
+// 便于直接检查分类总和是否等于窗口内全部empty周期。
+reg        perf_post32_enabled;
+reg        perf_post32_prev_window;
+reg        perf_post32_branch_recovery;
+reg [2:0]  perf_post32_branch_class;
+reg        perf_post32_cross_boundary_pending;
+reg        perf_post32_prev_dual_pop_empty;
+reg [31:0] perf_post32_fq_icache_l2_cnt;
+reg [31:0] perf_post32_fq_branch_redirect_cnt;
+reg [31:0] perf_post32_fq_dual_consume_cnt;
+reg [31:0] perf_post32_fq_cross_boundary_cnt;
+reg [31:0] perf_post32_fq_request_gap_cnt;
+reg [31:0] perf_post32_fq_backend_backpressure_cnt;
+reg [31:0] perf_post32_fq_global_control_cnt;
+reg [31:0] perf_post32_branch_btb_miss_cnt;
+reg [31:0] perf_post32_branch_bht_direction_cnt;
+reg [31:0] perf_post32_branch_jirl_target_cnt;
+reg [31:0] perf_post32_branch_ras_cnt;
+reg [31:0] perf_post32_branch_other_cnt;
+reg [31:0] perf_post32_flush_btb_miss_cycles;
+reg [31:0] perf_post32_flush_bht_direction_cycles;
+reg [31:0] perf_post32_flush_jirl_target_cycles;
+reg [31:0] perf_post32_flush_ras_cycles;
+reg [31:0] perf_post32_flush_other_cycles;
+reg [31:0] perf_post32_bht_last_pc [0:63];
+reg        perf_post32_bht_last_taken [0:63];
+reg        perf_post32_bht_last_valid [0:63];
+reg [31:0] perf_post32_bht_alias_switch_cnt;
+reg [31:0] perf_post32_bht_alias_opposite_cnt;
+integer    perf_post32_i;
+
+wire perf_post32_fq_empty = perf_window_count_en && perf_fetchq_empty_cycle;
+wire perf_post32_fq_branch = perf_post32_fq_empty
+                           && (perf_post32_branch_recovery || es_br_flush);
+wire perf_post32_fq_dual_consume = perf_post32_fq_empty
+                                 && !perf_post32_fq_branch
+                                 && perf_post32_prev_dual_pop_empty;
+wire perf_post32_fq_cross_boundary = perf_post32_fq_empty
+                                   && !perf_post32_fq_branch
+                                   && !perf_post32_fq_dual_consume
+                                   && perf_post32_cross_boundary_pending;
+wire perf_post32_fq_request_gap = perf_post32_fq_empty
+                                && !perf_post32_fq_branch
+                                && !perf_post32_fq_dual_consume
+                                && !perf_post32_fq_cross_boundary
+                                && (perf_fetchq_empty_by_no_inst_req
+                                 || perf_fetchq_empty_other_wait_first_resp
+                                 || perf_fetchq_empty_other_single_outstanding_gap);
+wire perf_post32_fq_backend = perf_post32_fq_empty
+                            && !perf_post32_fq_branch
+                            && !perf_post32_fq_dual_consume
+                            && !perf_post32_fq_cross_boundary
+                            && !perf_post32_fq_request_gap
+                            && !ds_allowin;
+wire perf_post32_fq_icache_l2 = perf_post32_fq_empty
+                              && !perf_post32_fq_branch
+                              && !perf_post32_fq_dual_consume
+                              && !perf_post32_fq_cross_boundary
+                              && !perf_post32_fq_request_gap
+                              && !perf_post32_fq_backend
+                              && (perf_inst_addr_ok_wait
+                               || perf_inst_data_ok_wait
+                               || perf_inst_data_ok_valid
+                               || perf_icache_refill_wait);
+wire perf_post32_fq_global = perf_post32_fq_empty
+                           && !perf_post32_fq_branch
+                           && !perf_post32_fq_dual_consume
+                           && !perf_post32_fq_cross_boundary
+                           && !perf_post32_fq_request_gap
+                           && !perf_post32_fq_backend
+                           && !perf_post32_fq_icache_l2;
+
+wire perf_post32_branch_btb_miss = perf_window_count_en && es_br_flush
+                                  && perf_branch_btb_miss_on_taken;
+wire perf_post32_branch_ras = perf_window_count_en && es_br_flush
+                             && !perf_post32_branch_btb_miss
+                             && perf_branch_mispredict_ret;
+wire perf_post32_branch_jirl = perf_window_count_en && es_br_flush
+                              && !perf_post32_branch_btb_miss
+                              && !perf_post32_branch_ras
+                              && perf_branch_mispredict_jirl;
+wire perf_post32_branch_bht = perf_window_count_en && es_br_flush
+                             && !perf_post32_branch_btb_miss
+                             && !perf_post32_branch_ras
+                             && !perf_post32_branch_jirl
+                             && perf_branch_mispredict_cond;
+wire perf_post32_branch_other = perf_window_count_en && es_br_flush
+                               && !perf_post32_branch_btb_miss
+                               && !perf_post32_branch_ras
+                               && !perf_post32_branch_jirl
+                               && !perf_post32_branch_bht;
+wire [5:0] perf_post32_bht_idx = bpu_update.pc[7:2];
+
+initial perf_post32_enabled = $test$plusargs("MYCPU_POST32_ATTR");
+
+always @(posedge clk) begin
+    if (reset) begin
+        perf_post32_prev_window <= 1'b0;
+        perf_post32_branch_recovery <= 1'b0;
+        perf_post32_branch_class <= 3'd0;
+        perf_post32_cross_boundary_pending <= 1'b0;
+        perf_post32_prev_dual_pop_empty <= 1'b0;
+        perf_post32_fq_icache_l2_cnt <= 32'b0;
+        perf_post32_fq_branch_redirect_cnt <= 32'b0;
+        perf_post32_fq_dual_consume_cnt <= 32'b0;
+        perf_post32_fq_cross_boundary_cnt <= 32'b0;
+        perf_post32_fq_request_gap_cnt <= 32'b0;
+        perf_post32_fq_backend_backpressure_cnt <= 32'b0;
+        perf_post32_fq_global_control_cnt <= 32'b0;
+        perf_post32_branch_btb_miss_cnt <= 32'b0;
+        perf_post32_branch_bht_direction_cnt <= 32'b0;
+        perf_post32_branch_jirl_target_cnt <= 32'b0;
+        perf_post32_branch_ras_cnt <= 32'b0;
+        perf_post32_branch_other_cnt <= 32'b0;
+        perf_post32_flush_btb_miss_cycles <= 32'b0;
+        perf_post32_flush_bht_direction_cycles <= 32'b0;
+        perf_post32_flush_jirl_target_cycles <= 32'b0;
+        perf_post32_flush_ras_cycles <= 32'b0;
+        perf_post32_flush_other_cycles <= 32'b0;
+        perf_post32_bht_alias_switch_cnt <= 32'b0;
+        perf_post32_bht_alias_opposite_cnt <= 32'b0;
+        for (perf_post32_i = 0; perf_post32_i < 64; perf_post32_i = perf_post32_i + 1) begin
+            perf_post32_bht_last_pc[perf_post32_i] <= 32'b0;
+            perf_post32_bht_last_taken[perf_post32_i] <= 1'b0;
+            perf_post32_bht_last_valid[perf_post32_i] <= 1'b0;
+        end
+    end
+    else begin
+        perf_post32_prev_window <= perf_window_count_en;
+        perf_post32_prev_dual_pop_empty <= perf_window_count_en
+                                          && if_stage.fetchq_can_pop2
+                                          && (if_stage.fetchq_count_after_pop == 0)
+                                          && (if_stage.fetchq_push_count == 0);
+
+        if (perf_window_count_en && perf_same_line_slot1_blocked_by_line_cross)
+            perf_post32_cross_boundary_pending <= 1'b1;
+        else if (perf_window_count_en && (perf_fetchq_push != 0))
+            perf_post32_cross_boundary_pending <= 1'b0;
+
+        if (perf_post32_branch_btb_miss) begin
+            perf_post32_branch_recovery <= 1'b1;
+            perf_post32_branch_class <= 3'd0;
+            perf_post32_branch_btb_miss_cnt <= perf_post32_branch_btb_miss_cnt + 32'b1;
+        end
+        else if (perf_post32_branch_bht) begin
+            perf_post32_branch_recovery <= 1'b1;
+            perf_post32_branch_class <= 3'd1;
+            perf_post32_branch_bht_direction_cnt <= perf_post32_branch_bht_direction_cnt + 32'b1;
+        end
+        else if (perf_post32_branch_jirl) begin
+            perf_post32_branch_recovery <= 1'b1;
+            perf_post32_branch_class <= 3'd2;
+            perf_post32_branch_jirl_target_cnt <= perf_post32_branch_jirl_target_cnt + 32'b1;
+        end
+        else if (perf_post32_branch_ras) begin
+            perf_post32_branch_recovery <= 1'b1;
+            perf_post32_branch_class <= 3'd3;
+            perf_post32_branch_ras_cnt <= perf_post32_branch_ras_cnt + 32'b1;
+        end
+        else if (perf_post32_branch_other) begin
+            perf_post32_branch_recovery <= 1'b1;
+            perf_post32_branch_class <= 3'd4;
+            perf_post32_branch_other_cnt <= perf_post32_branch_other_cnt + 32'b1;
+        end
+        else if (perf_post32_branch_recovery && !perf_fetchq_empty_cycle) begin
+            perf_post32_branch_recovery <= 1'b0;
+        end
+
+        if (perf_post32_branch_recovery && perf_window_count_en
+            && perf_fetchq_empty_cycle) begin
+            case (perf_post32_branch_class)
+                3'd0: perf_post32_flush_btb_miss_cycles <= perf_post32_flush_btb_miss_cycles + 32'b1;
+                3'd1: perf_post32_flush_bht_direction_cycles <= perf_post32_flush_bht_direction_cycles + 32'b1;
+                3'd2: perf_post32_flush_jirl_target_cycles <= perf_post32_flush_jirl_target_cycles + 32'b1;
+                3'd3: perf_post32_flush_ras_cycles <= perf_post32_flush_ras_cycles + 32'b1;
+                default: perf_post32_flush_other_cycles <= perf_post32_flush_other_cycles + 32'b1;
+            endcase
+        end
+
+        if (perf_post32_fq_icache_l2)
+            perf_post32_fq_icache_l2_cnt <= perf_post32_fq_icache_l2_cnt + 32'b1;
+        if (perf_post32_fq_branch)
+            perf_post32_fq_branch_redirect_cnt <= perf_post32_fq_branch_redirect_cnt + 32'b1;
+        if (perf_post32_fq_dual_consume)
+            perf_post32_fq_dual_consume_cnt <= perf_post32_fq_dual_consume_cnt + 32'b1;
+        if (perf_post32_fq_cross_boundary)
+            perf_post32_fq_cross_boundary_cnt <= perf_post32_fq_cross_boundary_cnt + 32'b1;
+        if (perf_post32_fq_request_gap)
+            perf_post32_fq_request_gap_cnt <= perf_post32_fq_request_gap_cnt + 32'b1;
+        if (perf_post32_fq_backend)
+            perf_post32_fq_backend_backpressure_cnt <= perf_post32_fq_backend_backpressure_cnt + 32'b1;
+        if (perf_post32_fq_global)
+            perf_post32_fq_global_control_cnt <= perf_post32_fq_global_control_cnt + 32'b1;
+
+        if (perf_window_count_en && bpu_update.valid && bpu_update.is_branch
+            && bpu_update.is_cond) begin
+            if (perf_post32_bht_last_valid[perf_post32_bht_idx]
+                && (perf_post32_bht_last_pc[perf_post32_bht_idx] != bpu_update.pc)) begin
+                perf_post32_bht_alias_switch_cnt <= perf_post32_bht_alias_switch_cnt + 32'b1;
+                if (perf_post32_bht_last_taken[perf_post32_bht_idx] != bpu_update.taken)
+                    perf_post32_bht_alias_opposite_cnt <= perf_post32_bht_alias_opposite_cnt + 32'b1;
+            end
+            perf_post32_bht_last_pc[perf_post32_bht_idx] <= bpu_update.pc;
+            perf_post32_bht_last_taken[perf_post32_bht_idx] <= bpu_update.taken;
+            perf_post32_bht_last_valid[perf_post32_bht_idx] <= 1'b1;
+        end
+
+        if (perf_post32_enabled && perf_window_count_en && es_br_flush) begin
+            $display("MYCPU_POST32_BRANCH pc=%08x class=%0d bht_idx=%0d btb_idx=%0d taken=%0d pred_taken=%0d",
+                     exe_stage.es_pc,
+                     perf_post32_branch_btb_miss ? 0
+                     : perf_post32_branch_bht ? 1
+                     : perf_post32_branch_jirl ? 2
+                     : perf_post32_branch_ras ? 3 : 4,
+                     exe_stage.es_pc[7:2], exe_stage.es_pc[7:2],
+                     exe_stage.es_br_taken_w, exe_stage.es_br_pred_taken);
+        end
+
+        if (perf_post32_enabled && perf_post32_prev_window
+            && !perf_window_count_en) begin
+            $display("MYCPU_POST32_FQ window_cycle=%0d total=%0d icache_l2=%0d branch_redirect=%0d dual_consume=%0d cross_boundary=%0d request_gap=%0d backend_backpressure=%0d dcache_or_global=%0d",
+                     perf_win_cycle_cnt, perf_win_fetchq_empty_cycle_cnt,
+                     perf_post32_fq_icache_l2_cnt,
+                     perf_post32_fq_branch_redirect_cnt,
+                     perf_post32_fq_dual_consume_cnt,
+                     perf_post32_fq_cross_boundary_cnt,
+                     perf_post32_fq_request_gap_cnt,
+                     perf_post32_fq_backend_backpressure_cnt,
+                     perf_post32_fq_global_control_cnt);
+            $display("MYCPU_POST32_BRANCH_SUM btb_miss=%0d bht_direction=%0d jirl_target=%0d ras=%0d other=%0d flush_btb=%0d flush_bht=%0d flush_jirl=%0d flush_ras=%0d flush_other=%0d bht_alias_switch=%0d bht_alias_opposite=%0d btb_alias=%0d",
+                     perf_post32_branch_btb_miss_cnt,
+                     perf_post32_branch_bht_direction_cnt,
+                     perf_post32_branch_jirl_target_cnt,
+                     perf_post32_branch_ras_cnt,
+                     perf_post32_branch_other_cnt,
+                     perf_post32_flush_btb_miss_cycles,
+                     perf_post32_flush_bht_direction_cycles,
+                     perf_post32_flush_jirl_target_cycles,
+                     perf_post32_flush_ras_cycles,
+                     perf_post32_flush_other_cycles,
+                     perf_post32_bht_alias_switch_cnt,
+                     perf_post32_bht_alias_opposite_cnt,
+                     perf_win_btb_update_index_collision_cnt);
+            $display("MYCPU_POST32_ATTR_END");
+        end
+    end
+end
+
+final begin
+    if (perf_post32_enabled) begin
+        $display("MYCPU_POST32_FQ window_cycle=%0d total=%0d icache_l2=%0d branch_redirect=%0d dual_consume=%0d cross_boundary=%0d request_gap=%0d backend_backpressure=%0d dcache_or_global=%0d",
+                 perf_win_cycle_cnt, perf_win_fetchq_empty_cycle_cnt,
+                 perf_post32_fq_icache_l2_cnt,
+                 perf_post32_fq_branch_redirect_cnt,
+                 perf_post32_fq_dual_consume_cnt,
+                 perf_post32_fq_cross_boundary_cnt,
+                 perf_post32_fq_request_gap_cnt,
+                 perf_post32_fq_backend_backpressure_cnt,
+                 perf_post32_fq_global_control_cnt);
+        $display("MYCPU_POST32_BRANCH_SUM btb_miss=%0d bht_direction=%0d jirl_target=%0d ras=%0d other=%0d flush_btb=%0d flush_bht=%0d flush_jirl=%0d flush_ras=%0d flush_other=%0d bht_alias_switch=%0d bht_alias_opposite=%0d btb_alias=%0d",
+                 perf_post32_branch_btb_miss_cnt,
+                 perf_post32_branch_bht_direction_cnt,
+                 perf_post32_branch_jirl_target_cnt,
+                 perf_post32_branch_ras_cnt,
+                 perf_post32_branch_other_cnt,
+                 perf_post32_flush_btb_miss_cycles,
+                 perf_post32_flush_bht_direction_cycles,
+                 perf_post32_flush_jirl_target_cycles,
+                 perf_post32_flush_ras_cycles,
+                 perf_post32_flush_other_cycles,
+                 perf_post32_bht_alias_switch_cnt,
+                 perf_post32_bht_alias_opposite_cnt,
+                 perf_win_btb_update_index_collision_cnt);
+        $display("MYCPU_POST32_ATTR_END");
+    end
+end
+`endif
+
 always @(posedge clk) begin
     if (reset) begin
         perf_cycle_cnt               <= 32'b0;
