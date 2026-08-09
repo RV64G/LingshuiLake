@@ -2,6 +2,9 @@
 
 module l2_cache_tb;
 
+localparam integer L2_LINE_BYTES = 32;
+localparam integer DIRTY_WRITE_BURSTS = L2_LINE_BYTES / 16;
+
 reg clk = 1'b0;
 reg resetn = 1'b0;
 always #5 clk = ~clk;
@@ -52,8 +55,7 @@ reg mem_data_addr_ok = 1'b0;
 reg mem_data_data_ok = 1'b0;
 wire uncached_addr_ok;
 wire uncached_data_ok;
-
-l2_cache #(.CAPACITY_BYTES(256)) dut (
+l2_cache #(.CAPACITY_BYTES(256), .LINE_BYTES(L2_LINE_BYTES)) dut (
     .clk(clk), .resetn(resetn),
     .inst_req(inst_req), .inst_rd_addr(inst_addr), .inst_rd_rdy(inst_rdy),
     .inst_ret_valid(inst_valid), .inst_ret_last(inst_last), .inst_ret_data(inst_data),
@@ -90,7 +92,6 @@ reg [31:0] last_write_addr = 32'b0;
 reg [127:0] last_write_data = 128'b0;
 reg [7:0] last_write_len = 8'b0;
 reg [3:0] last_write_strb = 4'b0;
-
 function automatic [31:0] memory_word;
     input [31:0] address;
     input integer beat;
@@ -331,7 +332,8 @@ initial begin
     end
     before_writes = write_count;
     issue_inst_read(32'h0000_0100, line);
-    check_ok(write_count == before_writes + 1, "dirty L2 replacement did not write memory");
+    check_ok(write_count == before_writes + DIRTY_WRITE_BURSTS,
+             "dirty L2 replacement did not write memory");
     check_ok(last_write_len == 8'h03 && last_write_strb == 4'hf,
            "dirty replacement did not issue full-line write");
 
@@ -339,7 +341,8 @@ initial begin
     issue_data_write(32'h0000_0010, 8'h03, line2, 4'hf);
     before_writes = write_count;
     issue_cacop(2'b10, 32'h0000_0010);
-    check_ok(write_count == before_writes + 1, "CACOP did not write back dirty hit");
+    check_ok(write_count == before_writes + DIRTY_WRITE_BURSTS,
+             "CACOP did not write back dirty hit");
     before_reads = read_count;
     issue_inst_read(32'h0000_0010, line);
     check_ok(read_count == before_reads + 1, "CACOP did not invalidate L2 hit");
@@ -349,16 +352,18 @@ initial begin
     before_reads = read_count;
     before_writes = write_count;
     issue_data_read(32'h0000_0020, 8'h00, line);
-    check_ok(write_count == before_writes + 1 && read_count == before_reads + 1,
+    check_ok(write_count == before_writes + DIRTY_WRITE_BURSTS
+             && read_count == before_reads + 1,
            "uncached read did not drain a dirty L2 alias");
-    check_ok(last_write_addr == 32'h0000_0020 && last_write_len == 8'h03,
+    check_ok(last_write_addr == 32'h0000_0020 + L2_LINE_BYTES - 16
+             && last_write_len == 8'h03,
            "uncached read alias did not issue a full-line writeback");
 
     line2 = 128'h77777777_66666666_55555555_44444444;
     issue_data_write(32'h0000_0030, 8'h03, line2, 4'hf);
     before_writes = write_count;
     issue_data_write(32'h0000_0030, 8'h00, {96'b0, 32'h89ab_cdef}, 4'hf);
-    check_ok(write_count == before_writes + 2,
+    check_ok(write_count == before_writes + DIRTY_WRITE_BURSTS + 1,
            "uncached write did not drain a dirty L2 alias before bypass");
     check_ok(last_write_addr == 32'h0000_0030 && last_write_len == 0,
            "uncached write alias did not preserve the bypass request");

@@ -524,7 +524,11 @@ wire perf_post32_branch_other = perf_window_count_en && es_br_flush
                                && !perf_post32_branch_ras
                                && !perf_post32_branch_jirl
                                && !perf_post32_branch_bht;
+`ifdef MYCPU_ENABLE_BHT_FOLDED_INDEX
+wire [5:0] perf_post32_bht_idx = bpu_update.pc[7:2] ^ bpu_update.pc[13:8];
+`else
 wire [5:0] perf_post32_bht_idx = bpu_update.pc[7:2];
+`endif
 
 initial perf_post32_enabled = $test$plusargs("MYCPU_POST32_ATTR");
 

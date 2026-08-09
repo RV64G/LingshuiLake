@@ -156,7 +156,6 @@ reg [1:0] response_beat;
 reg [127:0] response_line;
 reg [BEAT_BITS-1:0] refill_beat;
 reg [255:0] refill_line;
-
 reg [31:0] victim_addr;
 reg [255:0] victim_data;
 reg [2:0] wb_action;
@@ -454,17 +453,40 @@ endtask
 // 6. 上下游响应和写回后继
 // ============================================================================
 wire response_valid = state == S_RESPONSE;
-assign inst_ret_valid = response_valid && !req_source_data;
-assign data_ret_valid = (response_valid && req_source_data)
+`ifdef MYCPU_ENABLE_L2_EARLY_RESPONSE
+wire l2_early_response_enabled = LINE_BYTES == 32;
+wire refill_early_response_valid = l2_early_response_enabled
+                                && state == S_MEM_REFILL
+                                && !req_is_writeback
+                                && mem_ret_valid
+                                && (refill_beat[BEAT_BITS-1] == req_addr[4]);
+wire refill_early_response_last = refill_early_response_valid
+                               && (refill_beat[1:0] == 2'b11);
+`else
+wire l2_early_response_enabled = 1'b0;
+wire refill_early_response_valid = 1'b0;
+wire refill_early_response_last = 1'b0;
+`endif
+assign inst_ret_valid = (response_valid || refill_early_response_valid)
+                     && !req_source_data;
+assign data_ret_valid = ((response_valid || refill_early_response_valid)
+                      && req_source_data)
                       || (state == S_UC_RD_WAIT && mem_ret_valid)
                       || direct_mmio_read_response_valid;
-assign inst_ret_last = inst_ret_valid && response_beat == 2'd3;
-assign data_ret_last = (response_valid && req_source_data) ? response_beat == 2'd3
+assign inst_ret_last = inst_ret_valid && (refill_early_response_valid
+                                        ? refill_early_response_last
+                                        : response_beat == 2'd3);
+assign data_ret_last = (refill_early_response_valid && req_source_data)
+                     ? refill_early_response_last
+                     : (response_valid && req_source_data) ? response_beat == 2'd3
                      : (state == S_UC_RD_WAIT) ? mem_ret_last
                      : direct_mmio_read_response_valid
                        ? direct_mmio_read_response_last : 1'b0;
-assign inst_ret_data = response_line[response_beat*32 +: 32];
-assign data_ret_data = (response_valid && req_source_data)
+assign inst_ret_data = refill_early_response_valid ? mem_ret_data
+                                                   : response_line[response_beat*32 +: 32];
+assign data_ret_data = (refill_early_response_valid && req_source_data)
+                     ? mem_ret_data
+                     : (response_valid && req_source_data)
                      ? response_line[response_beat*32 +: 32]
                      : direct_mmio_read_response_valid
                        ? direct_mmio_read_response_data : mem_ret_data;
@@ -939,6 +961,8 @@ always @(posedge clk) begin
                                             req_is_writeback);
                         mark_line(req_index, req_way, req_is_writeback);
                         if (req_is_writeback) begin
+                            state <= S_IDLE;
+                        end else if (l2_early_response_enabled) begin
                             state <= S_IDLE;
                         end else begin
                             response_line <= select_l1_line(refill_complete_line,

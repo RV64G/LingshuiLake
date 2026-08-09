@@ -15,10 +15,10 @@ Linux 和时序门禁，但实际执行时间仍回退，最终推荐配置为�
 - CSR、异常、中断、定时器、`ERTN` 返回。
 - TLB、直接映射窗口 DMW、分页/直连地址转换。
 - ICache/DCache、非缓存访问、Cache 维护指令 `CACOP`、指令屏障 `IBAR`。
-- 128 项 BTB、2-bit BHT、RAS、Fetch Queue，以及 4R2W 真双写回和双提交。
+- 128 项 BTB、128 项 2-bit BHT、RAS、BTB miss 返回预译码、Fetch Queue，以及 4R2W 真双写回和双提交。
 - 实验 O2/O3 后端：双 rename/dispatch、16-entry ROB、4-entry IQ、8-entry LSQ、
   最多双完成和严格顺序双提交。
-- 显式 blocking MSHR、默认开启的统一 L2 和一组默认关闭的 Cache 并发实验结构。
+- 显式 blocking MSHR、I/DCache critical-word early restart、DCache 脏行写回缓冲、连续写命中流水化、默认开启的统一 L2 和一组默认关闭的 Cache 并发实验结构。
 - Linux 运行所需的 `LL.W/SC.W`、`IDLE`、`DBAR/IBAR`、`PRELD`、`CPUCFG` 等指令支撑。
 - Chiplab trace、Difftest 提交/CSR/GPR 总线和 ILA 调试观测信号。
 
@@ -76,7 +76,7 @@ barrier 和 ERTN 仍保持严格串行，最终由原 WB 路径完成架构副�
 | 流水线 | 5 级顺序非对称双发 | slot0 full，slot1 simple ALU |
 | 实验 O2 后端 | 16 ROB + 4 IQ + 8 LSQ | 双分配/双提交，单 LSU |
 | GPR | 32 x 32 bit | `regfile.v`，四读二写 |
-| 分支预测 | 128 项 BTB + 64 项 2-bit BHT + 8 项 RAS | BHT 为默认方向预测器 |
+| 分支预测 | 128 项 BTB + 128 项 2-bit BHT + 8 项 RAS | BHT 为默认方向预测器，BTB miss 时返回预译码补充 redirect |
 | Fetch Queue | 4 项 | 同一 64-bit 返回可保守入队两条指令 |
 | TLB | 32 项 | `TLBNUM=32`，索引宽度 5 bit |
 | TLB 查找端口 | 3 个 | 取指、数据/TLBSRCH、EX 数据地址转换 |
@@ -108,7 +108,7 @@ ID 阶段已实现的主要指令类型包括：
 
 设计将部分分支判定从 ID 延后到 EX。ID 阶段向 EX 传递分支类型和偏移，EX 阶段产生 `es_br_flush` 和 `es_br_target`，再冲刷流水线并重定向 IF。这样避免了 ID 比较、EX 前递、IF nextpc、TLB/异常路径之间形成过长组合路径。
 
-IF 内实现 128 项直接映射 BTB、64 项 2-bit BHT 和 8 项 RAS。BTB 保存目标和分支类型，BHT 提供默认条件分支方向，RAS 预测函数返回；EX 回传真实结果更新预测器。redirect 目标先锁存一拍再进入取指翻译和 ICache 路径，已发出但被 redirect 作废的响应通过 stale 标记丢弃。BTB 从 64 项扩为 128 项后，70 MHz 两遍完整 20 项 SoC count 平均改善 `0.320775%`，因此作为最终配置保留。
+IF 内实现 128 项直接映射 BTB、128 项 2-bit BHT 和 8 项 RAS。BTB 保存目标和分支类型，BHT 提供默认条件分支方向，RAS 预测函数返回；EX 回传真实结果更新预测器。redirect 目标先锁存一拍再进入取指翻译和 ICache 路径，已发出但被 redirect 作废的响应通过 stale 标记丢弃。BTB miss 且指令数据返回后，IF 预译码 `B/BL` 和满足 BHT 阈值的条件分支并直接形成较早 redirect；这相当于在当前单 outstanding 前端中使用“快速 BTB/BHT + 返回后慢覆盖”，不再额外叠加 MicroBTB。BTB 从 64 项扩为 128 项后，70 MHz 两遍完整 20 项 SoC count 平均改善 `0.320775%`，因此作为最终配置保留。
 
 源码保留 8-bit GHR、256 项 PHT 的 gshare 实验路径，但正式 20 项 A/B 收益没有超过重复运行波动，默认仍使用 2-bit BHT，不把 gshare 放入默认关键路径。
 
@@ -217,18 +217,44 @@ capacity = 2 ways x 256 sets x 16B = 8192B = 8KB
 - Dirty：2 路 x 256 x 1 bit。
 
 当前源码保留以下独立实验结构。修正性能配置的数据 Cache 属性后，在顺序 M0 上
-重新完成逐项 A/B；最终配置打开 early restart、hit-under-miss 和统一 L2：
+重新完成逐项 A/B；最终配置打开 I/DCache early restart、hit-under-miss、脏行写回缓冲、连续写命中流水化、统一 L2 和 L2 critical-half early response：
 
 | 宏 | 实验结构 | 当前决策 |
 | --- | --- | --- |
 | `MYCPU_ENABLE_DCACHE_EARLY_RESTART` | critical word 提前响应 | 默认开启，20 项 SoC count 改善 |
+| `MYCPU_ENABLE_ICACHE_EARLY_RESTART` | 取指 critical word 到达后提前恢复前端，整行继续后台安装 | 默认开启；两遍 20/20 平均改善 `0.010299%` |
 | `MYCPU_ENABLE_DCACHE_HIT_UNDER_MISS` | different-set load hit-under-miss | 默认开启，20 项 SoC count 继续改善 |
 | `MYCPU_ENABLE_DCACHE_MISS_MERGE` | 同行 load secondary waiter | 70 MHz WNS 转负，不保留 |
 | `MYCPU_ENABLE_DCACHE_MULTI_MSHR` | 2-entry 内部 miss 队列 | `fireye_D1` 可复现失败，不保留 |
-| `MYCPU_ENABLE_DCACHE_WRITEBACK_BUFFER` | 独立 dirty eviction buffer | 20 项平均回退 `0.016805%` |
+| `MYCPU_ENABLE_DCACHE_WRITEBACK_BUFFER` | 独立 dirty eviction buffer，refill 不必等待脏行写回结束 | 默认开启；69 MHz 完整 20 项相对复评基线改善 `0.290430%` |
+| `MYCPU_ENABLE_DCACHE_STORE_PIPELINE` | 写命中返回时可连续接收下一条写请求 | 默认开启；相对写回缓冲版本改善 `0.245512%`，20/20 通过 |
 | `MYCPU_ENABLE_EXACT_LRU` | L1 2-way exact LRU | 20 项平均回退 `2.003785%` |
+| `MYCPU_ENABLE_L2_EARLY_RESPONSE` | 32B L2 refill 的请求半行到齐后先响应 L1 | 默认开启；不等待整条 32B line refill 完成 |
 | `MYCPU_ENABLE_L2_CACHE` | 64KB 统一 blocking L2 | 默认开启，20 项平均改善 `47.832619%` |
 | `MYCPU_ENABLE_L2_32B_LINE` | L2 line 从 16B 扩到 32B | 默认开启，相对 16B L2 改善 `1.619919%` |
+
+本轮还验证了往年作品中的剩余候选。2 项 clean victim cache 虽通过定向测试和
+direct Difftest，但完整 20 项总数升到 `97,114,368`，回退约 `14.3%`。带 byte
+merge 的 store-to-load forwarding 使 quick_sort、stream_copy 失败，缩窄为仅连续
+store hit 后才正确并获得上述收益。依赖 load 的 simple ALU delayed execution 通过
+七项 direct Difftest，但把 DCache/MEM 返回接到同拍 EX ALU，69 MHz 路由裕量恶化到
+约 `-5 ns`，远超可接受范围，因此全部撤回。slot1 branch/load 继续沿用严格机会统计的
+否定结论：branch 机会接近零，普通 load 只有 stream_copy 达到 `2.76%`，不足以覆盖
+第二路精确访存状态和异常处理成本。
+
+跨 Cache line fetch aligner 已完成两遍 20/20，SoC count 为 `85,215,748` 和
+`85,213,844`，相对当时基线回退约 `0.298%`，69 MHz 标准路由 WNS 约
+`-0.966 ns`，因此撤回。ICache next-line prefetch 的 10 项 trace 模型显示 memory
+line traffic 增加 `87.46%`；当前统一 L2 是 blocking、单 memory port，缺少独立
+prefetch MSHR，不能满足 demand 优先且不被预取阻塞的条件。MicroBTB 与当前同拍
+128 项 BTB/BHT 快路径重复，返回后 BTB-miss 预译码已经承担慢覆盖，不再增加一层
+预测状态。删除 slot1 inflight forwarding 的完整 20 项仿真回退 `0.04460%`，50 MHz
+时序也恶化，说明当前关键路径不支持通过裁剪该前递换频率。
+
+ICache critical-word early restart 最终保留。实现复用主 MSHR 的 critical word、
+generation 和 response-once 状态；redirect 与 critical word 同拍时先抑制被 kill 的
+提前响应，整条 16B line 仍在后台完成安装。Cache 请求身份定向测试和七项 direct
+Difftest 均通过；69 MHz aggressive route 的 WNS/WHS 为 `+0.007/+0.049 ns`。
 
 `core_Cache_wrap.v` 根据地址转换得到的 `mem_type` 选择缓存访问或非缓存访问：
 
@@ -347,12 +373,16 @@ CPU 提供 Chiplab 写回 trace：
 和 Linux 验证。乱序 O1-O3 的失败结论继续保留，但当前正式提交点已回到顺序 M0，
 并在修正后的 cached 性能路径上开启 early restart、hit-under-miss 和统一 L2。
 
-最终 70 MHz 性能配置两遍完整 20 项 SoC count 为 `84,571,865` 和
+旧的 70 MHz 阶段性能配置两遍完整 20 项 SoC count 为 `84,571,865` 和
 `84,574,957`，均值 `84,573,411`；相对 64 项 BTB 基线均值
-`84,845,574.5` 改善 `0.320775%`。最终 post-route physical optimization
-的 WNS/WHS 为 `+0.012/+0.054 ns`；同一 70 MHz bitstream 切换正式功能测试
-后返回 `3a00003a`。标准 40 MHz Linux system_run 的 WNS/WHS 为
-`+0.502/+0.056 ns`，当前 RTL 的 Verilator Linux 5.14 也启动到 `/ #`。
+`84,845,574.5` 改善 `0.320775%`。在后续 Cache 复评和当前框架下，最新保留版固定
+69 MHz 的连续写命中版本完整 20 项 SoC count 为 `84,752,346`；继续开启 ICache
+critical-word early restart 后两遍为 `84,743,120` 和 `84,744,115`，均值
+`84,743,617.5`，相对上一版减少 `8,728.5` cycles，即改善 `0.010299%`，两遍均
+20/20 通过。该版本经过 post-route physical optimization 后 WNS/WHS 为
+`+0.007/+0.049 ns`，所有时序约束满足。
+标准 40 MHz Linux system_run 的历史 WNS/WHS 为 `+0.502/+0.056 ns`，当前 RTL 的
+Verilator Linux 5.14 也启动到 `/ #`。
 
 最终 RTL 还通过 58/58 正式功能测试、两遍 20/20 正式性能测试和直接 Difftest
 10/10。直接 Difftest 的 testbench 以 `TRACE_COMP=y` 编译、以 `TRACE_COMP=n`
@@ -361,6 +391,8 @@ CPU 提供 Chiplab 写回 trace：
 `894,993` cycles 正常结束。
 
 当前默认定位是“顺序五级非对称双发 + 真双提交 + 精确异常 + TLB +
-blocking L1 Cache + 64KB unified blocking L2 + AXI SoC 接入”。同行 merge、
-内部双 MSHR、writeback buffer 和 exact LRU 继续作为默认关闭实验能力保留。
+blocking L1 Cache + I/DCache critical-word early restart + dirty writeback buffer +
+连续写命中流水化 + 64KB unified blocking L2 + critical-half early response + AXI
+SoC 接入”。同行 merge、内部双
+MSHR、victim cache、delayed execution 和 exact LRU 不进入默认配置。
 完整复评证据见 `docs/perf/final_cache_reevaluation.md`。

@@ -284,6 +284,15 @@ wire dcache_early_restart_enabled = !IS_ICACHE;
 wire dcache_early_restart_enabled = 1'b0;
 `endif
 
+`ifdef MYCPU_ENABLE_ICACHE_EARLY_RESTART
+wire icache_early_restart_enabled = IS_ICACHE;
+`else
+wire icache_early_restart_enabled = 1'b0;
+`endif
+
+wire cache_early_restart_enabled = dcache_early_restart_enabled
+                                 || icache_early_restart_enabled;
+
 wire hum_probe_candidate;
 wire hum_probe_issue;
 wire hum_hit_accept;
@@ -342,6 +351,12 @@ reg  [ 1:0] wb_bank;
 reg  [ 7:0] wb_index;
 reg  [ 3:0] wb_wstrb;
 reg  [31:0] wb_wdata;
+
+`ifdef MYCPU_ENABLE_DCACHE_STORE_PIPELINE
+wire dcache_store_pipeline_enabled = !IS_ICACHE;
+`else
+wire dcache_store_pipeline_enabled = 1'b0;
+`endif
 
 // current data with cache
 wire [ 7:0] crt_index;
@@ -472,7 +487,9 @@ always @(*) begin
                     main_next_state = LOOKUP;
             end
             // 读命中时可以当拍返回，并在下一个请求有效时直接继续LOOKUP。
-            else if(lookup_data_ready & cache_hit & ~rq_op & ~write_stall & ~cacop_valid) begin
+            else if(lookup_data_ready & cache_hit
+                    & (~rq_op | (dcache_store_pipeline_enabled & op))
+                    & ~write_stall & ~cacop_valid) begin
                 addr_ok_r       = 1'b1;  // ready regardless of valid
                 if(valid) begin
                     main_next_state = LOOKUP;  // stay in LOOKUP only if new req arrives
@@ -847,7 +864,7 @@ always @(posedge clk) begin
             mshr_refill_data[mshr_beat_count[1:0]*32 +: 32] <= mshr_refill_beat_data;
             mshr_beat_count <= mshr_beat_count + 3'b1;
             mshr_rlast_seen <= mshr_rlast_seen | ret_last;
-            if (dcache_early_restart_enabled && !mshr_request_is_store
+            if (cache_early_restart_enabled && !mshr_request_is_store
                 && !mshr_request_is_llsc
                 && (mshr_beat_count[1:0] == mshr_critical_offset)) begin
                 mshr_critical_data <= mshr_refill_beat_data;
@@ -934,8 +951,10 @@ always @(posedge clk) begin
                              /*(rq_offset[3:2] == 2'b11)*/ : crt_data1_b3_out;
                     way1_d    <= crt_d1_out;
                 end
-                // 读命中可连续接收下一条请求；写命中先进入写缓冲，暂不连续接收。
-                if(lookup_data_ready & cache_hit & valid && ~write_stall & ~rq_op & ~(cacop_mode_r[1] | cacop_mode_r[2])) begin
+                // 读命中可连续接收下一请求；写命中只连续接收下一条写请求。
+                if(lookup_data_ready & cache_hit & valid && ~write_stall
+                   & (~rq_op | (dcache_store_pipeline_enabled & op))
+                   & ~(cacop_mode_r[1] | cacop_mode_r[2])) begin
                     rq_op     <= op;
                     rq_index  <= index;
                     rq_tag    <= tag;
@@ -1185,6 +1204,7 @@ wire [31:0] way1_data_next_eff = use_lookup_ram_out ? ((rq_offset[3:2] == 2'b00)
                                                      /*(rq_offset[3:2] == 2'b11)*/ : 32'b0)
                                                      : 32'b0;
 
+
 assign cache_hit = (way0_hit | way1_hit);
 assign way0_hit  = way0_v_eff && (way0_tag_eff == rq_tag);
 assign way1_hit  = way1_v_eff && (way1_tag_eff == rq_tag);
@@ -1253,12 +1273,15 @@ wire [15:0] secondary_response_generation = secondary_response_sec1
 wire secondary_response_alive = secondary_response_sec1 ? sec1_alive : sec0_alive;
 wire [31:0] secondary_response_data =
     mshr_refill_data[secondary_response_offset[3:2]*32 +: 32];
-wire early_restart_response_raw = dcache_early_restart_enabled
+wire early_restart_response_raw = cache_early_restart_enabled
                                 && mshr_valid
                                 && !mshr_request_is_store
                                 && !mshr_request_is_llsc
                                 && mshr_critical_data_valid
                                 && mshr_response_alive
+                                && !(request_kill_valid && mshr_valid
+                                  && (request_kill_generation
+                                      == mshr_request_generation))
                                 && !mshr_response_sent;
 wire response_way = mshr_valid ? mshr_victim_way : way1_hit;
 wire [31:0] mshr_response_data = mshr_refill_data[mshr_critical_offset*32 +: 32];
@@ -1344,7 +1367,6 @@ wire [31:0]  selected_victim_addr = replace_way
                                    ? {way1_tag_eff, rq_index, 4'b0}
                                    : {way0_tag_eff, rq_index, 4'b0};
 wire [127:0] selected_victim_data = replace_way ? way1_line_data : way0_line_data;
-
 // Cacop dirty-line detection (shared by PREINV and INV states)
 wire cacop_tlb_inv_dirty = cacop_mode_r[2] && ((way0_hit & way0_dirty) || (way1_hit & way1_dirty));
 wire cacop_dir_inv_dirty = cacop_mode_r[1] && (rq_offset[0] ? way1_dirty : way0_dirty);
@@ -1395,7 +1417,7 @@ wire wbwait_maint_data_ok    = (main_state == WBWAIT)
                                  ? !eviction_buffer_valid : wr_rdy);
 
 wire refill_response_raw = (data_ok_f & ~cache_maint_active)
-                         && (IS_ICACHE || !mshr_response_sent);
+                         && !mshr_response_sent;
 wire cpu_data_ok_raw = lookup_read_data_ok | refill_response_raw | data_ok_w
                      | early_restart_response_raw | hum_response_raw
                      | secondary_response_raw;
