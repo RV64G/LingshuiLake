@@ -791,18 +791,28 @@ assign es_to_ms_bus.is_tlbfill      = es_is_tlbfill;
 // 这一段集中处理EX级数据访问的VA->PA翻译、TLB查询端口2、DMW、访存属性和数据翻译异常。
 // 后续若按测试集裁掉MMU/TLB，优先从这里和流水线bus里的TLB管理字段一起包宏。
 `ifdef MYCPU_DISABLE_TLB_MMU
-assign data_access_paddr = data_access_vaddr;
-`ifdef RUN_PERF_TEST
-// 性能程序的代码、数据和栈位于0x1c000000 DDR窗口；该窗口必须走DCache。
-// confreg、UART和timer仍位于0xbfafxxxx，继续按CRMD.DATM走uncached直通。
-assign data_mem_type = (data_access_vaddr[31:28] == 4'h1)
-                     ? 1'b1 : crmd_datm[0];
-`else
-assign data_mem_type = crmd_datm[0];
-`endif
-assign data_trans_direct = 1'b1;
-assign data_trans_dmw0 = 1'b0;
-assign data_trans_dmw1 = 1'b0;
+wire data_no_tlb_direct = crmd_da && !crmd_pg;
+wire data_no_tlb_dmw0 = !data_no_tlb_direct
+                      && data_access_vaddr[31:29] == dmw0_vseg
+                      && ((dmw0_plv0 && crmd_plv == 2'b00)
+                       || (dmw0_plv3 && crmd_plv == 2'b11));
+wire data_no_tlb_dmw1 = !data_no_tlb_direct
+                      && data_access_vaddr[31:29] == dmw1_vseg
+                      && ((dmw1_plv0 && crmd_plv == 2'b00)
+                       || (dmw1_plv3 && crmd_plv == 2'b11));
+
+// 性能构建只裁掉全相联TLB；直连模式和DMW仍遵循软件写入的CRMD/MAT配置。
+assign data_access_paddr = data_no_tlb_direct ? data_access_vaddr
+                         : data_no_tlb_dmw0   ? {dmw0_pseg, data_access_vaddr[28:0]}
+                         : data_no_tlb_dmw1   ? {dmw1_pseg, data_access_vaddr[28:0]}
+                                             : data_access_vaddr;
+assign data_mem_type = data_no_tlb_direct ? crmd_datm[0]
+                     : data_no_tlb_dmw0   ? dmw0_mat[0]
+                     : data_no_tlb_dmw1   ? dmw1_mat[0]
+                                         : crmd_datm[0];
+assign data_trans_direct = data_no_tlb_direct;
+assign data_trans_dmw0 = data_no_tlb_dmw0;
+assign data_trans_dmw1 = data_no_tlb_dmw1;
 assign data_trans_tlb = 1'b0;
 assign data_trans_priv_fault   = 1'b0;
 assign data_trans_page_invalid = 1'b0;

@@ -152,3 +152,57 @@ BTB128 仿真逐项 A/B 在 `btb128_full20_ab.csv`。正式板测逐项均值在
 hit-under-miss、64KiB 4-way 32B line unified blocking L2，CPU/SoC/DDR 继续为
 70/100/200MHz。回退点为起始提交 `0f8c107` 的 64 项 BTB 配置；本轮只形成一个
 中文提交，不包含 OOO、完整顺序双发、gshare/TAGE、L3、多 MSHR 或 64B L2。
+
+## 10. 后续 Direct/DMW 修正
+
+### 10.1 根因与实现
+
+`RUN_FUNC_TEST`/`RUN_PERF_TEST` 会裁掉全相联 TLB，但旧实现同时把 EX 数据地址
+固定为 VA=PA，并在性能 profile 中把全部 `0x1xxxxxxx` 访问硬编码为 cached。
+这与 `nscscc_perf/start.S` 的启动协议不一致：软件先写 `DMW0=0x9`，以 uncached
+窗口搬运 `.data`、清零 BSS，随后再写 `DMW0=0x19` 切到 cached。旧硬编码会在
+初始化阶段建立 DCache 行，增加后续访问和一致性开销。
+
+修正后只裁掉 TLB 查询和分页异常，Direct/DMW 仍按 `CRMD.DA/PG/DATM` 以及
+`DMW0/DMW1.VSEG/PSEG/PLV/MAT` 选择物理地址和缓存属性。Linux profile 不定义
+`MYCPU_DISABLE_TLB_MMU`，其完整 TLB/DMW 路径在预处理后没有变化。
+
+### 10.2 完整性能 A/B
+
+修正前当前基线两遍 SoC count 为 `84,743,120` 和 `84,744,115`，均值
+`84,743,617.5`。修正后三遍均为 20/20：
+
+| 轮次 | SoC count | CPU count | 结果 |
+| --- | ---: | ---: | --- |
+| DMW run1 | 83,725,741 | 57,874,703 | 20/20 |
+| DMW run2 | 83,725,072 | 57,874,276 | 20/20 |
+| 正时序 bitstream run3 | 83,724,092 | 57,873,580 | 20/20 |
+| 三遍均值 | 83,724,968.3 | 57,874,186.3 | 20/20 |
+
+SoC count 减少 `1,018,649.2`，改善 `1.202036%`，同频加速比
+`1.012166612x`；100MHz SoC 时钟下实际时间由 `0.847436175s` 降为
+`0.837249683s`。三遍极差仅 `1,649` count，即 `0.001970%`，收益显著超过波动和
+0.3% 保留门槛，因此保留。
+
+### 10.3 时序、资源与验证
+
+标准 `Performance_Explore` 的首次 route 为 WNS `-0.495ns`，最差路径仍是 DCache
+TAGV 到 MSHR 控制，并不经过新增 DMW 译码。对同一 routed checkpoint 执行
+post-route `phys_opt_design -directive AggressiveExplore` 后，最终 WNS/TNS 为
+`+0.013ns/0`，WHS/THS 为 `+0.050ns/0`；`77,227` 条可布线网络全部完成，路由
+错误为 0。不要在 post-route physopt 后再次调用 `route_design`，否则会扰动已经
+优化完成的合法布线。
+
+当前层次资源口径为：全 SoC `53,737 LUT / 38,461 FF / 18 RAMB36 /
+5 RAMB18 / 8 DSP`；CPU 层次为 `41,397 LUT / 24,345 FF / 16 RAMB36 /
+4 RAMB18 / 8 DSP`。正时序 bitstream SHA-256 为
+`2bb0f8d0b13f3ace092df69c9b0c47e55fdd18cde2512afab5271275bd5a4665`。
+
+- 正时序 bitstream 再跑完整性能测试：20/20；
+- 同一 bitstream 加载 `nscscc_func`：`3a00003a`，LED0/LED1 均为 1，即 58/58；
+- Linux profile 的两处有效 RTL 均与修正前相同：顶层继续传真实 CRMD，EX 继续
+  选择完整 TLB 分支；沿用当前提交已验证到 `/ #` 的 Linux 路径；
+- `git diff --check`：通过。
+
+证据位于 `evidence/post_32b_l2_sprint/` 下的 `dmw_69mhz_*.csv`、
+`dmw_69mhz_postphys_timing_summary.rpt.gz`、route status 和 utilization 报告。

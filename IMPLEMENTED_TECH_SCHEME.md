@@ -163,6 +163,14 @@ TLB 的具体组织如下：
 
 地址转换异常按优先级输出：TLB miss、页无效、权限不足、脏位不允许写，并将 BADV/TLBEHI 等 CSR 更新推迟到 WB 的异常提交点。
 
+功能测试和性能测试通过 `MYCPU_DISABLE_TLB_MMU` 裁掉全相联 TLB 查询与分页异常，
+但不再把所有数据访问强制视为直连。EX 仍读取软件配置的 `CRMD`、`DMW0/DMW1`：
+直连访问使用 `CRMD.DATM`，DMW 命中时按 `VSEG/PSEG/PLV` 转换地址并使用窗口的
+`MAT`。性能程序启动代码先把 DMW0 配为 uncached 完成 `.data` 搬运和 BSS 清零，
+再把同一窗口切到 cached；遵循该切换可避免初始化阶段产生的旧 DCache 行，并使完整
+20 项 SoC count 相对原来硬编码 `0x1xxxxxxx` cached 的版本稳定降低
+`1.202036%`。Linux profile 不定义该裁剪宏，继续使用完整 TLB、DMW 和异常路径。
+
 `tlb.v` 内的 `tlb_commit` 和 `random_index.v` 支撑 `TLBWR/TLBFILL/TLBRD/TLBSRCH/INVTLB` 的提交、随机索引和 CSR 回写。
 
 ### 3.6 Cache 与访存系统
@@ -381,6 +389,11 @@ critical-word early restart 后两遍为 `84,743,120` 和 `84,744,115`，均值
 `84,743,617.5`，相对上一版减少 `8,728.5` cycles，即改善 `0.010299%`，两遍均
 20/20 通过。该版本经过 post-route physical optimization 后 WNS/WHS 为
 `+0.007/+0.049 ns`，所有时序约束满足。
+继续修正裁剪 profile 的 Direct/DMW 语义后三遍完整 20 项为 `83,725,741`、
+`83,725,072` 和 `83,724,092`，均值 `83,724,968.3`，相对上述基线降低
+`1,018,649.2` cycles，即改善 `1.202036%`。同一份 routed checkpoint 经
+post-route `AggressiveExplore` 后 WNS/WHS 为 `+0.013/+0.050 ns`，并再次通过
+58/58 功能测试。
 标准 40 MHz Linux system_run 的历史 WNS/WHS 为 `+0.502/+0.056 ns`，当前 RTL 的
 Verilator Linux 5.14 也启动到 `/ #`。
 

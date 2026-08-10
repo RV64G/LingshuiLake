@@ -2624,13 +2624,8 @@ exe_stage #(.TLBNUM(TLBNUM)) exe_stage(
     .has_int         (has_int        ),
     .es_has_tlb_op  (es_has_tlb_op  ),
     .csr_asid       (csr_asid       ),
-`ifdef MYCPU_DISABLE_TLB_MMU
-    .crmd_da        (1'b1           ),
-    .crmd_pg        (1'b0           ),
-`else
     .crmd_da        (crmd_da        ),
     .crmd_pg        (crmd_pg        ),
-`endif
     .crmd_plv       (crmd_plv       ),
     .crmd_datm      (crmd_datm      ),
     .dmw0_plv0      (dmw0_plv0      ),

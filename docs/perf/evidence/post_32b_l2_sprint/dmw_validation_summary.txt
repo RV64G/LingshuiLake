@@ -1,0 +1,35 @@
+Direct/DMW follow-up validation (2026-08-10)
+
+Source baseline:
+  3d9dcf7 优化缓存关键字返回与访存流水
+
+Board performance, all 20 benchmarks:
+  baseline mean: 84,743,617.5 SoC count
+  DMW run1:      83,725,741 SoC count, 20/20 pass
+  DMW run2:      83,725,072 SoC count, 20/20 pass
+  post-phys run3:83,724,092 SoC count, 20/20 pass
+  DMW mean:      83,724,968.3 SoC count
+  reduction:     1.202036%
+
+Board function test using the timing-clean performance bitstream:
+  result=3a00003a led0=1 led1=1 (58/58 pass)
+
+Post-route physical optimization signoff:
+  WNS/TNS = +0.013 ns / 0
+  WHS/THS = +0.050 ns / 0
+  fully routed nets = 77,227
+  routing errors = 0
+
+Hierarchical utilization:
+  SoC: 53,737 LUT, 38,461 FF, 18 RAMB36, 5 RAMB18, 8 DSP
+  CPU: 41,397 LUT, 24,345 FF, 16 RAMB36, 4 RAMB18, 8 DSP
+
+Bitstream SHA-256:
+  2bb0f8d0b13f3ace092df69c9b0c47e55fdd18cde2512afab5271275bd5a4665
+
+Linux profile impact:
+  MYCPU_DISABLE_TLB_MMU is not defined for Linux. The EX change is compiled out,
+  and mycpu_core_sram continues to pass the same real CRMD signals as before.
+  The previously validated full TLB/DMW Linux path is unchanged.
+
+git diff --check: PASS
