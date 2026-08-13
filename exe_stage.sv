@@ -655,6 +655,9 @@ assign bpu_update.is_call   = es_br_is_call;
 assign bpu_update.is_return = es_br_is_return;
 assign bpu_update.is_jirl   = es_br_op.jirl;
 assign bpu_update.taken     = es_br_taken_w;
+// 条件分支的符号扩展位移可直接给出“向后跳”静态偏置。把这一位随
+// 训练包送回IF，避免Agree-BHT更新路径再做一次32位target/pc比较。
+assign bpu_update.bias_taken = es_br_offs[31];
 assign bpu_update.pc        = es_pc;
 assign bpu_update.target    = es_br_actual_target;
 assign bpu_update.gshare_idx = es_br_gshare_idx;

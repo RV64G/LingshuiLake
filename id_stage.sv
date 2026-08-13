@@ -176,6 +176,11 @@ slot1_retire_policy u_slot1_retire_policy(
 
 fs_to_ds_bus_t fs_to_ds_bus_r;
 slot1_commit_entry_t slot1_ds_entry_r;
+// Keep the narrow occupancy/control bit independent from the wide slot1
+// payload.  A single-issued replacement only clears this bit; the payload
+// flops retain their value and therefore no longer see a wide clear-data mux
+// on every ID replacement.
+reg slot1_ds_valid_r;
 
 // The compatibility replay path consumes slot1 operands at pair selection
 // time, so keep the original conservative dependency policy for that mode.
@@ -654,16 +659,16 @@ wire pair_slot1_uses_rd = pair_slot1_dec.rd_source;
 // With deferred forwarding enabled, ports 3/4 follow the resident slot1 while
 // it is in ID.  Otherwise they preserve the pair-selection-time read used by
 // the compatibility replay path and by the disable-macro A/B baseline.
-assign rf_raddr3 = slot1_inflight_forward_enabled && slot1_ds_entry_r.valid
+assign rf_raddr3 = slot1_inflight_forward_enabled && slot1_ds_valid_r
                  ? slot1_ds_entry_r.src1_raddr : pair_slot1_fields.rj;
-assign rf_raddr4 = slot1_inflight_forward_enabled && slot1_ds_entry_r.valid
+assign rf_raddr4 = slot1_inflight_forward_enabled && slot1_ds_valid_r
                  ? slot1_ds_entry_r.src2_raddr
                  : (pair_slot1_uses_rd ? pair_slot1_fields.rd : pair_slot1_fields.rk);
 
 // pair_issue_legal is evaluated while the current DS packet may leave for EX
 // on the same edge.  Its resident slot1 is not visible through the EX slot1
 // forwarding inputs yet, so include it explicitly in the next pair's RAW test.
-wire ds_slot1_rf_we = slot1_ds_entry_r.valid && slot1_ds_entry_r.rf_we;
+wire ds_slot1_rf_we = slot1_ds_valid_r && slot1_ds_entry_r.rf_we;
 wire slot1_rj_inflight_hazard = pair_slot1_uses_rj && (pair_slot1_fields.rj != 5'd0)
                               && ((pair_slot1_fields.rj == es_to_ds_dest)
                                || (pair_slot1_fields.rj == ms_to_ds_dest)
@@ -859,12 +864,12 @@ wire [31:0] slot1_alu_src2 = pair_slot1_ctrl.src2_is_0 ? 32'b0
 // Within each stage slot1 is younger than slot0, and stages are ordered
 // EX > MEM > WB > RF.
 wire slot1_ds_src1_forwardable = slot1_inflight_forward_enabled
-                               && slot1_ds_entry_r.valid
+                               && slot1_ds_valid_r
                                && slot1_ds_entry_r.src1_uses_reg
                                && !slot1_ds_entry_r.src1_from_slot0
                                && (slot1_ds_entry_r.src1_raddr != 5'd0);
 wire slot1_ds_src2_forwardable = slot1_inflight_forward_enabled
-                               && slot1_ds_entry_r.valid
+                               && slot1_ds_valid_r
                                && slot1_ds_entry_r.src2_uses_reg
                                && !slot1_ds_entry_r.src2_from_slot0
                                && (slot1_ds_entry_r.src2_raddr != 5'd0);
@@ -943,7 +948,7 @@ wire [31:0] slot1_ds_alu_src2 = slot1_inflight_forward_enabled
 // A previous load is the only ordinary producer whose value can be absent
 // when the consumer pair is otherwise ready to enter EX.
 assign slot1_forward_data_wait = slot1_inflight_forward_enabled
-                               && slot1_ds_entry_r.valid
+                               && slot1_ds_valid_r
                                && ((mem_data && (slot1_src1_from_es0 || slot1_src2_from_es0))
                                 || (!ms_ld_valid && (slot1_src1_from_ms0 || slot1_src2_from_ms0)));
 `ifdef MYCPU_USE_SERIAL_SLOT1_REPLAY
@@ -1341,7 +1346,7 @@ assign slot1_commit_entry.src2_raddr = pair_slot1_uses_rd
 assign slot1_commit_entry.src1_from_slot0 = pair_slot1_src1_from_slot0;
 assign slot1_commit_entry.src2_from_slot0 = pair_slot1_src2_from_slot0;
 
-assign ds_to_es_bus.slot1_valid    = slot1_ds_entry_r.valid;
+assign ds_to_es_bus.slot1_valid    = slot1_ds_valid_r;
 `ifdef SIMULATION
 assign ds_to_es_bus.slot1_verify_id         = slot1_ds_entry_r.verify_id;
 assign ds_to_es_bus.slot1_verify_generation = slot1_ds_entry_r.verify_generation;
@@ -1663,7 +1668,7 @@ always @(posedge clk) begin
         if (pair_accept)
             perf_m1_supply_reason_r <= (fs_to_ds_slot1_valid && !pair_issue_fire)
                                      ? 4'd8 : perf_frontend_supply_reason;
-        if (perf_window_count_en && ds_issue && !slot1_ds_entry_r.valid) begin
+        if (perf_window_count_en && ds_issue && !slot1_ds_valid_r) begin
             perf_m1_slot0_ready_no_slot1_cnt <= perf_m1_slot0_ready_no_slot1_cnt + 32'b1;
             if ((perf_m1_supply_reason_r >= 4'd1) && (perf_m1_supply_reason_r <= 4'd10))
                 perf_m1_supply_reason_cnt[perf_m1_supply_reason_r]
@@ -1671,7 +1676,7 @@ always @(posedge clk) begin
             else
                 perf_m1_supply_reason_cnt[10] <= perf_m1_supply_reason_cnt[10] + 32'b1;
         end
-        if (perf_window_count_en && ds_issue && slot1_ds_entry_r.valid)
+        if (perf_window_count_en && ds_issue && slot1_ds_valid_r)
             perf_m1_supply_pair_actionable_cnt <= perf_m1_supply_pair_actionable_cnt + 32'b1;
     end
 end
@@ -1683,23 +1688,37 @@ assign ds_allowin     = !slot1_retire_policy_block_id
 assign ds_to_es_valid = ds_valid && ds_ready_go && ~ds_flush_req
                       && ds_retire_age_allows_issue;
 always @(posedge clk) begin
-	    if (reset) begin
-	        ds_valid <= 1'b0;
-	        fs_to_ds_bus_r <= '{default: '0};
-	        slot1_ds_entry_r <= '0;
-	    end
-    else if (ds_flush_req) begin
-        ds_valid <= 1'b0;
+    if (reset) begin
+        ds_valid        <= 1'b0;
+        slot1_ds_valid_r <= 1'b0;
+        fs_to_ds_bus_r  <= '{default: '0};
     end
-    else if (ds_issue && slot1_retire_policy_block_drain) begin
-        ds_valid <= 1'b0;
-    end
-    else if (ds_allowin) begin
-        ds_valid <= fs_to_ds_valid;
-    end
-    if (fs_to_ds_valid && ds_allowin) begin
-        fs_to_ds_bus_r <= fs_to_ds_bus;
-        slot1_ds_entry_r <= pair_issue_fire ? slot1_commit_entry : '0;
+    else begin
+        if (ds_flush_req) begin
+            ds_valid <= 1'b0;
+        end
+        else if (ds_issue && slot1_retire_policy_block_drain) begin
+            ds_valid <= 1'b0;
+        end
+        else if (ds_allowin) begin
+            ds_valid <= fs_to_ds_valid;
+        end
+
+        if (ds_flush_req || (ds_issue && slot1_retire_policy_block_drain)) begin
+            slot1_ds_valid_r <= 1'b0;
+        end
+        else if (ds_allowin) begin
+            slot1_ds_valid_r <= pair_issue_fire;
+        end
+
+        if (fs_to_ds_valid && ds_allowin)
+            fs_to_ds_bus_r <= fs_to_ds_bus;
+
+        // The payload changes only for a real pair.  Its value is irrelevant
+        // while slot1_ds_valid_r is clear, so reset/single issue need not drive
+        // a full-width zero into this register bank.
+        if (pair_issue_fire)
+            slot1_ds_entry_r <= slot1_commit_entry;
     end
 end
 
@@ -1726,42 +1745,42 @@ always @(posedge clk) begin
             || pair_serializing || pair_slot1_dec.mem || pair_slot1_muldiv
             || !pair_slot1_simple_alu))
             $fatal(1, "slot1 issued outside the simple-ALU legality envelope");
-        if (ds_issue && slot1_ds_entry_r.valid && slot1_forward_data_wait)
+        if (ds_issue && slot1_ds_valid_r && slot1_forward_data_wait)
             $fatal(1, "slot1 issued before an older load result became valid");
-        if (ds_issue && slot1_ds_entry_r.valid && slot1_src1_from_es1
+        if (ds_issue && slot1_ds_valid_r && slot1_src1_from_es1
             && (slot1_ds_alu_src1 != es_slot1_rf_wdata))
             $fatal(1, "slot1 src1 EX slot1 forwarding mismatch");
-        if (ds_issue && slot1_ds_entry_r.valid && slot1_src1_from_es0
+        if (ds_issue && slot1_ds_valid_r && slot1_src1_from_es0
             && (slot1_ds_alu_src1 != es_to_ds_value))
             $fatal(1, "slot1 src1 EX slot0 forwarding mismatch");
-        if (ds_issue && slot1_ds_entry_r.valid && slot1_src1_from_ms1
+        if (ds_issue && slot1_ds_valid_r && slot1_src1_from_ms1
             && (slot1_ds_alu_src1 != ms_slot1_rf_wdata))
             $fatal(1, "slot1 src1 MEM slot1 forwarding mismatch");
-        if (ds_issue && slot1_ds_entry_r.valid && slot1_src1_from_ms0
+        if (ds_issue && slot1_ds_valid_r && slot1_src1_from_ms0
             && (slot1_ds_alu_src1 != ms_to_ds_value))
             $fatal(1, "slot1 src1 MEM slot0 forwarding mismatch");
-        if (ds_issue && slot1_ds_entry_r.valid && slot1_src1_from_ws1
+        if (ds_issue && slot1_ds_valid_r && slot1_src1_from_ws1
             && (slot1_ds_alu_src1 != ws_slot1_rf_wdata))
             $fatal(1, "slot1 src1 WB slot1 forwarding mismatch");
-        if (ds_issue && slot1_ds_entry_r.valid && slot1_src1_from_ws0
+        if (ds_issue && slot1_ds_valid_r && slot1_src1_from_ws0
             && (slot1_ds_alu_src1 != ws_to_ds_value))
             $fatal(1, "slot1 src1 WB slot0 forwarding mismatch");
-        if (ds_issue && slot1_ds_entry_r.valid && slot1_src2_from_es1
+        if (ds_issue && slot1_ds_valid_r && slot1_src2_from_es1
             && (slot1_ds_alu_src2 != es_slot1_rf_wdata))
             $fatal(1, "slot1 src2 EX slot1 forwarding mismatch");
-        if (ds_issue && slot1_ds_entry_r.valid && slot1_src2_from_es0
+        if (ds_issue && slot1_ds_valid_r && slot1_src2_from_es0
             && (slot1_ds_alu_src2 != es_to_ds_value))
             $fatal(1, "slot1 src2 EX slot0 forwarding mismatch");
-        if (ds_issue && slot1_ds_entry_r.valid && slot1_src2_from_ms1
+        if (ds_issue && slot1_ds_valid_r && slot1_src2_from_ms1
             && (slot1_ds_alu_src2 != ms_slot1_rf_wdata))
             $fatal(1, "slot1 src2 MEM slot1 forwarding mismatch");
-        if (ds_issue && slot1_ds_entry_r.valid && slot1_src2_from_ms0
+        if (ds_issue && slot1_ds_valid_r && slot1_src2_from_ms0
             && (slot1_ds_alu_src2 != ms_to_ds_value))
             $fatal(1, "slot1 src2 MEM slot0 forwarding mismatch");
-        if (ds_issue && slot1_ds_entry_r.valid && slot1_src2_from_ws1
+        if (ds_issue && slot1_ds_valid_r && slot1_src2_from_ws1
             && (slot1_ds_alu_src2 != ws_slot1_rf_wdata))
             $fatal(1, "slot1 src2 WB slot1 forwarding mismatch");
-        if (ds_issue && slot1_ds_entry_r.valid && slot1_src2_from_ws0
+        if (ds_issue && slot1_ds_valid_r && slot1_src2_from_ws0
             && (slot1_ds_alu_src2 != ws_to_ds_value))
             $fatal(1, "slot1 src2 WB slot0 forwarding mismatch");
 `ifdef SIMULATION

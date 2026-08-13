@@ -33,6 +33,7 @@ typedef struct packed {
     reg        is_return;
     reg        is_jirl;
     reg        taken;
+    reg        bias_taken; // 静态方向偏置：负位移分支为taken；供Agree-BHT训练/写BTB
     reg [31:0] pc;
     reg [31:0] target;
     reg [ 7:0] gshare_idx;

@@ -162,6 +162,8 @@ reg [BTB_TAG_W-1:0] btb_tag       [0:BTB_ENTRIES-1];
 reg [31:0]          btb_target    [0:BTB_ENTRIES-1];
 reg                  btb_is_cond   [0:BTB_ENTRIES-1];
 reg                  btb_is_return [0:BTB_ENTRIES-1];
+// Valid-gated payload: every valid allocation writes it, so no reset is needed.
+reg                  btb_bias_taken[0:BTB_ENTRIES-1];
 reg [1:0]            bht_counter   [0:BHT_ENTRIES-1];
 reg [1:0]            gshare_counter [0:GSHARE_ENTRIES-1];
 reg [GSHARE_IDX_W-1:0] gshare_ghr;
@@ -189,7 +191,16 @@ wire [GSHARE_IDX_W-1:0] bpu_gshare_pc_idx = fs_pc[GSHARE_IDX_W+1:2];
 wire [GSHARE_IDX_W-1:0] bpu_gshare_idx = bpu_gshare_pc_idx ^ gshare_ghr;
 wire                   bpu_btb_hit    = btb_valid[bpu_lookup_idx]
                                       && (btb_tag[bpu_lookup_idx] == bpu_lookup_tag);
-wire                   bpu_bht_taken  = bht_counter[bpu_bht_idx][1];
+wire                   bpu_bht_positive = bht_counter[bpu_bht_idx][1];
+`ifdef MYCPU_ENABLE_AGREE_BHT
+// Agree-BHT让共享计数器预测“是否同意该分支的静态偏置”，而不是直接
+// 预测taken。相反偏置的分支发生索引别名时，不再互相朝相反方向训练。
+// 偏置位来自BTB，预测关键路径只增加一个XNOR，不引入目标地址比较器。
+wire                   bpu_bht_taken  = bpu_bht_positive
+                                      == btb_bias_taken[bpu_lookup_idx];
+`else
+wire                   bpu_bht_taken  = bpu_bht_positive;
+`endif
 wire                   bpu_gshare_taken = gshare_counter[bpu_gshare_idx][1];
 wire                   bpu_gshare_pred_valid = bpu_btb_hit && btb_is_cond[bpu_lookup_idx];
 `ifdef MYCPU_USE_GSHARE_DIRECTION
@@ -229,6 +240,11 @@ wire [BTB_TAG_W-1:0] bpu_update_tag     = bpu_update.pc[31:BTB_IDX_W+2];
 wire [BHT_IDX_W-1:0] bpu_update_bht_idx = bpu_update.pc[BHT_IDX_W+1:2] ^ bpu_update.pc[(2*BHT_IDX_W)+1:BHT_IDX_W+2];
 `else
 wire [BHT_IDX_W-1:0] bpu_update_bht_idx = bpu_update.pc[BHT_IDX_W+1:2];
+`endif
+`ifdef MYCPU_ENABLE_AGREE_BHT
+wire bpu_update_bht_positive = bpu_update.taken == bpu_update.bias_taken;
+`else
+wire bpu_update_bht_positive = bpu_update.taken;
 `endif
 wire [GSHARE_IDX_W-1:0] gshare_resolved_ghr =
     {bpu_update.gshare_old_ghr[GSHARE_IDX_W-2:0], bpu_update.taken};
@@ -420,12 +436,13 @@ always @(posedge clk) begin
                 btb_target[bpu_update_btb_idx]    <= bpu_update.target;
                 btb_is_cond[bpu_update_btb_idx]   <= bpu_update.is_cond;
                 btb_is_return[bpu_update_btb_idx] <= bpu_update.is_return;
+                btb_bias_taken[bpu_update_btb_idx] <= bpu_update.bias_taken;
 
                 if (bpu_update.is_cond) begin
-                    if (bpu_update.taken && (bht_counter[bpu_update_bht_idx] != 2'b11)) begin
+                    if (bpu_update_bht_positive && (bht_counter[bpu_update_bht_idx] != 2'b11)) begin
                         bht_counter[bpu_update_bht_idx] <= bht_counter[bpu_update_bht_idx] + 2'b01;
                     end
-                    else if (!bpu_update.taken && (bht_counter[bpu_update_bht_idx] != 2'b00)) begin
+                    else if (!bpu_update_bht_positive && (bht_counter[bpu_update_bht_idx] != 2'b00)) begin
                         bht_counter[bpu_update_bht_idx] <= bht_counter[bpu_update_bht_idx] - 2'b01;
                     end
                     if (bpu_update.taken && (gshare_counter[bpu_update.gshare_idx] != 2'b11)) begin
@@ -611,17 +628,38 @@ wire [FETCHQ_IDX_W:0]  fetchq_pop_count = fetchq_can_pop2
                                       ? ({{FETCHQ_IDX_W{1'b0}}, 1'b1} + {{FETCHQ_IDX_W{1'b0}}, 1'b1})
                                       : {{FETCHQ_IDX_W{1'b0}}, fetchq_pop};
 wire [FETCHQ_IDX_W:0]  fetchq_count_after_pop = fetchq_count - fetchq_pop_count;
-wire [FETCHQ_IDX_W:0]  fetchq_reserved_count = fetchq_count_after_pop
+// Request/response capacity is intentionally derived only from registered FQ
+// occupancy.  Do not borrow entries that ds_pop_two may free on this edge:
+// ds_pop_two depends on the complete MEM/EX/ID allowin chain, and feeding that
+// value back into inst_sram_req formed the routed DCache-to-ICache critical
+// path.  The conservative rule can defer a request or the adjacent word for
+// one cycle when the queue is nearly full, but it cannot overflow the queue.
+wire [FETCHQ_IDX_W:0]  fetchq_reserved_count = fetchq_count
                                              + {{FETCHQ_IDX_W{1'b0}}, inst_req_pending};
 wire                   fetchq_has_req_slot = (fetchq_reserved_count < FETCHQ_DEPTH);
-wire                   fetchq_has_two_slots = (fetchq_count_after_pop <= FETCHQ_TWO_FREE_LIMIT);
+wire                   fetchq_has_two_slots = (fetchq_count <= FETCHQ_TWO_FREE_LIMIT);
 wire                   slot0_fetch_ex = fs_vaddr_ex | fs_error_faddr;
 `ifdef MYCPU_ENABLE_LATE_STATIC_BTB_MISS
 wire                   if_slot0_late_uncond = if_slot0_inst_dec.b | if_slot0_inst_dec.bl;
+`ifdef MYCPU_ENABLE_AGREE_BHT
+// BTB miss时没有可用的表内偏置，但指令已经返回，可直接使用条件分支
+// 立即数符号位。对前向分支仍要求计数器处于强反偏置状态才做late
+// taken预测；对当前2-bit编码，这对应00而不是01。
+wire                   if_slot0_late_bht_taken = bpu_bht_positive
+                                                   == inst_sram_rdata[25];
+wire                   if_slot0_late_bht_strong = bht_counter[bpu_bht_idx][1]
+                                                   == bht_counter[bpu_bht_idx][0];
+`else
+wire                   if_slot0_late_bht_taken = bpu_bht_taken;
+`endif
 wire                   if_slot0_late_cond = if_slot0_dec.branch_cmp
-                                          && bpu_bht_taken
+                                          && if_slot0_late_bht_taken
                                           && (inst_sram_rdata[25]
+`ifdef MYCPU_ENABLE_AGREE_BHT
+                                           || if_slot0_late_bht_strong);
+`else
                                            || bht_counter[bpu_bht_idx][0]);
+`endif
 wire                   if_slot0_late_taken = !bpu_btb_hit
                                            && !slot0_fetch_ex
                                            && if_slot0_dec.valid_inst
@@ -949,15 +987,21 @@ assign fs_to_ds_valid = !fetchq_empty && !fetch_ctrl.cancel_req;
 always @(posedge clk) begin
     if (reset || fetch_ctrl.cancel_req || fetch_ctrl.redirect_req) begin
         seq_override_pending <= 1'b0;
-        seq_override_pc_r    <= 32'b0;
     end
     else if (fetchq_push1_normal) begin
         seq_override_pending <= 1'b1;
-        seq_override_pc_r    <= fs_pc + 32'h8;
     end
     else if (seq_override_pending && inst_fetch_accept) begin
         seq_override_pending <= 1'b0;
     end
+
+    // seq_override_pending is the sole validity bit for this payload.  Keep
+    // the 32-bit PC precomputed from the registered fetch PC instead of using
+    // fetchq_push1_normal as its clock enable: that enable contains ICache tag
+    // hit, returned-instruction decode and adjacent-word legality, and formed
+    // the four 80 MHz failing paths to seq_override_pc_r[22:25]/CE.  The value
+    // is architecturally invisible while pending is clear.
+    seq_override_pc_r <= fs_pc + 32'h8;
 end
 
 // ============================================================================

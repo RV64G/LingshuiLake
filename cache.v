@@ -2204,11 +2204,23 @@ module cache_dirty_array(
 // wide reset net.  Tag-valid is reset/swept separately and gates every dirty
 // observation, so an uninitialized bit can never describe a valid cache line.
 (* ram_style = "distributed" *) reg D [0:255];
+reg dout_r;
 
-always @(posedge clk)
-    if (we)
+// TagV and data banks already return the address sampled on the preceding
+// edge.  Register dirty in the same way so all three lookup payloads stay
+// aligned, and so crt_index does not pass through an asynchronous RAMS64/F7/F8
+// read tree into the miss/CACOP state machine in one cycle.  WRITE_FIRST keeps
+// a same-address store/refill observation consistent with the other arrays.
+always @(posedge clk) begin
+    if (we) begin
         D[addr] <= din;
+        dout_r <= din;
+    end
+    else begin
+        dout_r <= D[addr];
+    end
+end
 
-assign dout = D[addr];
+assign dout = dout_r;
 
 endmodule

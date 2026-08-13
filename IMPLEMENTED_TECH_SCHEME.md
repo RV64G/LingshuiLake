@@ -449,3 +449,62 @@ CPU-count/IPC 比为 `1.039392225x`。本次时序映射优化相对此前 69 MH
 使能；共 26 级逻辑，data path `13.944 ns`，其中 route `10.313 ns`
 （`73.960%`）。因此后续提频应优先切断同拍 FQ 信用和后端反压依赖，再处理同步
 dirty 读取与宽 slot1 payload 控制，不能把当前正 WNS 当作可重复实现余量。
+
+## 7. 切流水线前的组合逻辑减压实验
+
+以第 6 节的 70 MHz 正时序检查点为独立提交基线，继续实现四项不增加体系结构
+流水级的实验优化。它们尚未经过 Vivado 综合、实现或上板功能/性能复评，因此本节
+只描述 RTL 语义和预期，不把它们列为已经验证的最终结论。
+
+- Fetch Queue 信用只由寄存的 `fetchq_count` 和 outstanding request 计算，不再把
+  本拍 `ds_pop_two` 释放的槽位提前借给新取指请求或相邻指令入队。队列接近满时可能
+  保守地晚发一个请求或丢弃一次相邻 word、随后重新取回，但不会溢出；换来的目标是
+  切断 `DCache/MEM/EX/ID allowin -> ds_pop_two -> ICache request enable` 的跨核长路径。
+- dirty array 改为与 TagV/data bank 相同的一拍同步读和 WRITE_FIRST 行为。
+  `crt_index_r == rq_index` 仍是三类 RAM 输出对齐后的统一有效条件，dirty 位继续由
+  tag-valid 屏蔽且不复位；目标是去掉 set index 到 miss/CACOP 控制的异步
+  RAMS64/F7/F8 读树。
+- ID resident slot1 的 `valid` 独立为单比特寄存器。reset、flush、单发替换只更新
+  `valid`，宽 payload 只在 `pair_issue_fire` 时写入；无效 payload 不会送入 EX，
+  从而移除 slot1 宽寄存器组的清零/选择控制锥。
+- 实验实现 Agree-BHT：BTB 为每个分支保存一位“负位移即 taken”的静态偏置，
+  2-bit BHT 改为训练实际结果是否同意偏置。预测时只在原 BHT 方向位之后增加一层
+  XNOR；训练包直接携带 `br_offs[31]`，不在更新路径做 32 位地址比较。BTB miss 的
+  late predictor 用已返回指令的立即数符号位恢复同一语义。若需要与传统 taken-BHT
+  做 A/B，在 Vivado Verilog 宏中定义 `MYCPU_DISABLE_AGREE_BHT` 即可关闭，其他三项
+  不受影响。实际复评中关闭 Agree-BHT 同时改善约 `0.10%` IPC 和 `0.112 ns` WNS，
+  因而当前 profile 已显式定义该宏，继续使用传统 taken-BHT。
+
+本轮按约定不运行仿真；进入下一次保留提交前至少需要检查 70 MHz WNS/TNS、20 项
+性能测试、正式功能测试，并分别记录 Agree-BHT 开启/关闭的周期数和时序结果。
+
+## 8. 2026-08-13 80 MHz 正时序检查点
+
+第 7 节的三项组合逻辑减压保留，Agree-BHT 经 A/B 后关闭。随后逐步把 CPU 从
+70 MHz 提升到 75 MHz 和 80 MHz。首次 80 MHz routed 实现只有 4 个 setup 失败
+端点，WNS/TNS 为 `-0.001/-0.003 ns`；四条路径共享同一个逻辑锥：ICache way1
+TagV BRAM 输出经过 tag hit、返回指令译码、相邻 word 合法性判断，最终驱动
+`seq_override_pc_r[22:25]` 的 CE。
+
+`seq_override_pc_r` 只在 `seq_override_pending` 有效时才会被读取，因此将两者按
+“窄 valid + 宽 payload”拆分：pending 仍由 `fetchq_push1_normal` 精确置位，32 位
+顺序覆盖 PC 则每拍从寄存的 `fs_pc + 8` 预计算。这样不改变 Fetch Queue 或 next-PC
+语义，却把 ICache tag/decode 晚控制锥从宽 PC 寄存器 CE 上移除。修改后同频性能
+变化只有约 `-0.016%`，可视为板测波动，而 WNS 改善 `0.136 ns`。
+
+当前 80.000 MHz routed 和板上性能结果如下：
+
+| 项目 | 结果 |
+| --- | ---: |
+| WNS / TNS | `+0.135 ns / 0` |
+| WHS / THS | `+0.052 ns / 0` |
+| 性能测试 | `20/20` |
+| SoC count 总和 | `72,939,083` |
+| CPU count 总和 | `58,259,578` |
+| 100 MHz SoC 计时 | `0.729390830 s` |
+
+相对第 6 节 70 MHz 提交检查点，20 项同公式几何平均系统加速比为
+`1.132009449x`，即提升 `13.200945%`；CPU-count/IPC 比为 `0.990593269x`，
+即周期效率回退 `0.940673%`。相对官方 OpenLA500 参考，系统加速比为
+`2.489789731x`，CPU-count/IPC 比为 `1.029614942x`。因此当前版本以不到 1% 的
+周期效率代价换得 80 MHz 正时序，综合系统性能高于 70 MHz 检查点约 13.2%。
