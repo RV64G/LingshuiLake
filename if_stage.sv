@@ -638,7 +638,13 @@ assign fetch_result_pred_target = bpu_pred_taken ? bpu_pred_target
 assign fetch_result_pred_taken = bpu_pred_taken;
 assign fetch_result_pred_target = bpu_pred_taken ? bpu_pred_target : fs_pc + 32'h4;
 `endif
-wire                   fetchq_response_valid = inst_data_ok_valid && !fetch_ctrl.cancel_req;
+// The wide FQ payload RAM is written directly by data_ok.  A stale/cancelled
+// response may overwrite an uncommitted slot, but the metadata below is not
+// advanced, so that payload remains architecturally invisible.  This keeps the
+// payload write-enable off the late cancel/decode cone.
+wire                   fetchq_payload_write0 = inst_sram_data_ok;
+wire                   fetchq_payload_write1 = inst_sram_data_ok && fetchq_has_two_slots;
+wire                   fetchq_response_valid = inst_data_ok_valid;
 wire                   fetchq_push0 = fetchq_response_valid;
 wire                   fetchq_push1_normal = fetchq_response_valid
                                    && inst_sram_rdata_next_valid
@@ -815,6 +821,11 @@ wire [FETCHQ_IDX_W-1:0] fetchq_tail_plus1 = fetchq_tail + {{FETCHQ_IDX_W-1{1'b0}
 wire [FETCHQ_IDX_W-1:0] fetchq_head_plus1 = fetchq_head + {{FETCHQ_IDX_W-1{1'b0}}, 1'b1};
 
 always @(posedge clk) begin
+    if (fetchq_payload_write0)
+        fetchq_mem[fetchq_tail] <= fs_to_ds_bus_slot0;
+    if (fetchq_payload_write1)
+        fetchq_mem[fetchq_tail_plus1] <= fs_to_ds_bus_slot1;
+
     if (reset || fetch_ctrl.cancel_req) begin
         fetchq_head  <= {FETCHQ_IDX_W{1'b0}};
         fetchq_tail  <= {FETCHQ_IDX_W{1'b0}};
@@ -822,7 +833,6 @@ always @(posedge clk) begin
     end
     else begin
         if (fetchq_push0) begin
-            fetchq_mem[fetchq_tail] <= fs_to_ds_bus_slot0;
 `ifdef MYCPU_ENABLE_PERF_COUNTER
 `ifndef SYNTHESIS
             perf_supply_reason_mem[fetchq_tail] <= fetchq_push1 ? PERF_SUPPLY_PAIR
@@ -835,7 +845,6 @@ always @(posedge clk) begin
 `endif
         end
         if (fetchq_push1) begin
-            fetchq_mem[fetchq_tail_plus1] <= fs_to_ds_bus_slot1;
 `ifdef MYCPU_ENABLE_PERF_COUNTER
 `ifndef SYNTHESIS
             perf_supply_reason_mem[fetchq_tail_plus1] <= PERF_SUPPLY_REQUEST_GAP;

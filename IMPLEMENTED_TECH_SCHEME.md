@@ -409,3 +409,43 @@ blocking L1 Cache + I/DCache critical-word early restart + dirty writeback buffe
 SoC 接入”。同行 merge、内部双
 MSHR、victim cache、delayed execution 和 exact LRU 不进入默认配置。
 完整复评证据见 `docs/perf/final_cache_reevaluation.md`。
+
+## 6. 2026-08-13 70 MHz 存储映射与晚控制路径优化检查点
+
+在 Direct/DMW 修正版之后，继续只做不改变 CPU 对外接口和体系结构可见行为的
+综合映射、寄存器载荷与晚控制锥优化：
+
+- `DATA_BANK_RAM.v` 在综合时显式使用 256x32、byte-write、WRITE_FIRST 的
+  `xpm_memory_spram`，每个 data bank 映射到 RAMB18；仿真仍使用等价的可移植行为
+  模型。这样避免 partial-byte WRITE_FIRST 描述被展开为大量 LUT/FF。
+- DCache 在 `lookup_data_ready` 时预写 MSHR 描述符和候选脏行换出 payload，真正
+  miss 只置有效/事务状态；一次性事务字段改在 refill install 后清理。Tag-valid
+  始终屏蔽无效行的 dirty 位，因此 dirty payload 不再复位，去掉 512 个 dirty
+  状态位上的宽复位网络。
+- Fetch Queue 的宽 payload 直接由有效的 SRAM 返回写入，cancel/stale 只阻止
+  `head/tail/count` 元数据推进；未被元数据发布的 payload 在体系结构上不可见，
+  从而把宽写使能移出 cancel/decode 晚控制锥。
+
+当前 70.000 MHz routed 实现满足全部时序约束：
+
+| 项目 | 结果 |
+| --- | ---: |
+| WNS / TNS | `+0.004 ns / 0` |
+| WHS / THS | `+0.053 ns / 0` |
+| Slice LUT / Register | `50,153 / 37,428` |
+| BRAM tile / DSP | `27.5 / 8` |
+| 性能测试 | `20/20` |
+| SoC count 总和 | `82,818,277` |
+| CPU count 总和 | `57,882,636` |
+| 100 MHz SoC 计时 | `0.828182770 s` |
+
+相对 `T2026101410011328-perf` 的同公式几何平均系统性能比为
+`1.078151866x`，相对官方 OpenLA500 参考的系统计数比为 `2.199442534x`、
+CPU-count/IPC 比为 `1.039392225x`。本次时序映射优化相对此前 69 MHz 正时序
+检查点的 CPU count 基本不变，收益来自恢复 70 MHz，而不是牺牲微架构周期数。
+
+本检查点仍只有 `4 ps` setup 余量。最差路径从 DCache 请求/Tag 命中与响应控制，
+穿过 MEM/EX allowin、双发出队和 Fetch Queue 空间判断，最终到 ICache 请求寄存器
+使能；共 26 级逻辑，data path `13.944 ns`，其中 route `10.313 ns`
+（`73.960%`）。因此后续提频应优先切断同拍 FQ 信用和后端反压依赖，再处理同步
+dirty 读取与宽 slot1 payload 控制，不能把当前正 WNS 当作可重复实现余量。

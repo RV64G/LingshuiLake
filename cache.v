@@ -629,8 +629,6 @@ always @(posedge clk) begin
         eviction_buffer_valid <= 1'b0;
         eviction_buffer_sent <= 1'b0;
         eviction_buffer_maint <= 1'b0;
-        eviction_buffer_addr <= 32'b0;
-        eviction_buffer_data <= 128'b0;
         hum_probe_valid <= 1'b0;
         hum_probe_tag <= 20'b0;
         hum_probe_index <= 8'b0;
@@ -794,7 +792,8 @@ always @(posedge clk) begin
             mshr1_line_addr <= {tag, index};
             mshr1_victim_way <= multi_miss_victim_way;
             mshr1_victim_dirty <= multi_miss_victim_way
-                                ? crt_d1_out : crt_d0_out;
+                                ? (crt_tagv1_out[20] && crt_d1_out)
+                                : (crt_tagv0_out[20] && crt_d0_out);
             mshr1_received_mask <= 4'b0;
             mshr1_refill_data <= 128'b0;
             mshr1_critical_offset <= offset[3:2];
@@ -808,6 +807,33 @@ always @(posedge clk) begin
             mshr1_load_unsigned <= request_load_unsigned;
             mshr1_byte_offset <= offset;
         end
+
+        // Capture the miss descriptor as soon as the lookup RAM data is
+        // available.  Keeping this wide payload off lookup_miss shortens the
+        // late tag-compare/valid cone; a hit simply leaves the prewrite unused.
+        if (lookup_data_ready) begin
+            mshr_line_addr <= {rq_tag, rq_index};
+            mshr_victim_way <= replace_way;
+            mshr_victim_dirty <= selected_victim_dirty;
+            mshr_writeback_done <= dcache_writeback_buffer_enabled
+                                 || !selected_victim_dirty;
+            mshr_critical_offset <= rq_offset[3:2];
+            mshr_request_generation <= rq_generation;
+            mshr_response_alive <= rq_response_alive && !request_kill_match;
+            mshr_request_is_store <= rq_op;
+            mshr_request_is_llsc <= rq_request_is_llsc;
+            mshr_load_size <= rq_request_size;
+            mshr_load_unsigned <= rq_load_unsigned;
+            mshr_byte_offset <= rq_offset;
+        end
+        // Likewise, prewrite the eviction payload while lookup data is
+        // aligned.  validity is still asserted only for a real dirty miss.
+        if (lookup_data_ready && dcache_writeback_buffer_enabled
+            && !eviction_buffer_valid) begin
+            eviction_buffer_addr <= selected_victim_addr;
+            eviction_buffer_data <= selected_victim_data;
+        end
+
         if (eviction_buffer_valid && !eviction_buffer_sent && wr_req && wr_rdy)
             eviction_buffer_sent <= 1'b1;
         else if (eviction_buffer_valid && eviction_buffer_sent && wr_rdy) begin
@@ -820,8 +846,6 @@ always @(posedge clk) begin
             eviction_buffer_valid <= 1'b1;
             eviction_buffer_sent <= 1'b0;
             eviction_buffer_maint <= 1'b0;
-            eviction_buffer_addr <= selected_victim_addr;
-            eviction_buffer_data <= selected_victim_data;
         end
         if (preinv_buffer_allocate) begin
             eviction_buffer_valid <= 1'b1;
@@ -832,27 +856,7 @@ always @(posedge clk) begin
         end
         if (lookup_miss) begin
             mshr_valid <= 1'b1;
-            mshr_line_addr <= {rq_tag, rq_index};
-            mshr_victim_way <= replace_way;
-            mshr_victim_dirty <= selected_victim_dirty;
-            mshr_writeback_done <= dcache_writeback_buffer_enabled
-                                 || !selected_victim_dirty;
-            mshr_received_mask <= 4'b0;
-            mshr_critical_offset <= rq_offset[3:2];
-            mshr_request_generation <= rq_generation;
-            mshr_response_alive <= rq_response_alive && !request_kill_match;
-            mshr_response_sent <= 1'b0;
-            mshr_beat_count <= 3'b0;
-            mshr_rlast_seen <= 1'b0;
             mshr_install_pending <= 1'b1;
-            mshr_request_is_store <= rq_op;
-            mshr_request_is_llsc <= rq_request_is_llsc;
-            mshr_load_size <= rq_request_size;
-            mshr_load_unsigned <= rq_load_unsigned;
-            mshr_byte_offset <= rq_offset;
-            mshr_refill_ar_sent <= 1'b0;
-            mshr_critical_data <= 32'b0;
-            mshr_critical_data_valid <= 1'b0;
         end
         if (mshr_valid && !dcache_writeback_buffer_enabled && wr_req && wr_rdy)
             mshr_writeback_done <= 1'b1;
@@ -874,6 +878,14 @@ always @(posedge clk) begin
         if (refill_install_fire) begin
             mshr_valid <= 1'b0;
             mshr_install_pending <= 1'b0;
+            // Clear per-transaction state after the completed line has been
+            // consumed, rather than putting these controls on miss detection.
+            mshr_received_mask <= 4'b0;
+            mshr_response_sent <= 1'b0;
+            mshr_beat_count <= 3'b0;
+            mshr_rlast_seen <= 1'b0;
+            mshr_refill_ar_sent <= 1'b0;
+            mshr_critical_data_valid <= 1'b0;
             hum_probe_valid <= 1'b0;
             if (mshr1_valid) begin
                 rq_op <= 1'b0;
@@ -2139,7 +2151,6 @@ generate
 
         cache_dirty_array cache_D(
             .clk    (clk                  ),
-            .reset  (reset                ),
             .addr   (crt_index            ),
             .din    (crt_d_in[ram_way]    ),
             .dout   (crt_d_out[ram_way]   ),
@@ -2183,23 +2194,20 @@ endmodule
 // Cache 脏位阵列，只记录每个 cache 行是否被写脏；不是通用寄存器堆。
 module cache_dirty_array(
     input  wire       clk,
-    input  wire       reset,
     input  wire [7:0] addr,
     input  wire       din,
     input  wire       we,
     output wire       dout
 );
 
-reg [255:0] D;
+// Do not reset the payload: a resettable 256-bit vector becomes 256 FFs and a
+// wide reset net.  Tag-valid is reset/swept separately and gates every dirty
+// observation, so an uninitialized bit can never describe a valid cache line.
+(* ram_style = "distributed" *) reg D [0:255];
 
-always @(posedge clk) begin
-    if (reset) begin
-        D <= 256'b0;
-    end
-    else if (we) begin
+always @(posedge clk)
+    if (we)
         D[addr] <= din;
-    end
-end
 
 assign dout = D[addr];
 
