@@ -1,7 +1,0 @@
-Current-profile whole-core Verilator lint: PASS (exit 0, no errors).
-Existing filename, width, unused-signal and undriven-bit warnings remain.
-
-L2 directed test built and run with Verilator 5.046:
-PASS: l2_cache directed tests
-
-git diff --check: PASS.

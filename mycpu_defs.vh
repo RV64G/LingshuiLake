@@ -1,3 +1,5 @@
+// CPU公共常量：TLB宽度、Difftest总线宽度和CSR地址。
+
 // Common Verilog definitions for myCPU.
 `ifndef MYCPU_DEFS_VH
 `define MYCPU_DEFS_VH

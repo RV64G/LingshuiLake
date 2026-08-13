@@ -1,3 +1,5 @@
+// CSR地址译码：把架构CSR编号转换为内部索引。
+
 `timescale 1ns / 1ps
 //////////////////////////////////////////////////////////////////////////////////
 // Company: 
@@ -20,14 +22,14 @@
 //////////////////////////////////////////////////////////////////////////////////
 `include "mycpu.h"
 
-module csr_addr_decoder(
-    input  wire [15:0] csr_num,
-    output wire [ 4:0] csr_addr
+module csr_addr_decoder(                                                                            // 定义 csr_addr_decoder 模块。
+    input  wire [15:0] csr_num,                                                                     // 声明模块端口 csr_num。
+    output wire [ 4:0] csr_addr                                                                     // 声明模块端口 csr_addr。
     );
 
 // Bug17 fix: Revert Bug11 regression — restore correct standard CSR numbering
 // 0x03=MISC(unimpl), 0x04=ECFG, 0x05=ESTAT, 0x06=ERA, 0x07=BADV
-assign csr_addr = (csr_num == 16'h00) ? `CSR_CRMD_ADDR
+assign csr_addr = (csr_num == 16'h00) ? `CSR_CRMD_ADDR                                              // 组合生成 csr_addr。
                 : (csr_num == 16'h01) ? `CSR_PRMD_ADDR
                 : (csr_num == 16'h04) ? `CSR_ECFG_ADDR
                 : (csr_num == 16'h05) ? `CSR_ESTATE_ADDR

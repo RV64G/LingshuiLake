@@ -110,7 +110,7 @@ ID 阶段已实现的主要指令类型包括：
 
 IF 内实现 128 项直接映射 BTB、128 项 2-bit BHT 和 8 项 RAS。BTB 保存目标和分支类型，BHT 提供默认条件分支方向，RAS 预测函数返回；EX 回传真实结果更新预测器。redirect 目标先锁存一拍再进入取指翻译和 ICache 路径，已发出但被 redirect 作废的响应通过 stale 标记丢弃。BTB miss 且指令数据返回后，IF 预译码 `B/BL` 和满足 BHT 阈值的条件分支并直接形成较早 redirect；这相当于在当前单 outstanding 前端中使用“快速 BTB/BHT + 返回后慢覆盖”，不再额外叠加 MicroBTB。BTB 从 64 项扩为 128 项后，70 MHz 两遍完整 20 项 SoC count 平均改善 `0.320775%`，因此作为最终配置保留。
 
-源码保留 8-bit GHR、256 项 PHT 的 gshare 实验路径，但正式 20 项 A/B 收益没有超过重复运行波动，默认仍使用 2-bit BHT，不把 gshare 放入默认关键路径。
+早期实现过 8-bit GHR、256 项 PHT 的 gshare 实验路径，但正式 20 项 A/B 收益没有超过重复运行波动；最终源码删除该失败实验，只保留 2-bit BHT。
 
 乘法结果在 `md_alu.v` 中打一拍寄存，除法使用 Xilinx 有符号/无符号除法 IP 包装模块，执行单元通过 `md_alu_valid` 控制 EX 阶段停顿，保证多周期运算结果稳定提交。
 
@@ -280,14 +280,14 @@ Difftest 均通过；69 MHz aggressive route 的 WNS/WHS 为 `+0.007/+0.049 ns`�
 - Uncached/MMIO：绕过 DCache，保留原始字节地址和访问宽度，经 AXI 桥发单 beat 访问。
 
 统一 L2 为 64KB、4 路、512 组、32B line、write-back/write-allocate、统一 I/D
-的 blocking Cache，支持 Tree-PLRU、SRRIP 和 DRRIP 比较。L1 与 L2 的接口仍以
+的 blocking Cache，固定使用 Tree-PLRU。L1 与 L2 的接口仍以
 16B 为单位：L1 read miss 选择 32B L2 line 的对应半行返回，L1D dirty writeback
 按地址 bit 4 合并到对应半行。L2 miss 从 DDR 读取 8 个 32 bit beat；32B dirty
 victim 拆成地址相差 16B 的两个 4-beat burst 写回。
 
 修正性能配置后，16B L2 相对不含 L2 的配置在 70 MHz 两遍完整 20 项 SoC count
 上稳定改善 `47.832619%`；进一步扩为 32B line，相对 16B L2 再改善
-`1.619919%`，并通过 58/58、时序和 Linux `/ #`，因此两个宏均默认开启。旧的
+`1.619919%`，并通过 58/58、时序和 Linux `/ #`，因此最终固定保留 L2 与 32B line。旧的
 `99.8%` local miss 和回退结论来自 DDR 数据误走 uncached 的历史配置，不再用于
 最终决策。L2 开启时，NAND/APB `1fe7xxxx` 和 SPI `1fe8xxxx` 单拍请求使用寄存
 队列保持地址、size、wstrb 和数据，直到下游握手完成。
@@ -408,7 +408,7 @@ blocking L1 Cache + I/DCache critical-word early restart + dirty writeback buffe
 连续写命中流水化 + 64KB unified blocking L2 + critical-half early response + AXI
 SoC 接入”。同行 merge、内部双
 MSHR、victim cache、delayed execution 和 exact LRU 不进入默认配置。
-完整复评证据见 `docs/perf/final_cache_reevaluation.md`。
+完整复评结论已汇总在本文第 4 节；最终目录不再携带逐轮 CSV、报告和实验脚本。
 
 ## 6. 2026-08-13 70 MHz 存储映射与晚控制路径优化检查点
 
@@ -471,9 +471,9 @@ dirty 读取与宽 slot1 payload 控制，不能把当前正 WNS 当作可重复
   2-bit BHT 改为训练实际结果是否同意偏置。预测时只在原 BHT 方向位之后增加一层
   XNOR；训练包直接携带 `br_offs[31]`，不在更新路径做 32 位地址比较。BTB miss 的
   late predictor 用已返回指令的立即数符号位恢复同一语义。若需要与传统 taken-BHT
-  做 A/B，在 Vivado Verilog 宏中定义 `MYCPU_DISABLE_AGREE_BHT` 即可关闭，其他三项
-  不受影响。实际复评中关闭 Agree-BHT 同时改善约 `0.10%` IPC 和 `0.112 ns` WNS，
-  因而当前 profile 已显式定义该宏，继续使用传统 taken-BHT。
+  做 A/B 时曾通过独立宏切换，其他三项不受影响。实际复评中关闭 Agree-BHT 同时
+  改善约 `0.10%` IPC 和 `0.112 ns` WNS，因此最终版本继续使用传统 taken-BHT；
+  Agree-BHT 的失效 profile 开关、BTB bias 位和训练 metadata 已从最终 RTL 删除。
 
 本轮按约定不运行仿真；进入下一次保留提交前至少需要检查 70 MHz WNS/TNS、20 项
 性能测试、正式功能测试，并分别记录 Agree-BHT 开启/关闭的周期数和时序结果。
@@ -508,3 +508,236 @@ TagV BRAM 输出经过 tag hit、返回指令译码、相邻 word 合法性判�
 即周期效率回退 `0.940673%`。相对官方 OpenLA500 参考，系统加速比为
 `2.489789731x`，CPU-count/IPC 比为 `1.029614942x`。因此当前版本以不到 1% 的
 周期效率代价换得 80 MHz 正时序，综合系统性能高于 70 MHz 检查点约 13.2%。
+
+## 9. ICache 响应同拍续发实验
+
+80 MHz 检查点之后，前端增加可独立关闭的
+`MYCPU_ENABLE_IF_RESPONSE_REISSUE` 实验。原实现由单比特
+`inst_req_pending` 强制等待旧请求返回并清零，下一拍才能重新请求；而 ICache 的
+读命中状态机本来允许在返回 `data_ok` 的同拍用 `addr_ok` 接受下一请求。实验把这
+两端接通，但仍严格保持最多一个未返回请求，不引入多请求乱序响应。
+
+第一版曾尝试直接用返回指令译码和相邻 word 入队结果选择 `PC+4/PC+8/预测目标`，
+Verilator 展开明确报告该路径与现有 cancel/Cache kill 网络形成组合环，因此没有
+保留。当前实现只优化请求接受时已经由 BTB 预测 taken 的情况：接受请求时并行查询
+BTB/BHT/RAS，把确定的预测目标锁存；旧请求命中返回时只读取该窄 valid 和已寄存目标
+以及 ICache 的普通 lookup-hit 旁带同拍续发，不读取返回指令数据。该旁带不承担
+架构响应语义，真正入队仍只认原 `data_ok`，从而避免 cancel/kill 组合环。taken 路径不会把顺序相邻 word 入队，因此原有 FQ
+信用已足够，新实现也不借用本拍 ID 出队释放的空间。返回和新请求同拍握手时，
+`inst_req_pending` 与 `fs_valid` 均保持有效。
+
+该实验只消除可预测 taken 分支后的部分命中空泡，是完整 hit-to-hit 流水化的低风险
+第一步。它尚未经过板上性能或完整功能验证；
+`MYCPU_DISABLE_IF_RESPONSE_REISSUE` 可恢复 80 MHz 已验证行为，最终取舍应按完整
+20 项的 `cycles/frequency` 而不是只看 CPU count 或 WNS。
+
+80 MHz routed 实现结果为 WNS/TNS `-0.667/-32.720 ns`，共有 258 个
+setup 失败端点。最差路径从 ICache TagV BRAM 输出经过 lookup hit、
+`if_response_reissue` 和接受地址的 BTB 查询，到达
+`fs_reissue_known_r`；数据路径为 `12.975 ns`，共16级逻辑。相对上一个
+80 MHz `+0.135 ns` 检查点，WNS 恶化约 `0.802 ns`，并且同时扰动了
+Fetch Queue、ICache TagV 和 DCache 到 L2 的布线。该结果不满足“保持
+80 MHz 且 WNS 非负”的保留门槛，因此已完整撤回该实验的 RTL、
+Cache 旁带接口和测试台接线，默认硬件严格恢复到上一个 80 MHz 提交。
+
+## 10. slot1 有序 WAW 同包发射实验
+
+在不扩展 slot1 指令类型、不增加执行单元和寄存器端口的前提下，放宽原先
+对同包 WAW 的保守拆包。slot0 和 slot1 同写一个非零 GPR 时，slot1 在程序
+序上更年轻；EX/MEM/WB 到 ID 的前递已全部优先选择 slot1，双提交调试记录
+按 commit0 后 commit1 输出，4R2W 寄存器堆同地址时也由更年轻的写口1最终
+覆盖写口0。若 slot1 同时读该寄存器，现有同包 RAW 前递仍先把 slot0 结果交给
+slot1，因此可以表示连续两次更新同一寄存器的顺序语义。
+
+已有 20 项计时窗口动态数据中，`primary_WAW` 合计 `405,188` 次，约占
+`33,457,023` 窗口周期的 `1.211%`。机会主要集中在 `lookup_table`、
+`loop_induction` 和 `minmax_sequence`，分别相当于各自窗口周期的约
+`5.123%/4.358%/4.106%`。假设每次新配对都恰好节省一拍，20 项几何平均
+理想上限约为 `0.806%`，但实际执行结果说明该统计主要是“被 WAW 条件挡住的
+候选窗口”，并不等于解除 WAW 后一定能够双发。
+
+80 MHz routed 实现的 WNS 为 `+0.185 ns`，板上性能测试 `20/20`，SoC/CPU
+count 总和分别为 `72,942,157 / 58,262,392`；相对第 8 节基线，几何平均系统
+性能仅变化约 `+0.00410%`，CPU-count/IPC 反而约 `-0.00101%`，均属于板测波动。
+相对 OpenLA500 的系统加速比和 CPU-count/IPC 比分别为
+`2.489891789x / 1.029604563x`。该实验没有兑现动态计数给出的理论机会，因此
+同包 WAW 放宽、寄存器堆同地址写优先说明和相关实验宏均已从 RTL 完整撤回；当前
+硬件恢复为同包同目的寄存器时拆包的已验证语义。
+
+## 11. BHT owner 切换快速恢复实验
+
+第 4 节说明方向误预测是分支损失的主要来源，但热点并非单纯循环：
+`bubble_sort` 的 `0x1c000a70` 到 `0x1c000b00` 是一组前向数据比较，
+`fireye_D1` 的 `0x1c000e04/0x1c000e18` 也属于数据相关条件分支。因此本轮不加入
+只擅长固定迭代次数的 loop predictor，也不在 BTB/BHT 查询路径上增加新的表、
+tag 比较或选择器。
+
+当前 BTB 与 BHT 都是 128 项直接索引，二者共同使用 `PC[8:2]`。实验在 BHT
+训练端复用 BTB 已有的 valid、条件分支类型和完整 tag：若本次更新 PC 不是该槽
+原来的条件分支 owner，就把 2-bit 计数器直接设为本次真实方向的弱态 `10/01`；
+若 owner 相同，仍执行原来的饱和加减。这样旧 owner 留下强相反状态时，不再需要
+连续两次结果才能翻转方向。改动只进入分支解析后的训练写入锥，正常取指预测的
+数组读取和组合深度完全不变。
+
+80 MHz routed 实现的 WNS/TNS 为 `+0.057 ns / 0`，板上性能测试 `20/20`，
+SoC/CPU count 总和分别为 `72,968,354 / 58,283,060`。相对第 8 节基线，
+几何平均系统性能和 CPU-count/IPC 分别下降约 `0.160066% / 0.161583%`；相对
+OpenLA500 的系统加速比和 CPU-count/IPC 比降至 `2.485804428x / 1.027951264x`。
+该实验同时损失性能和时序余量，因此 owner 判定、快速重置和相关宏均已从 RTL
+完整撤回，当前恢复原来的纯 2-bit 饱和训练规则。
+
+## 12. 单 waiter 同行 miss merge 实验
+
+第 4 项选择 DCache 的同行 load miss merge，而不重复已经默认开启的 critical-word
+early restart，也不启用曾在 `fireye_D1` 上产生板级错误的内部双 MSHR。主 load 的
+critical word 提前返回后，Cache 仍在后台接收并安装其余三个 word；若顺序 LSU 的
+下一条 load 访问同一条正在回填的 cache line，可把它登记为 secondary waiter，
+在对应 word 到达时直接从主 MSHR 的 refill data 返回，避免等整行安装后再查询。
+
+旧双 waiter 版本在 70 MHz 两遍 20/20，平均 SoC count 相对 early-restart +
+hit-under-miss 基线改善 `0.034717%`，但 routed WNS 为 `-0.075 ns`，所以没有保留。
+当前顺序核只有一个 LSU 请求能够阻塞等待 Cache，secondary 返回前不会再产生第三条
+独立 load，因此第二个 waiter 没有可利用的并行来源。本实验只允许分配 `sec0`，把
+`sec1` 的有效性固定为零，使第二套 ready 仲裁和响应选择在综合时被裁掉；已有
+generation、kill、alive 和 response-once 规则保持不变。工程宏
+`MYCPU_DISABLE_DCACHE_SINGLE_MISS_MERGE` 可完整恢复第 8 节基线。
+
+80 MHz routed 实现的 WNS/TNS 为 `-0.163/-0.731 ns`，共有 25 个 setup 失败
+端点；板上性能测试 `20/20`，SoC/CPU count 总和分别为
+`72,874,050 / 58,207,511`。相对第 8 节基线，几何平均系统性能和
+CPU-count/IPC 分别改善 `0.240612% / 0.241110%`；相对 OpenLA500 的系统加速比
+和 CPU-count/IPC 比为 `2.495780452x / 1.032097450x`。按最差路径估算最高频率约
+为 `78.97 MHz`，降频后的总成绩不足以抵消周期收益。该实验不满足 WNS 非负的保留
+条件，因此 single waiter、默认使能和相关宏均已从 RTL 完整撤回；同行 miss merge
+重新保持默认关闭。
+
+## 13. L2 请求地址 valid/payload 解耦实验
+
+第 4 项回退后重新实现 80 MHz 基线，WNS/TNS 精确恢复为 `+0.135 ns / 0`。
+前 10 条 CPU setup 路径中有 9 条从 DCache 同步读索引出发，经过 L1 tag hit、
+后端 allowin、下一条数据请求、DCache refill 发起和 L2 请求仲裁，最终落到 32 位
+`req_addr` 的 CE；最差一条为 21 级逻辑，data path `12.079 ns`，其中布线占
+`73.391%`。复杂的 accept 条件因此被复制到宽地址寄存器的写使能网络。
+
+L2 的 `req_addr` 只有在状态机离开 `S_IDLE` 后才具有事务含义，而 L2 阵列本来就会
+在 `S_IDLE` 用 `cacop > data > inst` 的固定优先级预读 incoming index。本实验把
+完整 incoming address 与该 index 统一为同一个组合选择，并在每个 `S_IDLE` 周期
+预写 `req_addr`；真正的请求接受、来源、写回属性、维护操作和状态转移仍由原来的
+`accept_*` 条件锁存。未接受请求时宽 payload 的变化不可见，因此不增加流水级、
+不改变 L1 miss/L2 hit 延迟，也不改变任何 ready/valid 握手。目标是让 `req_addr`
+的 CE 只依赖本地已寄存的 `state == S_IDLE`，切断当前 9 条共享长控制路径。
+
+本轮按约定不运行仿真；静态展开通过后，由 80 MHz routed WNS/TNS 决定是否保留。
+
+80 MHz routed 实现的 WNS/TNS 为 `-0.236/-0.810 ns`，共有 10 个 setup 失败
+端点。原 `req_addr` CE 路径虽然消失，但 incoming address 直接进入 L2 BRAM 预读
+地址，形成多条 `DCache TagV -> 后端请求链 -> L2 BRAM ADDR` 路径；同时布局扰动
+使 `DCache TagV -> MEM/EX allowin -> Fetch Queue count` 成为最差路径。板上性能
+测试 `20/20`，SoC/CPU count 总和为 `72,939,211 / 58,259,670`，相对第 8 节
+基线的几何平均系统性能和 CPU-count/IPC 只变化 `+0.000215% / +0.000174%`，属于
+纯板测波动；相对 OpenLA500 为 `2.489795073x / 1.029616729x`。该实验既无周期
+收益又破坏 80 MHz 时序，因此 incoming-address 合并和 IDLE 预写已从 RTL 完整
+撤回，L2 恢复只在请求真正接受时锁存 `req_addr`。
+
+## 14. DCache tag-hit 控制锥复制实验
+
+第 13 节实验暴露的最差路径仍从 DCache TagV BRAM 开始。路径中的 20 位 tag 比较
+本身只占一小部分延迟，比较结果随后形成约 158 扇出的共享控制点，同时驱动 Cache
+状态机、CPU 读响应、store 写缓冲、CACOP 维护以及后端握手，最终跨越多个层级到达
+Fetch Queue。该路径共 18 级逻辑，布线占 `63.860%`；而第 13 节之前的 80 MHz
+基线长路径布线占比也达到 `73.391%`，说明继续压缩布尔表达式的收益有限，首要问题
+是共享命中网络的物理扇出和放置跨度。
+
+本实验不增加寄存器或流水级，也不改变 tag、valid、请求身份、命中返回、替换和维护
+语义。仅在 DCache 实例中把同一组 `way0/way1` tag 相等判断复制成四个独立控制锥：
+请求流转、CPU 读响应、store 写缓冲和 CACOP 维护。每组信号只连接对应消费者，并用
+Vivado `keep/max_fanout` 属性保留局部逻辑，使布局器能够把比较锥放在各自消费者
+附近。ICache 继续使用原共享命中网络，trace、性能计数和 LRU 等非关键消费者也留在
+原比较锥，避免不必要地扰动前端。
+
+工程宏 `MYCPU_DISABLE_DCACHE_HIT_CONE_REPLICATION` 可把所有分组信号重新接回原
+`way0_hit/way1_hit`，用于同一工程约束下的 A/B。该实验只应根据重新综合实现后的
+80 MHz WNS/TNS、失败端点数量和资源变化决定是否保留；它按设计不会改变性能测试
+周期数。按约定不运行仿真，已对 DCache、ICache 和禁用宏三种静态展开执行检查。
+
+80 MHz routed 实现的 WNS/TNS 为 `-0.370/-11.729 ns`，共有 179 个 setup
+失败端点，说明强制保留多套比较锥显著扰乱了 DCache、后端和 Fetch Queue 附近的
+整体布局。板上性能测试 `20/20`，SoC/CPU count 总和为
+`72,938,901 / 58,259,428`；相对第 8 节基线，几何平均系统性能和
+CPU-count/IPC 仅变化 `+0.015353% / +0.015365%`，属于板测波动。相对
+OpenLA500 为 `2.490172000x / 1.029773140x`。按最差路径估算最高频率约为
+`77.70 MHz`，降频后相对 80 MHz 基线的总性能约下降 `2.86%`。该实验不满足
+WNS 非负门槛，因此四组复制比较锥、综合属性和回退宏说明均已从 RTL 完整撤回，
+DCache 恢复原共享命中网络。
+
+## 15. L1 到 L2 请求流水级实验
+
+前面的不增周期实验已经覆盖前端信用、宽寄存器使能、BHT、同行 miss merge、L2
+payload 预写和 DCache 命中扇出等方向；其中多项能改变最差端点，却没有稳定改善
+最终 `frequency/cycles`。本轮作为最后一次结构性提频实验，不再改变同拍组合锥的
+综合形态，而是在 L1 Cache 与统一 L2 之间插入真实寄存边界。
+
+ICache 和 DCache 各有一个请求寄存槽。L1 请求进入空槽时立即获得本地 ready，地址、
+读写类型、长度、size、strobe 和整行写数据被寄存；下一拍起由寄存槽持续驱动 L2，
+直到 L2 接受。L2原有 data 优先于 inst 的仲裁、请求来源锁存和返回路由保持不变，
+因此返回方向不需要新增 tag 或响应队列。该边界切断了 `DCache TagV -> 后端 allowin
+-> DCache miss/refill -> L2 accept/req_addr/array index` 的同拍路径，也使 L2 BRAM
+预读地址只由本地寄存 payload 或原有维护寄存器附近的信号驱动。
+
+data 侧只寄存 `len == 3` 的 cached line refill/writeback；`len == 0` 的
+uncached/MMIO 请求继续直通。原因是 uncached 请求在 L2 内还要等待 AXI 的真实
+`addr_ok`，CPU在此之前会持续保持同一个请求，若普通请求槽提前接收它，槽释放后会
+再次捕获同一事务。DCache 写回的 `wr_rdy` 还同时承担“首次接收”和“事务完成后重新
+空闲”两种语义，因此写请求采用 `queued -> wait-complete -> ack` 三阶段控制：首次
+进入槽时给 DCache ready，L2 接收后保持 busy，L2重新空闲后再产生独立 ack 拍；ack
+拍禁止重新捕获仍未撤销的旧 `wr_req`，避免提前清除或重复写回。
+
+历史 20 项 PMU 窗口内共有 `358,764` 次 L2 接受，其中 ICache 请求 `19,376`
+次，data read/write 为 `220,448 / 118,940` 次。若每次请求都净增加一拍，几何平均
+周期损失上界约为 `1.1765%`，其中 ICache/data 分别约为 `0.0906% / 1.0854%`。
+因此从 80 MHz 出发，至少需要约 `80.94 MHz` 才能抵消平均周期损失；只有 routed
+结果稳定达到约 82 MHz 或以上，这次结构性切分才有较明确的综合收益。实际阻塞和
+请求排队可能重叠一部分附加拍，最终仍以板上完整 20 项为准。
+
+默认 profile 打开该实验；定义 `MYCPU_DISABLE_L1_L2_REQ_PIPE` 可恢复原来 L1 与
+L2 的直连握手。本轮按约定不运行仿真，需先检查 80 MHz WNS/TNS 和新最差路径；
+若 80 MHz 余量足够，再提高约束测试 81/82 MHz，并在最终保留前完成正式功能测试
+和板上性能测试。
+
+80 MHz routed 实现的 WNS/TNS 为 `-0.007/-0.007 ns`，只有 1 个 setup 失败
+端点，但流水级没有产生可用于升频的余量。板上性能测试 `20/20`，SoC/CPU count
+总和为 `74,138,336 / 59,217,189`；相对第 8 节基线，几何平均系统性能和
+CPU-count/IPC 分别下降 `1.251809% / 1.247197%`。相对 OpenLA500 的系统
+加速比和 CPU-count/IPC 比降至 `2.458622309x / 1.016773613x`。该版本至少需要
+约 `81.014 MHz` 才能抵消周期损失，而当前最差路径估算频率仅约
+`79.955 MHz`；按可实现频率折算，相对原 80 MHz 基线下降约 `1.307%`。
+因此 L1/L2 请求寄存槽、写回三阶段握手和 profile 开关均已完整撤回，恢复 L1 与
+L2 的原直连实现。
+
+## 16. 最终源码清理
+
+在冻结第 8 节的 80 MHz 架构后，最终源码删除两类不再进入交付配置的调优设施。
+第一类是已经 A/B 判负的 Agree-BHT：移除 profile 中互相抵消的 enable/disable
+开关、BTB bias 数组、训练包 bias metadata 和全部条件编译分支，传统 taken-BHT
+逻辑保持不变。第二类是性能计数器：当前 profile 原本就没有定义
+`MYCPU_ENABLE_PERF_COUNTER`，这些寄存器和事件端口不会进入综合网表；最终清理进一步
+删除各流水级、Cache wrapper、统一 L2 和总线结构中的计数器、事件线、调试总线及
+仅用于计数的 metadata，同时更新 Cache 单元测试的端口连接。历史 PMU CSV 和本文
+中的统计结论继续保留，便于追溯优化取舍。
+
+`MYCPU_DISABLE_TLB_MMU` 不属于性能计数或失败实验，必须保留。它在
+`RUN_FUNC_TEST/RUN_PERF_TEST` 构建中选择比赛测试所需的无 MMU 数据通路，同时让不带
+该宏的系统构建保留 TLB、地址翻译、异常、CSR 和相关流水线字段。直接删除这段派生
+逻辑会改变不同构建 profile 的体系结构行为，而不是单纯清理未使用代码。
+
+最终还将所有微架构性能宏固化为第 8 节验证过的唯一配置。early restart、
+hit-under-miss、writeback buffer、store pipeline、统一 L2、32B L2 line、L2 early
+response、128 项 BTB/BHT 和 late static BTB-miss predictor 的启用分支改为普通
+RTL；关闭分支与 enable 宏删除。multi-MSHR、miss merge、exact LRU、L2 RRIP、
+gshare 方向选择、串行 slot1 replay 和各类 slot1 disable/debug 实验的条件分支、
+状态结构与宏一并删除，保留它们关闭时对应的已验证行为。源码中剩余的条件宏仅用于 include
+guard、接口/仿真构建以及 TLB/MMU profile，不再通过宏选择性能微架构。
+
+最终目录同时移除未被任何顶层实例化的旧 `sram_axi_bridge_blocking`、独立 `_tb`
+测试模块、Cache trace Python 工具及实验数据目录。正式实现继续使用
+`sram_axi_bridge_2x1`；这些目录清理不改变综合网表或处理器行为。
