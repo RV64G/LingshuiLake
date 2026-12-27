@@ -172,11 +172,12 @@ always @(posedge clk) begin                                                     
     if(reset) begin                                                                                 // 条件成立时执行该分支。
         inst_req_pending <= 1'b0;                                                                   // 时钟沿更新 inst_req_pending。
     end
+    else if(inst_fetch_accept) begin                                                                // 条件成立时执行该分支。
+        // 命中续发时 data_ok 与下一次 addr_ok 同拍发生；新请求必须继续保持 pending。
+        inst_req_pending <= 1'b1;                                                                   // 时钟沿更新 inst_req_pending。
+    end
     else if(inst_sram_data_ok) begin                                                                // 条件成立时执行该分支。
         inst_req_pending <= 1'b0;                                                                   // 时钟沿更新 inst_req_pending。
-    end
-    else if(inst_fetch_accept) begin                                                                // 条件成立时执行该分支。
-        inst_req_pending <= 1'b1;                                                                   // 时钟沿更新 inst_req_pending。
     end
 end
 
@@ -444,6 +445,24 @@ wire                   fetchq_push1_normal = fetchq_response_valid              
                                    && !slot0_fetch_ex
                                    && !fetch_result_pred_taken;
 wire                   fetchq_push1 = fetchq_push1_normal;                                          // 声明内部信号 fetchq_push1、fetchq_push1_normal。
+// ICache 命中返回 data_ok 的同一拍，若正在返回的请求已经占住
+// inst_req_pending，就在这一拍接受下一地址；原实现要先清 pending，下一拍才能再发请求。
+// 只对 ICache hit 有效：miss/refill 状态没有 addr_ok，因此不会产生第二个外部
+// outstanding。下一地址必须取当前返回指令已经确定的下一 PC（双取 +8、预测/晚分支
+// 目标或顺序 +4），不能复用旧的 fs_pred 寄存器；所有取消、异常和 FQ 信用条件仍保留。
+wire fetch_same_cycle_req = inst_req_pending && inst_data_ok_valid
+                          && !stale_fetch_pending
+                          && !fetch_ctrl.cancel_req && !fetch_ctrl.hold_req
+                          && !fetch_ctrl.redirect_req && !redirect_pending
+                          && !fetch_fault_pending
+                          && !fs_vaddr_ex && !fs_error_faddr
+                          && !seq_override_pending
+                          && (fetchq_count + 3 <= FETCHQ_DEPTH);                                     // FQ 至少还能容纳本拍入队和下一次响应。
+wire [31:0] fetch_same_cycle_nextpc = fetchq_push1_normal
+                                      ? (fs_pc + 32'h8)
+                                      : fetch_result_pred_taken
+                                        ? fetch_result_pred_target
+                                        : (fs_pc + 32'h4);                                          // 使用当前返回指令决定下一 PC。
 wire [FETCHQ_IDX_W:0]  fetchq_push_count = {{FETCHQ_IDX_W{1'b0}}, fetchq_push0}                     // 声明内部信号 FETCHQ_IDX_W、b0、fetchq_push0。
                                               + {{FETCHQ_IDX_W{1'b0}}, fetchq_push1};
 wire [FETCHQ_IDX_W-1:0] fetchq_tail_next = fetchq_tail + fetchq_push_count[FETCHQ_IDX_W-1:0];       // 声明内部信号 fetchq_tail_next、fetchq_tail、fetchq_push_count。
@@ -495,7 +514,9 @@ always @(posedge clk) begin                                                     
         seq_override_pending <= 1'b0;                                                               // 时钟沿更新 seq_override_pending。
     end
     else if (fetchq_push1_normal) begin                                                             // 条件成立时执行该分支。
-        seq_override_pending <= 1'b1;                                                               // 时钟沿更新 seq_override_pending。
+        // 如果双取完成的同时已经接受了 pc+8 的下一请求，则 pc+8 已经消费，
+        // 不能再把 seq_override_pending 留给下一拍。
+        seq_override_pending <= ~inst_fetch_accept;                                                 // 时钟沿更新 seq_override_pending。
     end
     else if (seq_override_pending && inst_fetch_accept) begin                                       // 条件成立时执行该分支。
         seq_override_pending <= 1'b0;                                                               // 时钟沿更新 seq_override_pending。
@@ -530,11 +551,14 @@ assign pre_ready_go = ~cancel_wait_data && inst_fetch_accept;//
 // nextpc优先级：
 //   1. fetch_redirect_active：异常/ERTN/IDLE/EX分支修正等会取消旧取指的强制重定向。
 //   2. fetch_fault_pending：上一拍算出的取指地址异常，需要重试并把异常信息锁进IF。
-//   3. BPU v1预测taken：BTB/RAS给出目标。
-//   4. fs_pc + 4：普通顺序取指。
+//   3. seq_override_pending：双取已经消费pc+4，下一次顺序取指从pc+8开始。
+//   4. fetch_same_cycle_req：命中返回同拍续发时采用当前返回数据确定的下一PC。
+//   5. BPU v1预测taken：BTB/RAS给出目标。
+//   6. fs_pc + 4：普通顺序取指。
 assign nextpc = fetch_redirect_active ? fetch_redirect_pc                                           // 组合生成 nextpc。
               : fetch_fault_pending ? fetch_fault_pc_r
               : seq_override_pending ? seq_override_pc_r
+              : fetch_same_cycle_req ? fetch_same_cycle_nextpc
               : fs_pred_taken       ? fs_pred_target
                                      : fs_pc + 32'h4;
 // LA32R r1p04已取消“非PLV0访问高半地址触发地址错误”的指令集限制。
@@ -582,11 +606,11 @@ always @(posedge clk) begin                                                     
         // 前端路径被redirect/cancel判定作废，IF级已经持有的指令不能再流向ID。
         fs_valid <= 1'b0;                                                                           // 时钟沿更新 fs_valid。
     end
-    else if (inst_sram_data_ok) begin                                                               // 条件成立时执行该分支。
-        fs_valid <= 1'b0;                                                                           // 时钟沿更新 fs_valid。
-    end
     else if (inst_fetch_accept) begin                                                               // 条件成立时执行该分支。
         fs_valid <= 1'b1;                                                                           // 时钟沿更新 fs_valid。
+    end
+    else if (inst_sram_data_ok) begin                                                               // 条件成立时执行该分支。
+        fs_valid <= 1'b0;                                                                           // 时钟沿更新 fs_valid。
     end
 
     if (reset) begin                                                                                // 条件成立时执行该分支。
@@ -602,8 +626,11 @@ end
 // ============================================================================
 // fetch_ctrl.cancel_req本拍挡住新请求，避免刚收到redirect时还按旧nextpc发出取指。
 // fetch_ctrl.hold_req用于IDLE等主动暂停；异常/IDLE期间还要避免CSR CRMD等状态未更新时误用旧翻译模式。
-assign inst_sram_req   = fs_allowin && ~fetch_ctrl.cancel_req && ~fetch_ctrl.hold_req               // 组合生成 inst_sram_req。
-                       && ~inst_req_pending;
+// 常规请求受 pending 限制；命中续发路径由 fetch_same_cycle_req 单独产生请求，
+// 它与正在返回的旧请求同拍握手，不增加外部 outstanding 数。
+assign inst_sram_req   = (fs_allowin && ~fetch_ctrl.cancel_req && ~fetch_ctrl.hold_req
+                          && ~inst_req_pending)
+                       || fetch_same_cycle_req;
 assign inst_sram_addr  = next_paddr;                                                                // 组合生成 inst_sram_addr。
 
 

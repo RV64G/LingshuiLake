@@ -16,6 +16,7 @@ Linux 和时序门禁，但实际执行时间仍回退，最终推荐配置为�
 - TLB、直接映射窗口 DMW、分页/直连地址转换。
 - ICache/DCache、非缓存访问、Cache 维护指令 `CACOP`、指令屏障 `IBAR`。
 - 128 项 BTB、128 项 2-bit BHT、RAS、BTB miss 返回预译码、Fetch Queue，以及 4R2W 真双写回和双提交。
+- IF 支持 ICache 命中返回同拍续发：ICache hit 的 `data_ok` 与下一请求 `addr_ok` 可同拍握手，同时仍保持单 outstanding。
 - 实验 O2/O3 后端：双 rename/dispatch、16-entry ROB、4-entry IQ、8-entry LSQ、
   最多双完成和严格顺序双提交。
 - 显式 blocking MSHR、I/DCache critical-word early restart、DCache 脏行写回缓冲、连续写命中流水化、默认开启的统一 L2 和一组默认关闭的 Cache 并发实验结构。
@@ -110,6 +111,11 @@ ID 阶段已实现的主要指令类型包括：
 
 IF 内实现 128 项直接映射 BTB、128 项 2-bit BHT 和 8 项 RAS。BTB 保存目标和分支类型，BHT 提供默认条件分支方向，RAS 预测函数返回；EX 回传真实结果更新预测器。redirect 目标先锁存一拍再进入取指翻译和 ICache 路径，已发出但被 redirect 作废的响应通过 stale 标记丢弃。BTB miss 且指令数据返回后，IF 预译码 `B/BL` 和满足 BHT 阈值的条件分支并直接形成较早 redirect；这相当于在当前单 outstanding 前端中使用“快速 BTB/BHT + 返回后慢覆盖”，不再额外叠加 MicroBTB。BTB 从 64 项扩为 128 项后，70 MHz 两遍完整 20 项 SoC count 平均改善 `0.320775%`，因此作为最终配置保留。
 
+在第 8 节 80 MHz 基线上，当前 IF 又实现了命中响应同拍续发（见第 17 节）。
+它只在 ICache 命中的返回拍使用 lookup-hit 接受下一请求，下一 PC 由当前返回指令
+的双取、预测/晚分支或顺序结果确定；不会增加外部 outstanding，也不改变 miss/refill
+控制。
+
 早期实现过 8-bit GHR、256 项 PHT 的 gshare 实验路径，但正式 20 项 A/B 收益没有超过重复运行波动；最终源码删除该失败实验，只保留 2-bit BHT。
 
 乘法结果在 `md_alu.v` 中打一拍寄存，除法使用 Xilinx 有符号/无符号除法 IP 包装模块，执行单元通过 `md_alu_valid` 控制 EX 阶段停顿，保证多周期运算结果稳定提交。
@@ -121,6 +127,11 @@ IF 内实现 128 项直接映射 BTB、128 项 2-bit BHT 和 8 项 RAS。BTB 保
 ID 同时检查同包 RAW/WAW、EX/MEM/WB 在途 producer、resident slot1 producer 和结构冲突。满足条件时 slot0 与 slot1 同拍发射；WB 使用两个物理写口和两路 debug/Difftest commit，保持 commit0 older、commit1 younger。真双提交相对旧 attached replay 的正式性能改善约 0.79%--0.87%。
 
 CSR 和 TLB 的副作用采用 WB 阶段精确提交：只有指令有效且未异常、未被 `ERTN` 冲刷时才真正写 CSR/TLB。这保证了异常精确性，避免推测执行中的 CSR/TLB 更新污染架构状态。
+
+命中续发会让 ID 更早看到后续指令，因此当前对在途 CSR 写采取更保守的
+停顿：任何 EX/MEM/WB CSR 写未提交前都暂停后续指令；`TICLR` 写与 `ESTAT` 读按
+中断位别名处理；`CRMD/EAR/ESTAT/TID/TCFG/TVAL/TICLR` 这些影响中断或计时状态的
+CSR 写也会阻塞后续指令。该规则只影响时序和停顿，不改变架构语义，详见第 17 节。
 
 ### 3.4 CSR、异常与中断
 
@@ -410,6 +421,13 @@ SoC 接入”。同行 merge、内部双
 MSHR、victim cache、delayed execution 和 exact LRU 不进入默认配置。
 完整复评结论已汇总在本文第 4 节；最终目录不再携带逐轮 CSV、报告和实验脚本。
 
+在第 8 节 80 MHz 基线上，当前 RTL 进一步实现 ICache 命中返回同拍续发。
+主仓库当前实现通过 10/10 功能测试和 20/20 性能测试；80 MHz routed WNS 为
+`-1.152 ns`，70 MHz routed WNS 为 `+0.014 ns`、TNS/失败端点均为 `0`。由于 70 MHz
+实现的最差路径已转到 DCache→统一 L2 请求地址，前端路径在当前频率下不再
+是唯一瓶颈。当前阅读版 RTL 包含 IF 和 ID 改动，但不包含第 16 节删除的
+性能计数器；详细实验记录、16B line buffer 方案对比和 `core_top` 诊断计数器的去向见第 17 节。
+
 ## 6. 2026-08-13 70 MHz 存储映射与晚控制路径优化检查点
 
 在 Direct/DMW 修正版之后，继续只做不改变 CPU 对外接口和体系结构可见行为的
@@ -539,6 +557,11 @@ setup 失败端点。最差路径从 ICache TagV BRAM 输出经过 lookup hit、
 Fetch Queue、ICache TagV 和 DCache 到 L2 的布线。该结果不满足“保持
 80 MHz 且 WNS 非负”的保留门槛，因此已完整撤回该实验的 RTL、
 Cache 旁带接口和测试台接线，默认硬件严格恢复到上一个 80 MHz 提交。
+
+本节保留的是当时只覆盖可预测 taken 分支的失败实验；后来重新实现的完整命中续发
+（命中返回时直接使用当前返回指令确定下一 PC，并配合 ID CSR 可见性停顿）已通过
+功能/性能回归并在当前 RTL 中保留，详见第 17 节。两节的宏、路径和验证状态不同，
+不能互相替代。
 
 ## 10. slot1 有序 WAW 同包发射实验
 
@@ -741,3 +764,77 @@ guard、接口/仿真构建以及 TLB/MMU profile，不再通过宏选择性能�
 最终目录同时移除未被任何顶层实例化的旧 `sram_axi_bridge_blocking`、独立 `_tb`
 测试模块、Cache trace Python 工具及实验数据目录。正式实现继续使用
 `sram_axi_bridge_2x1`；这些目录清理不改变综合网表或处理器行为。
+
+## 17. 2026-12-27 ICache 命中返回同拍续发
+
+第 8 节的 80 MHz 基线保留单个未返回取指请求。旧 IF 在 `data_ok` 返回后先清
+`inst_req_pending`，下一拍才能发下一条请求，因此命中返回与下一次请求之间会留下
+一个空泡。当前实现把这个空泡缩短为同拍续发，同时保持严格单 outstanding。
+
+### 17.1 RTL 实现
+
+- IF 新增 `fetch_same_cycle_req`：只有旧请求仍在途、本拍 `inst_data_ok` 有效、
+  没有 stale/cancel/hold/redirect/取指异常、没有 `seq_override_pending`，并且 FQ
+  仍有足够信用时才成立。
+- 同拍请求的地址取当前返回指令已经确定的下一 PC：双取成功时为 `pc+8`，否则取
+  预测/晚分支目标，再否则取 `pc+4`。它不使用旧的 `fs_pred` 寄存器，避免把旧预测
+  带入已经返回的新路径。
+- `inst_sram_req` 增加 OR 分支；`inst_req_pending` 和 `fs_valid` 在
+  `data_ok` 与新 `addr_ok` 同拍时都保持有效；双取成功且同拍接受了 `pc+8` 时，
+  `seq_override_pending` 直接在当拍清除。
+- 只在 ICache lookup-hit 状态下期望 `addr_ok`；miss/refill 不会产生第二个外部
+  outstanding。Cache/wrapper/AXI bridge 不需要新增窄接口。
+- 更快的前端会让 ID 更早看到 CSR 写之后的指令。当前实现增加三类 ID 停顿：
+  任何在途 CSR 写、`TICLR` 到 `ESTAT` 的中断位别名、以及
+  `CRMD/EAR/ESTAT/TID/TCFG/TVAL/TICLR` 等中断/计时相关 CSR 写的可见性等待。
+  这些停顿不改变架构行为，只把 CSR 写后读的时序风险显式化。
+- 开发期间在 `core_top.sv` 增加过 FQ-empty ICache/L2 wait 细分计数器，用于区分
+  L1I hit/miss、L2 hit/miss、L2 busy 与 I/D 仲裁。第 16 节已删除全部性能计数器和
+  `MYCPU_ENABLE_PERF_COUNTER` 基础设施，因此这些诊断代码仅保留在主仓库开发树，
+  没有带入当前阅读版 RTL；它们也不是当前功能路径的一部分。
+
+### 17.2 验证结果
+
+当前实现在主仓库通过 10/10 功能回归和 20/20 性能回归；20 项全部比原 80 MHz 基线快。
+性能仿真周期和 SoC count 对比如下（同一套软件、同一仿真参数）：
+
+| 指标 | 原 80 MHz 基线 | 当前实现 |
+| --- | ---: | ---: |
+| 总 CPU 周期 | 10,604,412 | 8,874,899 |
+| 相对基线周期变化 | — | -16.31% |
+| 总 SoC count | 6,514,788 | 5,059,185 |
+| 相对基线 SoC 变化 | — | -22.34% |
+| 聚合 IPC | 0.48296 | 0.57712 |
+| 算术平均 IPC | 0.48396 | 0.59566 |
+| 几何平均周期加速 | — | 1.2165x |
+
+时序结果：
+
+- 80 MHz routed：WNS/TNS `-1.152/-401.400 ns`，1,074 个 setup 失败端点；按最差
+  路径估算最高频率约 `73.2 MHz`。
+- 70 MHz routed：WNS/TNS `+0.014/0 ns`，0 个 setup 失败端点，WHS `+0.036 ns`；
+  当前估算最高频率约 `70.07 MHz`，最差路径为 DCache `rq_index` 到统一 L2
+  `req_addr`，数据路径 14.104 ns、21 级逻辑、布线 11.052 ns。IF 路径在
+  70 MHz 已不是最差路径。
+- 按频率折算，当前实现在 70 MHz 的实际 CPU 时间约为原 80 MHz 基线的
+  `(8,874,899/70)/(10,604,412/80) = 0.9565`，即仍快约 4.55%。如果两边都在
+  70 MHz，对比结论就是上表的 16.31% 周期下降。
+
+### 17.3 被否决的 16B line buffer 方案
+
+在命中续发实现之后还独立实现并仿真过 16B line buffer 方案：关闭命中续发，ICache
+命中时一次返回完整 16B line，IF 使用 line buffer 顺序供数，不做 8 发射 matched
+frontend，也不做下一行预取。该方案的 10/10 功能和 20/20 性能均通过，但总周期为
+9,186,667、SoC count 为 5,305,511、几何平均周期加速为 1.1683x，均慢于命中续发。
+该方案的 80 MHz routed WNS 首版为 `-2.791 ns`（5,035 个失败端点），去除
+cancel/redirect 组合门控后进一步变为 `-2.946 ns`（5,495 个失败端点），关键路径
+落到 ICache TAGV → IF 调度 → `fs_pc`。因此 line buffer 方案未进入当前 RTL；
+本阅读版只保留命中续发。该记录用于说明 line buffer 的 16B 整行复用收益不足以
+抵消命中流水和时序代价。
+
+### 17.4 当前阅读版状态
+
+当前 RTL 包含 IF 命中续发和 ID CSR 可见性停顿；历史实验宏、性能计数器和 line
+buffer 方案均不在阅读版中。由于第 16 节已移除性能计数器、且本目录的密集注释会
+改变 Vivado 布局，上述 70/80 MHz 时序和性能结论来自主仓库当前实现开发树，而不是
+直接对当前阅读副本重新生成的 bitstream。需要综合、仿真或回板验证时，请在主仓库中复现。

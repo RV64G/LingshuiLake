@@ -409,6 +409,32 @@ assign inst_valid = ds_valid & ds_no_flush_or_ex;                               
 wire csr_same_num_write_pending = ((ds_csr_num == es_csr_wnum) & es_csr_we)                         // 声明内部信号 ds_csr_num、es_csr_wnum、es_csr_we。
                                 | ((ds_csr_num == ms_csr_wnum) & ms_csr_we)
                                 | ((ds_csr_num == ws_csr_wnum) & ws_csr_we);
+// IF 在命中返回同拍续发时，ID 会在 CSR 写还停留在 EX/MEM/WB 时就看到后续指令。
+// CSR 写的架构效果要到 WB 才可见，而受影响的不只是CSR读，还包括rdtimel/rdtimeh、
+// rdcnt*、中断检测和计时器状态；这里采用最保守但可证明正确的策略：任何在途CSR写
+// 提交前都暂停ID中的后续指令。
+wire csr_any_write_pending = es_csr_we | ms_csr_we | ws_csr_we;                                     // 在途CSR写通用停顿。
+// TICLR本身不是ESTAT，但向TICLR写1会清除ESTAT.IS[11]。把这两个CSR视作RAW别名，
+// 防止后续csrrd/csrxchg在TICLR真正提交前读到旧中断位。
+wire csr_estat_after_ticlr_stall = (ds_csr_num == 16'h0005)                                         // ESTAT读取等待TICLR提交。
+                                 && (((es_csr_wnum == 16'h0044) && es_csr_we)
+                                  || ((ms_csr_wnum == 16'h0044) && ms_csr_we)
+                                  || ((ws_csr_wnum == 16'h0044) && ws_csr_we));
+// 更快的IF可能在中断相关CSR写还没到WB时就把下一条指令送进ID；has_int组合前递
+// 只覆盖WB写。为避免中断在自循环中晚识别或漏识别，这些CSR写未提交前暂停ID。
+wire csr_interrupt_write_pending =
+       (es_csr_we && ((es_csr_wnum == 16'h0000) || (es_csr_wnum == 16'h0004)
+                    || (es_csr_wnum == 16'h0005) || (es_csr_wnum == 16'h0040)
+                    || (es_csr_wnum == 16'h0041) || (es_csr_wnum == 16'h0042)
+                    || (es_csr_wnum == 16'h0044)))
+     || (ms_csr_we && ((ms_csr_wnum == 16'h0000) || (ms_csr_wnum == 16'h0004)
+                    || (ms_csr_wnum == 16'h0005) || (ms_csr_wnum == 16'h0040)
+                    || (ms_csr_wnum == 16'h0041) || (ms_csr_wnum == 16'h0042)
+                    || (ms_csr_wnum == 16'h0044)))
+     || (ws_csr_we && ((ws_csr_wnum == 16'h0000) || (ws_csr_wnum == 16'h0004)
+                    || (ws_csr_wnum == 16'h0005) || (ws_csr_wnum == 16'h0040)
+                    || (ws_csr_wnum == 16'h0041) || (ws_csr_wnum == 16'h0042)
+                    || (ws_csr_wnum == 16'h0044)));                                                 // CRMD/EAR/ESTAT/TID/TCFG/TVAL/TICLR。
 wire csr_pgd_dependency_pending = (ds_csr_num == 16'h1b)                                            // 声明内部信号 csr_pgd_dependency_pending、ds_csr_num、h1b。
                                 & (((es_csr_wnum == 16'h07 | es_csr_wnum == 16'h19 | es_csr_wnum == 16'h1a) & es_csr_we)
                                  | ((ms_csr_wnum == 16'h07 | ms_csr_wnum == 16'h19 | ms_csr_wnum == 16'h1a) & ms_csr_we)
@@ -417,6 +443,9 @@ wire csr_pgd_dependency_pending = (ds_csr_num == 16'h1b)                        
 // TLB管理指令还会通过专用通道写TLB相关CSR，访问TLBIDX/TLBEHI/TLBELO/ASID时也要等待。
 // CSR.PGD不是独立寄存器，而是由BADV[31]在PGDL/PGDH间选择；前面写BADV/PGDL/PGDH时读PGD也要等待。
 assign csr_read_after_write_stall = inst_valid && (csr_same_num_write_pending                       // 组合生成 csr_read_after_write_stall。
+                                                 || csr_estat_after_ticlr_stall
+                                                 || csr_interrupt_write_pending
+                                                 || csr_any_write_pending
                                                  | csr_tlb_side_effect_pending
                                                  | csr_pgd_dependency_pending);
 assign csr_stall     = csr_read_after_write_stall || csr_tlb_stall || stall_csr_va;                 // 组合生成 csr_stall。

@@ -1,18 +1,24 @@
 # myCPU 代码阅读版
 
-本提交是独立的中文代码阅读版，功能行为对应比赛提交 `62800bd`。`62800bd` 已验证
-80 MHz、WNS `+0.135 ns`、板上性能测试 20/20；阅读版删去了历史实验结构并加入密集
-注释，可能改变 Vivado 的网表命名和物理布局，因此不作为比赛 bitstream 的生成版本。
+本提交是独立的中文代码阅读版。原始阅读版对应 80 MHz 比赛提交 `62800bd`；当前
+版本在此基础上实现了 ICache 命中返回同拍续发。当前实现在主仓库通过 10/10
+功能测试和 20/20 性能测试，70 MHz routed 实现 WNS 为 `+0.014 ns`、TNS 为 `0`；
+80 MHz 实现的 WNS 为 `-1.152 ns`。阅读版删去了历史实验结构和性能计数器，并加入
+密集注释，可能改变 Vivado 的网表命名和物理布局，因此不作为比赛 bitstream 的生成版本。
 
-阅读版只保留三类内容：
+阅读版只保留两类内容：
 
 1. 当前顺序 M0 CPU 真正使用的 Verilog/SystemVerilog 源码和头文件；
 2. 架构、性能设计取舍和逐行代码讲解文档。
 
 已经排除 `.git`、testbench、Python trace 模型、缓存文件、仿真输出、Vivado 生成网表、
 时序/利用率报告、CSV 原始数据，以及 Linux/Difftest 临时排障笔记。为了避免打开根目录
-看到的仍是少注释代码，根目录同名 RTL 直接就是中文讲解版。需要综合提交版本时检出
-`62800bd`，阅读和架构理解则使用当前提交。
+看到的仍是少注释代码，根目录同名 RTL 直接就是中文讲解版。需要生成当前实现的综合
+提交版本或复现实验时，请回到主仓库；本目录主要用于阅读和架构讲解。
+
+第 16 节清理掉了所有 `MYCPU_ENABLE_PERF_COUNTER` 寄存器、事件线和调试总线。因此开发
+过程中用于细分 FQ-empty ICache/L2 wait 的 `core_top.sv` 诊断计数器没有带入阅读版 RTL；
+其结论和命中续发前后对比如下节及 `IMPLEMENTED_TECH_SCHEME.md` 第 17 节所述。
 
 第一次打开本目录请先看 [`00_先读这里.md`](00_先读这里.md)。
 
@@ -109,6 +115,14 @@ IF 每次最多保留一个未返回取指请求。`addr_ok` 表示地址被接�
 数据返回；redirect 后已经发出的旧请求不能取消，因此用 `stale_fetch_pending` 等到返回后
 丢弃。Fetch Queue 深度为 4，同一条 64-bit 取指窗口在满足边界和预测约束时可写入两条。
 
+ICache 命中返回的同一拍用 lookup-hit 接受下一请求：`fetch_same_cycle_req` 只在
+旧请求 pending 且本拍 `data_ok` 有效、没有 cancel/redirect/异常、Fetch Queue 还有信用时
+成立；下一地址直接取当前返回指令已经确定的双取 `pc+8`、预测/晚分支目标或顺序 `pc+4`，
+不复用旧的 `fs_pred` 寄存器。它不增加外部 outstanding 数，也不改变 miss/refill 路径；
+同拍 `addr_ok` 与 `data_ok` 同时发生时，`inst_req_pending` 和 `fs_valid` 都保持有效。
+更快的取指会提前暴露 CSR 写可见性问题，因此 ID 对在途 CSR 写采用保守停顿，并单独处理
+TICLR→ESTAT 的中断位别名；详见 `IMPLEMENTED_TECH_SCHEME.md` 第 17 节。
+
 ID 只在下列条件全部满足时发射 slot1：
 
 - slot1 是支持的 simple ALU；
@@ -179,8 +193,9 @@ slot1 不是第二套完整 CPU。它没有独立 LSU、CSR/TLB 或异常提交�
 ## 关于历史实验
 
 `IMPLEMENTED_TECH_SCHEME.md` 汇总了历史实验结论，其中会提到已经撤回的方案。它们用于
-解释设计取舍，不代表相应结构仍在当前 RTL 中。判断“现在硬件里有什么”时，以本 README、
-最终 RTL 和该文档的最终清理章节为准。
+解释设计取舍，不代表相应结构仍在当前 RTL 中。当前 RTL 包含第 17 节的命中续发；第 17 节
+同时记录了被否决的 16B instruction line buffer 方案。判断“现在硬件里有什么”时，
+以本 README、最终 RTL 和该文档的最终清理章节为准。
 
 ## 注释风格
 
